@@ -772,7 +772,7 @@ fn secure_boot() -> Option<bool> {
     bytes.get(4).map(|b| *b == 1)
 }
 
-fn current_user() -> Option<(String, u32)> {
+pub(super) fn current_user() -> Option<(String, u32)> {
     let entry = unsafe { libc::getpwuid(libc::geteuid()) };
     if entry.is_null() {
         return None;

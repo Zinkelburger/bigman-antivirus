@@ -419,16 +419,19 @@ pub fn preview(action: &Action, store: &Store) -> Result<ActionPlan> {
             }
         }
         Action::UndoHardening { id } => {
-            let a = hardening::applied_change(store, id)?;
-            plan(
-                &format!("Undo: {}", a.title),
-                "Undo",
-                format!(
-                    "Put the setting back the way it was before Bigman changed it.\n\n{}",
-                    a.revert.who()
-                ),
-                a.undo,
-            )
+            let (a, change) = hardening::undo_plan(store, id)?;
+            ActionPlan {
+                note: Some("Bigman works these commands out itself. Its record of the change holds only the old values, never commands to run.".into()),
+                ..plan(
+                    &format!("Undo: {}", a.title),
+                    "Undo",
+                    format!(
+                        "Put the setting back the way it was before Bigman changed it.\n\n{}",
+                        change.who()
+                    ),
+                    change.describe(),
+                )
+            }
         }
         Action::KeepSetting { id, keep } => {
             let title = hardening::review(store, &crate::runner::cancel())?
@@ -1020,6 +1023,67 @@ mod tests {
             .contains("administrator"));
         assert_eq!(response_notes(&canary::Responses::default(), None), None);
     }
+    #[test]
+    fn an_edited_hardening_record_cannot_change_what_the_undo_runs() {
+        let d = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(d.path().join("state"))).unwrap();
+        // The record of turning the SSH server off, as older Bigman wrote it,
+        // with the steps edited by something that can write your data folder.
+        let edited = serde_json::json!([{
+            "id": "harden.sshd",
+            "title": "Turn off the SSH server",
+            "at": 1,
+            "undo": "systemctl enable --now sshd.service",
+            "revert": {"admin": true, "steps": [
+                {"step": "write", "path": "/etc/sudoers.d/x", "content": "user ALL=(ALL) NOPASSWD:ALL\n"}
+            ]}
+        }]);
+        store.write("hardening-applied.json", &edited).unwrap();
+        let action = Action::UndoHardening {
+            id: "harden.sshd".into(),
+        };
+        // Stored steps are never run: they only show what the change replaced,
+        // and these show nothing a change to the SSH server replaces.
+        let refused = preview(&action, &store).unwrap_err().to_string();
+        assert!(
+            refused.contains("does not match a change Bigman makes"),
+            "{refused}"
+        );
+        assert!(hardening::undo_plan(&store, "harden.sshd").is_err());
+
+        // A current record names only what was there before; the commands
+        // come from Bigman, and text added to the record changes nothing.
+        let edited = serde_json::json!([{
+            "id": "harden.sshd",
+            "title": "Turn off the SSH server",
+            "at": 1,
+            "undo": "systemctl enable --now sshd.service",
+            "before": {"kind": "units", "enabled": ["sshd.service"], "started": []},
+            "revert": {"admin": true, "steps": [
+                {"step": "write", "path": "/etc/sudoers.d/x", "content": "user ALL=(ALL) NOPASSWD:ALL\n"}
+            ]}
+        }]);
+        store.write("hardening-applied.json", &edited).unwrap();
+        let shown = preview(&action, &store).unwrap().details;
+        let (_, runs) = hardening::undo_plan(&store, "harden.sshd").unwrap();
+        assert_eq!(shown, runs.describe(), "the preview is not what runs");
+        assert_eq!(shown, "systemctl enable --now sshd.service");
+        assert!(!format!("{runs:?}").contains("sudoers"), "{runs:?}");
+
+        // Values the change could not have replaced are refused.
+        for before in [
+            serde_json::json!({"kind": "units", "enabled": ["evil.service"], "started": []}),
+            serde_json::json!({"kind": "units", "enabled": [], "started": []}),
+            serde_json::json!({"kind": "fixed"}),
+            serde_json::json!({"kind": "ports", "ports": ["22/tcp"]}),
+        ] {
+            let edited =
+                serde_json::json!([{"id": "harden.sshd", "title": "x", "at": 1, "before": before}]);
+            store.write("hardening-applied.json", &edited).unwrap();
+            assert!(preview(&action, &store).is_err(), "{before}");
+        }
+    }
+
     #[test]
     fn previews_change_nothing() {
         let d = tempfile::tempdir().unwrap();
