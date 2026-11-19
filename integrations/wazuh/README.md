@@ -241,4 +241,4 @@ integrations/wazuh/test/run.py --keep                   # leave the containers u
 
 The test agent container gets `CAP_SYS_PTRACE`: without it the container's journald cannot read `/proc/<pid>/exe` of the sending process and leaves `_EXE` out, so the agent's filter drops everything. On a real computer journald runs as root and needs nothing.
 
-The first run pulls about 1.9 GB of images and builds the test agent image (a few minutes). After that a run takes five to six minutes (the last run took 5 min 58 s), most of it waiting for the manager to start, the agent to enroll and restart, and the agent's 64-second file check. It is not part of the repository's default test gates.
+The first run pulls about 1.9 GB of images and builds the test agent image (a few minutes). After that a run takes five to seven minutes (runs here took between 4 min 43 s and 6 min 40 s, depending on load), most of it waiting for the manager to start, the agent to enroll and restart, and the agent's 64-second file check. It is not part of the repository's default test gates.

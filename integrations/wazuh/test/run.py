@@ -38,7 +38,7 @@ by hand), and classify.py must agree with it.
 Needs: podman (rootless is fine), python3, network access the first time to
 pull docker.io/wazuh/wazuh-manager and wazuh-agent (about 1.9 GB) and to build
 the test agent image (dnf install systemd, a few minutes). Later runs take
-five to six minutes. Not part of the default test gates.
+five to seven minutes. Not part of the default test gates.
 """
 
 import argparse
