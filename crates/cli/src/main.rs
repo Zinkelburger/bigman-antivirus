@@ -1319,8 +1319,10 @@ fn policy_command(command: PolicyCommands, json: bool) -> Result<()> {
             let clean = applied.in_force()
                 && applied.policy.unknown.is_empty()
                 && applied.policy.invalid.is_empty();
-            let templated =
-                std::fs::read_to_string(&path).is_ok_and(|t| t.contains("%u") || t.contains("%h"));
+            // Worth saying only when the file lock was built from a template.
+            let templated = applied.locks().contains_key("export.file")
+                && std::fs::read_to_string(&path)
+                    .is_ok_and(|t| t.contains("%u") || t.contains("%h"));
             if json {
                 let mut v = serde_json::to_value(applied.status())?;
                 v["ownership_checked"] = (!skip_ownership).into();
