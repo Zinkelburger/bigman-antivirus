@@ -36,6 +36,10 @@ for bin in bigman bigmand bigman-app bigman-canary-helper; do
   [[ -x /usr/bin/$bin ]] || fail "/usr/bin/$bin is missing"
 done
 [[ -f /usr/share/applications/bigman-app.desktop ]] || fail 'the bigman-app.desktop menu entry is missing'
+# The policy example is documentation: a package never creates /etc/bigman, whose
+# owner and mode decide whether an administrator's policy is trusted.
+[[ -f /usr/share/doc/bigman/policy.example.toml ]] || fail 'the policy example is missing from /usr/share/doc/bigman'
+[[ ! -e /etc/bigman ]] || fail 'installing the package created /etc/bigman'
 unit=/usr/lib/systemd/system/bigman-canary-helper.service
 grep -qx 'ExecStart=/usr/bin/bigman-canary-helper' "$unit" || fail "$unit is missing or runs another program"
 # Installed disabled: nothing runs as root until reader identification is turned on.

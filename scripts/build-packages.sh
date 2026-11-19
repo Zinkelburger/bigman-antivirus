@@ -58,6 +58,7 @@ done
 install -Dm755 packaging/tarball/install.sh "$dir/install.sh"
 install -Dm644 LICENSE "$dir/LICENSE"
 install -Dm644 README.md "$dir/README.md"
+install -Dm644 packaging/policy.example.toml "$dir/share/doc/bigman/policy.example.toml"
 tar --sort=name --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner \
   -C "$tree" -cf - "bigman-$version" | gzip -9n > "dist/$name.tar.gz"
 
