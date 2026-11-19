@@ -1,6 +1,6 @@
 //! bigman-canary-helper: the optional root service behind canary reader
 //! identification. See the library docs for what it does and refuses.
-use bigman_canary_helper::{server, SOCKET};
+use bigman_canary_helper::{reader, server, SOCKET};
 use std::{
     collections::HashMap,
     os::unix::{fs::PermissionsExt, net::UnixListener},
@@ -43,6 +43,17 @@ impl Slot {
     }
 }
 
+/// A slot for a connection from `uid`, or why there is none. `known` says
+/// whether the UID is an account on this computer: kernel UIDs with no account,
+/// such as the subordinate ranges rootless containers map, are refused, so one
+/// person cannot take every slot from a range of UIDs.
+fn admit(open: &Open, uid: u32, known: impl Fn(u32) -> bool) -> Result<Slot, String> {
+    if !known(uid) {
+        return Err(format!("UID {uid} is not an account on this computer"));
+    }
+    Slot::take(open, uid).ok_or_else(|| "Too many connections".into())
+}
+
 impl Drop for Slot {
     fn drop(&mut self) {
         let mut o = lock(&self.open);
@@ -79,15 +90,16 @@ fn main() -> anyhow::Result<()> {
         let Ok(uid) = server::peer_uid(&stream) else {
             continue;
         };
-        let Some(slot) = Slot::take(&open, uid) else {
-            let mut s = &stream;
-            let _ = bigman_canary_helper::send(
-                &mut s,
-                &bigman_canary_helper::HelperMessage::Error {
-                    message: "Too many connections".into(),
-                },
-            );
-            continue;
+        let slot = match admit(&open, uid, |uid| reader::user_name(uid).is_some()) {
+            Ok(slot) => slot,
+            Err(message) => {
+                let mut s = &stream;
+                let _ = bigman_canary_helper::send(
+                    &mut s,
+                    &bigman_canary_helper::HelperMessage::Error { message },
+                );
+                continue;
+            }
         };
         let config = config.clone();
         // When no thread can be started the closure is dropped, and with it the
@@ -131,6 +143,28 @@ mod tests {
         }
         assert!(lock(&open).is_empty());
         assert!(Slot::take(&open, 1000).is_some());
+    }
+
+    #[test]
+    fn uids_with_no_account_get_no_slot() {
+        let open = Open::default();
+        // UIDs 100000 and up stand for a subordinate range with no accounts.
+        let known = |uid: u32| uid < 100_000;
+        let held: Vec<_> = (100_000..100_016)
+            .flat_map(|uid| (0..PER_USER).map(move |_| uid))
+            .filter_map(|uid| admit(&open, uid, known).ok())
+            .collect();
+        assert!(held.is_empty());
+        assert_eq!(
+            admit(&open, 100_000, known).err().unwrap(),
+            "UID 100000 is not an account on this computer"
+        );
+        assert!(
+            admit(&open, 1000, known).is_ok(),
+            "a real account still gets in"
+        );
+        // This account is real.
+        assert!(reader::user_name(unsafe { libc::getuid() }).is_some());
     }
 
     #[test]
