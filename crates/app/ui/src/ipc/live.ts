@@ -47,8 +47,9 @@ function apply(client: QueryClient, live: Live) {
     case "event":
       prepend(client, live.value);
       break;
-    case "unread":
-      client.setQueryData(["unread"], live.value);
+    case "attention":
+      // An item opened or closed: the list every count comes from is reloaded.
+      void client.invalidateQueries({ queryKey: ["open-items"] });
       break;
     case "samples":
       useLiveSamples.getState().add(live.value);
@@ -74,7 +75,10 @@ export function useLive() {
       if (stopped) return;
       const subscription = transport().subscribe({ events: true, samples: true }, (live) => apply(client, live));
       current = subscription;
-      if (reload) void client.invalidateQueries({ queryKey: ["events"] });
+      if (reload) {
+        void client.invalidateQueries({ queryKey: ["events"] });
+        void client.invalidateQueries({ queryKey: ["open-items"] });
+      }
       subscription.ended
         .catch(() => undefined)
         .finally(() => {

@@ -12,38 +12,42 @@ export type Range = "5m" | "1h" | "24h" | "7d";
 interface ShellStore {
   tab: TabId;
   range: Range;
-  /** Activity opens filtered to entries since the last look (from Overview's tile). */
-  unreadOnly: boolean;
+  /** Activity shows only entries to review (open items). */
+  openOnly: boolean;
   /** The open Protect sub-view; it survives switching tabs. */
   protectView: ProtectView;
   setProtectView: (view: ProtectView) => void;
-  /** Overview's tiles open a Protect sub-view directly. */
-  openProtect: (view: ProtectView) => void;
+  /**
+   * The row, skill or suggestion a Protect sub-view opens in its drill-down
+   * when it next shows, so an entry to review lands where it is decided.
+   */
+  protectDetail: { view: ProtectView; key: string } | null;
+  /** Overview's tiles and entries to review open a Protect sub-view directly, at one thing when given. */
+  openProtect: (view: ProtectView, key?: string) => void;
+  takeProtectDetail: () => void;
   setTab: (tab: TabId) => void;
-  openUnread: () => void;
-  setUnreadOnly: (on: boolean) => void;
+  setOpenOnly: (on: boolean) => void;
   setRange: (range: Range) => void;
 }
 
 export const useShell = create<ShellStore>((set) => ({
   tab: "overview",
   range: "24h",
-  unreadOnly: false,
+  openOnly: false,
   protectView: "hardening",
-  setProtectView: (protectView) => set({ protectView }),
-  openProtect: (protectView) => {
+  protectDetail: null,
+  // Moving on by hand drops a drill-down another tab asked for and was not shown yet.
+  setProtectView: (protectView) => set({ protectView, protectDetail: null }),
+  openProtect: (protectView, key) => {
     useDrilldown.getState().close();
-    set({ tab: "protect", protectView });
+    set({ tab: "protect", protectView, protectDetail: key === undefined ? null : { view: protectView, key } });
   },
-  openUnread: () => {
-    useDrilldown.getState().close();
-    set({ tab: "activity", unreadOnly: true });
-  },
-  setUnreadOnly: (unreadOnly) => set({ unreadOnly }),
+  takeProtectDetail: () => set({ protectDetail: null }),
+  setOpenOnly: (openOnly) => set({ openOnly }),
   setTab: (tab) => {
     // A drill-down belongs to the tab that opened it.
     useDrilldown.getState().close();
-    set({ tab });
+    set({ tab, protectDetail: null });
   },
   setRange: (range) => set({ range }),
 }));

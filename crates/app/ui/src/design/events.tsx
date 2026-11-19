@@ -5,6 +5,7 @@ import {
   Box,
   Cpu,
   Download,
+  Fence,
   FolderDown,
   FolderGit2,
   Globe,
@@ -25,6 +26,7 @@ import { EvidenceBlock } from "./components/EvidenceBlock";
 import { KeyValue } from "./components/KeyValue";
 import { SeverityBadge } from "./components/SeverityBadge";
 import { formatDate, formatTime, plural } from "./format";
+import { DecisionFor, useOpenItemFor, type OnDecide } from "./attention";
 import { AboutRule } from "./report";
 import { ReceiptById } from "./receipt";
 import { ReportById } from "./report-by-id";
@@ -49,6 +51,7 @@ const SOURCE_LABEL: Partial<Record<SourceId, string>> = {
   ssh: "SSH",
   skill: "AI skills",
   running: "Running system",
+  hardening: "Hardening",
 };
 
 const SOURCE_ICON: Partial<Record<SourceId, LucideIcon>> = {
@@ -69,6 +72,7 @@ const SOURCE_ICON: Partial<Record<SourceId, LucideIcon>> = {
   ssh: KeyRound,
   skill: Sparkles,
   running: Cpu,
+  hardening: Fence,
 };
 
 export function sourceLabel(source: SourceId): string {
@@ -89,13 +93,29 @@ export function eventOccurrence(e: Event): Occurrence {
   };
 }
 
-/** One event's evidence: its report when it has one, otherwise what was seen. */
-export function EventPanel({ event }: { event: Event }) {
+/**
+ * One event's evidence: its report when it has one, otherwise what was seen.
+ * While its item is open, what closes it comes first: Mark as reviewed, or
+ * where its own verb is (`onDecide` opens that view).
+ */
+export function EventPanel({ event, onDecide }: { event: Event; onDecide?: OnDecide | undefined }) {
   const rule = useRules().data?.find((r) => r.id === event.rule);
-  if (event.link?.kind === "report") return <ReportById id={event.link.id} />;
-  if (event.link?.kind === "receipt") return <ReceiptById id={event.link.id} />;
+  const item = useOpenItemFor(event);
+  const decision = item && <DecisionFor item={item} onDecide={onDecide} />;
+  if (event.link?.kind === "report" || event.link?.kind === "receipt") {
+    const linked = event.link.kind === "report" ? <ReportById id={event.link.id} /> : <ReceiptById id={event.link.id} />;
+    return decision ? (
+      <div className="flex flex-col gap-5">
+        {decision}
+        {linked}
+      </div>
+    ) : (
+      linked
+    );
+  }
   return (
     <div className="flex flex-col gap-4">
+      {decision}
       {/* The panel title is the entry's sentence; the badge says how it is rated. */}
       {event.severity !== "info" && (
         <div>

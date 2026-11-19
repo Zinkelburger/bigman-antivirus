@@ -31,6 +31,7 @@ import {
   type FileTreeGroup,
 } from "@/design";
 import { useCheck, useHistory, useReport, useSkillItems, type Finding, type Report, type SkillItem } from "@/ipc";
+import { useRequestedDetail } from "./store";
 
 export const INVENTORY = "AI skills and plugins";
 
@@ -381,6 +382,10 @@ export function SkillsView() {
   const report = useLatest(check);
   const items = useSkillItems(report?.id ?? null);
   const open = useDrilldown((s) => s.open);
+  // An entry to review from Overview or Activity opens its skill here.
+  useRequestedDetail("skills", items.data !== undefined, (key) =>
+    open({ title: items.data?.find((i) => i.key === key)?.name ?? "AI skills", content: <SkillDetail itemKey={key} /> }),
+  );
   const [query, setQuery] = useState("");
   const heading = useRef<HTMLHeadingElement>(null);
   const progress = useRef<HTMLDivElement>(null);

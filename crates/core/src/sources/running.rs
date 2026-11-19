@@ -118,9 +118,17 @@ impl Source for Running {
             SourceId::Scan,
             report.created,
         );
+        // A row that cannot be marked (two views disagree) is dealt with by
+        // marking its entry as reviewed; the same row coming back unchanged after
+        // that is not a change.
         let observations = new
             .into_iter()
             .map(|i| observation(ctx.now, i, &report))
+            .filter(|o| {
+                !ctx.db
+                    .closed_unchanged(o.source, &o.key, o.rule.as_deref(), o.severity)
+                    .unwrap_or(false)
+            })
             .collect();
         let _ = ctx
             .db

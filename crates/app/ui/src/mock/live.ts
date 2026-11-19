@@ -4,6 +4,7 @@
 import type { Event, Finding, Flow, ListenerRow, NetworkSnapshot, Preferences, ProgramSeries, ProgramTotal, Receipt, Report, Sample, SampleSeries, Socket, SourceStatus, TrafficReport } from "@/ipc";
 import rules from "@/ipc/generated/rules.json";
 import { NOW } from "./fixtures";
+import { SUGGESTIONS } from "./hardening";
 
 /** What to do for a rule, from the registry, as core's findings do. */
 const remedy = (id: string) => (rules as { id: string; remediation: string }[]).find((r) => r.id === id)?.remediation ?? "";
@@ -27,6 +28,11 @@ const SEEDS: Seed[] = [
   { at: minutes(130), source: "listener", key: "listener:beam.smp:0.0.0.0:4000", severity: "review", rule: "net.listener.wildcard", summary: "beam.smp listens on every network interface, port 4000", evidence: "tcp listen 0.0.0.0:4000\nbeam.smp (pid 2210) /usr/lib64/erlang/erts-15.2/bin/beam.smp" },
   { at: days(1) + 3_600, source: "receipt", key: "transaction:dnf:411", severity: "info", summary: "dnf updated 32 packages", evidence: "dnf upgrade --refresh" },
   { at: days(2), source: "network", key: "net:obsidian", severity: "info", summary: "obsidian made its first network connection, to 104.26.0.147:443", evidence: "obsidian (pid 5120)\n192.168.1.20:40112 → 104.26.0.147:443" },
+  // What the daemon's running, skills and hardening sources post: one entry per row, skill version or suggestion.
+  { at: minutes(18), source: "running", key: `running:watch.credentials:/home/sam/.cache/sync-agent/agent:/home/sam/.ssh:${"a1".repeat(32)}`, severity: "review", rule: "watch.credentials", summary: "agent is told whenever /home/sam/.ssh changes", evidence: "Program: /home/sam/.cache/sync-agent/agent\nWatches: /home/sam/.ssh" },
+  { at: minutes(18), source: "running", key: `running:process.exe-deleted:/tmp/.cache-4f1a/updater:${"b2".repeat(32)}`, severity: "high", rule: "process.exe-deleted", summary: "updater is running and its file was deleted", evidence: "/tmp/.cache-4f1a/updater (deleted)\nProcess ID 88213" },
+  { at: minutes(95), source: "skill", key: `skill:skill:/home/sam/.agents/skills/repo-setup:${"c3".repeat(32)}`, severity: "high", rule: "skill.download-and-run", summary: "New Claude Code skill: repo-setup · 3 findings to review", evidence: "Claude Code skill\n/home/sam/.agents/skills/repo-setup" },
+  ...SUGGESTIONS.filter((x) => x.severity !== "info").map((x): Seed => ({ at: days(1) - 600, source: "hardening", key: `harden:${x.id}`, severity: x.severity, rule: x.rule, summary: x.summary, evidence: `${x.title}\n${x.evidence}` })),
 ];
 
 const REPORT_SENTENCE: Record<string, (r: Report) => string> = {
@@ -88,6 +94,9 @@ export const RECEIPTS: Record<string, Receipt> = {
   },
 };
 
+/** Reports whose rated rows are entries of their own. */
+const ITEMIZED = ["Running system", "AI skills and plugins"];
+
 /** A saved report as the reports source enters it (core sources/reports.rs). */
 export function reportEvent(r: Report, id: number, seenBefore: number, firstAt: number): Event {
   const rank = { info: 0, review: 1, high: 2 } as const;
@@ -103,7 +112,8 @@ export function reportEvent(r: Report, id: number, seenBefore: number, firstAt: 
     source: canary ? "canary" : "scan",
     key: `report:${r.kind}:${r.subject}:${incomplete ? "incomplete" : (worst && worst.severity !== "info" ? worst.severity : "clear")}`,
     rule: worst?.rule ?? null,
-    severity: worst?.severity ?? "info",
+    // Their rows are entered and decided one at a time, so the report itself is not an item (core reports.rs).
+    severity: ITEMIZED.includes(r.kind) ? "info" : (worst?.severity ?? "info"),
     summary: canary ? `A canary file was opened: ${r.subject}` : `${what} · ${outcome}`,
     evidence: r.subject,
     seen_before: seenBefore,

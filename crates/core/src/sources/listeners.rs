@@ -57,6 +57,17 @@ impl Source for Listeners {
             let mut r = Report::new("Listener", &key);
             listener_findings(&mut r, s);
             let worst = r.findings.iter().max_by_key(|f| f.severity);
+            // A program that listens again the way it did when you dealt with it
+            // is not a change; the entry stays closed and the timeline quiet.
+            if let Some(f) = worst.filter(|f| f.severity != Severity::Info) {
+                if ctx
+                    .db
+                    .closed_unchanged(SourceId::Listener, &key, Some(&f.rule), f.severity)
+                    .unwrap_or(false)
+                {
+                    continue;
+                }
+            }
             observations.push(Observation {
                 at: ctx.now,
                 source: SourceId::Listener,

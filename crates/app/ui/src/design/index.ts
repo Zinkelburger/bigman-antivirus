@@ -62,6 +62,18 @@ export { CheckStatus } from "./check";
 export { DaemonGate } from "./daemon-gate";
 export { ReportById } from "./report-by-id";
 export { EventPanel, eventOccurrence, sourceLabel } from "./events";
+export {
+  countByPlace,
+  DecisionFor,
+  detailKey,
+  MarkReviewed,
+  PLACE_LABEL,
+  placeOf,
+  sameItem,
+  useOpenItemFor,
+  type DecisionPlace,
+  type OnDecide,
+} from "./attention";
 export { ReceiptById, ReceiptPanel, receiptResult } from "./receipt";
 export { TransactionPreviewHost, usePreviews, WaitingIndicator } from "./transaction-preview";
 export { heldIn } from "./report-actions";

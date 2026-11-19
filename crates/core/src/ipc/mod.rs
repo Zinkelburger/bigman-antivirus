@@ -19,7 +19,7 @@ use crate::{
         skills::SkillItem,
     },
     export::{ExportStatus, SinkResult},
-    model::{Event, Report, Sample, SampleSeries, SourceId, TrafficReport, Unread},
+    model::{Attention, Event, OpenItem, Report, Sample, SampleSeries, SourceId, TrafficReport},
     notify::NotificationSettings,
     rules::RuleInfo,
     sources::{NetworkSnapshot, Preferences, SourceStatus},
@@ -154,7 +154,6 @@ pub enum Request {
         sources: Vec<SourceId>,
         limit: u32,
     },
-    Unread,
     /// From a package-manager hook (as root): the receipt of a transaction about to
     /// run. Answered within `preview::DECISION_SECS` with whether to continue.
     PreviewTransaction {
@@ -168,10 +167,6 @@ pub enum Request {
     /// One install receipt, by the id an event links to.
     Receipt {
         id: String,
-    },
-    /// Marks entries up to `through` (from `Unread`) as seen.
-    MarkSeen {
-        through: i64,
     },
     /// Throughput in `[since, until]`, averaged to about `points` per interface.
     Samples {
@@ -215,6 +210,28 @@ pub enum Request {
     Apply {
         action: Action,
     },
+    /// How many items are open: the one number every attention signal shows.
+    Attention,
+    /// Every open item with its newest Review or High entry, High first.
+    OpenItems,
+    /// Mark as reviewed: closes an item that has no verb of its own (or whose
+    /// verb no longer applies). It records that you read it, nothing more.
+    /// `through` is the newest entry you were shown; a newer one keeps it open.
+    CloseItem {
+        source: SourceId,
+        key: String,
+        through: i64,
+    },
+    /// Undoes Mark as reviewed.
+    ReopenItem {
+        source: SourceId,
+        key: String,
+    },
+    /// From the `bigman` command after it made a decision itself (marked a
+    /// row, approved a skill, left a setting, accepted a baseline, quarantined
+    /// or restored): bigmand checks its own records and closes or reopens the
+    /// items they decide.
+    Reconcile,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -237,7 +254,6 @@ pub enum Response {
     ToolGroups(Vec<ToolGroup>),
     Rules(Vec<RuleInfo>),
     Events(Vec<Event>),
-    Unread(Unread),
     Receipt(Box<Receipt>),
     Decision(Decision),
     Samples(SampleSeries),
@@ -252,6 +268,8 @@ pub enum Response {
     Plan(Box<ActionPlan>),
     Done(Box<ActionOutcome>),
     Error(ErrorBody),
+    Attention(Attention),
+    OpenItems(Vec<OpenItem>),
 }
 
 /// One push on a subscription.
@@ -261,11 +279,13 @@ pub enum Response {
 pub enum Live {
     Event(Event),
     Samples(Vec<Sample>),
-    Unread(Unread),
     /// A transaction waiting to be stopped or let through.
     Preview(Box<Waiting>),
     /// A waiting preview was answered or timed out, here or elsewhere.
     PreviewDone(Decision),
+    /// The open count, first on subscribing and whenever an item opens or
+    /// closes. Clients reload the open items when it arrives.
+    Attention(Attention),
 }
 
 /// A previewed transaction and when it goes ahead without an answer.
@@ -312,6 +332,9 @@ pub struct ProtectionStatus {
     /// The background services are installed: bigmand, the canary monitor and
     /// the daily signature update also start at login.
     pub services: bool,
+    /// Canaries are set up, so the monitor should be running. Without them
+    /// nothing about the monitor is shown.
+    pub monitor_expected: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]

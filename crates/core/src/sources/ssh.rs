@@ -32,6 +32,15 @@ fn observe(r: &Report, now: u64, key: String) -> Option<Observation> {
     })
 }
 
+/// A tunnel or listener seen again as it was when its entry was dealt with.
+fn unchanged_since_closed(ctx: &Ctx, o: &Observation) -> bool {
+    o.severity != Severity::Info
+        && ctx
+            .db
+            .closed_unchanged(o.source, &o.key, o.rule.as_deref(), o.severity)
+            .unwrap_or(false)
+}
+
 fn info(now: u64, key: String, summary: String, evidence: String) -> Observation {
     Observation {
         at: now,
@@ -228,13 +237,15 @@ impl Source for Tunnels {
             let command = crate::model::clean(&p.args.join(" "));
             let mut r = Report::new("SSH tunnel", p.pid);
             ssh::tunnel_finding(&mut r, &t, p.pid, &command, &ancestry(p.pid, &by_pid));
-            // autossh restarts ssh with the same arguments; those fold into one entry.
+            // autossh restarts ssh with the same arguments; those fold into one entry,
+            // and once you dealt with it a restart does not open it again.
             let key = format!(
                 "ssh-tunnel:{}:{}",
                 t.destination.as_deref().unwrap_or("?"),
                 t.remote_forwards.join(",")
             );
-            observations.extend(observe(&r, ctx.now, key));
+            observations
+                .extend(observe(&r, ctx.now, key).filter(|o| !unchanged_since_closed(ctx, o)));
         }
         self.reported = alive;
         Ok(Collected {

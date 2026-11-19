@@ -39,7 +39,8 @@ const columns = (now: number): ColumnDef<Report>[] => [
 function ScanStatus({ last, status, onUpdate, busy, now }: { last: Report | undefined; status: ProtectionStatus | undefined; onUpdate: () => void; busy: boolean; now: number }) {
   const open = useDrilldown((s) => s.open);
   const signatures = status?.signatures;
-  const stale = !signatures || now - signatures.updated > 3 * 86_400;
+  // The daemon decides staleness with the one threshold the checkup and the tray use.
+  const stale = !signatures || signatures.stale;
   // Files already moved to quarantine no longer need review here.
   const items = useScanItems(last?.id ?? null);
   const quarantine = useQuarantined();

@@ -1,5 +1,5 @@
 import { AppShell, Toaster, TransactionPreviewHost } from "@/design";
-import { useLive, useUnread } from "@/ipc";
+import { useLive, useOpenItems } from "@/ipc";
 import { ActivityPage } from "@/features/activity/ActivityPage";
 import { InspectPage } from "@/features/inspect/InspectPage";
 import { NetworkPage } from "@/features/network/NetworkPage";
@@ -26,8 +26,9 @@ export function App() {
   const { tab, setTab } = useShell();
   useGlobalKeys();
   useLive();
-  const unread = useUnread().data?.first_seen ?? 0;
-  const tabs = TABS.map((t) => (t.id === "activity" && unread > 0 ? { ...t, badge: unread } : t));
+  // Entries to review: the same number as Overview's result line, the tray and notifications.
+  const open = useOpenItems().data?.length ?? 0;
+  const tabs = TABS.map((t) => (t.id === "overview" && open > 0 ? { ...t, badge: open } : t));
   const Page = PAGES[tab];
   return (
     <>

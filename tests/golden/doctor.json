@@ -110,13 +110,6 @@ exit 1
       "summary": "No definitions found in known locations",
       "evidence": "Private Bigman signatures and /var/lib/clamav checked",
       "action": "Update definitions or confirm a custom ClamAV database location."
-    },
-    {
-      "rule": "monitor.stopped",
-      "severity": "review",
-      "summary": "Canary monitoring is not reporting a fresh heartbeat",
-      "evidence": "No heartbeat within ten seconds",
-      "action": "Start monitoring from Canaries or enable the user service."
     }
   ],
   "coverage": {

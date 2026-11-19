@@ -223,7 +223,7 @@ The system refuses the consumer-antivirus shield dashboard and the dark SOC cons
 A neutral, nearly untinted paper-and-graphite palette (hue 90, chroma at most 0.008) carrying one field-guide violet and three reserved severity hues. All tokens are OKLCH and live only in `design/tokens.css`; Tailwind's default palette is removed, so only these names exist as utilities. The values below are light mode; dark mode redefines every token under the same name (see `.impeccable/design.json` `colorMeta.*.dark`).
 
 ### Primary
-- **Range-Map Violet** (`accent`): the only interactive color. Primary button fill, toggle "on" track, checkbox accent, the unread-count badge on a rail tab, and the first-seen ring. Its pale wash (`accent-soft`) is used only for text selection. In dark mode it lightens to a lilac and its ink flips to a deep violet-black (`accent-ink`).
+- **Range-Map Violet** (`accent`): the only interactive color. Primary button fill, toggle "on" track, checkbox accent, the entries-to-review count badge on the Overview rail tab, and the first-seen ring. Its pale wash (`accent-soft`) is used only for text selection. In dark mode it lightens to a lilac and its ink flips to a deep violet-black (`accent-ink`).
 - **Focus Violet** (`focus`): the same value as the accent, held as its own token so the focus ring can diverge later. A 2 px outline offset 2 px on every focusable element; inset (offset -2 px) on the Timeline listbox and DataTable grid.
 
 ### Secondary (Severity, reserved)
@@ -333,7 +333,7 @@ Every action control; it names its action and shows progress inline.
 - **Toggle:** a 36 x 20 px pill switch; on is an accent track with an `accent-ink` knob, off is a `sunken` track with an `ink-muted` knob; 150 ms slide.
 
 ### Navigation
-- **Rail tabs:** graphite rail, `rail-ink-muted` text and 1.75-stroke icons at rest; hover and current fill `rail-active`, current is `rail-ink` 600 with a 2.25-stroke icon and `aria-current="page"`. An accent pill shows unread first-seen counts.
+- **Rail tabs:** graphite rail, `rail-ink-muted` text and 1.75-stroke icons at rest; hover and current fill `rail-active`, current is `rail-ink` 600 with a 2.25-stroke icon and `aria-current="page"`. An accent pill on Overview shows the number of entries to review (open items), the same number as the tray and notifications.
 - **SegmentedTabs** (Protect, Inspect sub-views): 40 px text tabs on a hairline, selected has a 2 px `ink` underline and 600 weight; WAI-ARIA tabs with arrow-key movement.
 - **Status strip:** 32 px, `surface`, hairline above, small `ink-muted` text, 20 px between items: daemon state with its dot (calm when running, hollow ring when down, `rule-strong` while connecting), canary state, signature age, last entry time. It is a polite live region.
 

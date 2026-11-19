@@ -1,6 +1,11 @@
 //! When the daemon raises a desktop notification. Deterministic and quiet: entries
 //! gather for 30 seconds into one notification, at most one a minute, and only for
 //! the categories the user keeps on. Activity always has everything.
+//!
+//! An entry rated Review or High interrupts once per opening of its item: not
+//! again while the item stays open, and again if it reopens after you dealt
+//! with it. The title is the number of open items, the same number the tray,
+//! the rail badge and Overview show.
 use crate::model::{Event, Severity, SourceId};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -43,9 +48,11 @@ impl Default for NotificationSettings {
 impl NotificationSettings {
     pub const KEY: &'static str = "notifications";
 
-    pub fn wants(&self, e: &Event) -> bool {
+    /// Whether an entry interrupts. `opens` says it opened its item and that
+    /// opening was not announced yet (the store keeps that, see `Db::announce`).
+    pub fn wants(&self, e: &Event, opens: bool) -> bool {
         if e.severity != Severity::Info {
-            return self.findings;
+            return self.findings && opens;
         }
         // Repeats are in Activity's count, not worth a notification.
         if e.seen_before > 0 {
@@ -81,16 +88,24 @@ pub struct Notice {
 }
 
 impl Batch {
-    pub fn push(&mut self, settings: &NotificationSettings, e: &Event, now: u64) {
-        if settings.wants(e) {
+    pub fn push(&mut self, settings: &NotificationSettings, e: &Event, opens: bool, now: u64) {
+        if settings.wants(e, opens) {
             self.since.get_or_insert(now);
             self.pending.push(e.clone());
         }
     }
 
     /// The notification to show now, if one is due. While paused, entries are
-    /// dropped rather than saved up for a burst when the pause ends.
-    pub fn due(&mut self, settings: &NotificationSettings, now: u64) -> Option<Notice> {
+    /// dropped rather than saved up for a burst when the pause ends. `open` is
+    /// the number of open items now; `still_open` leaves out an entry whose item
+    /// was dealt with while its notification waited.
+    pub fn due(
+        &mut self,
+        settings: &NotificationSettings,
+        now: u64,
+        open: u32,
+        still_open: impl Fn(&Event) -> bool,
+    ) -> Option<Notice> {
         let since = self.since?;
         if settings.paused(now) {
             self.pending.clear();
@@ -100,23 +115,30 @@ impl Batch {
         if now < since + BATCH_SECS || self.last_sent.is_some_and(|t| now < t + MIN_GAP_SECS) {
             return None;
         }
-        let events = std::mem::take(&mut self.pending);
+        let mut events = std::mem::take(&mut self.pending);
         self.since = None;
+        events.retain(|e| e.severity == Severity::Info || still_open(e));
+        if events.is_empty() {
+            return None;
+        }
         self.last_sent = Some(now);
-        Some(notice(&events))
+        Some(notice(&events, open))
     }
 }
 
-fn notice(events: &[Event]) -> Notice {
-    let to_review = events
+fn notice(events: &[Event], open: u32) -> Notice {
+    let opened = events
         .iter()
         .filter(|e| e.severity != Severity::Info)
-        .count();
-    let title = match (to_review, events.len()) {
-        (0, 1) => "1 new entry in Activity".to_string(),
-        (0, n) => format!("{n} new entries in Activity"),
-        (1, _) => "1 entry to review".to_string(),
-        (n, _) => format!("{n} entries to review"),
+        .count() as u32;
+    let title = match (opened, events.len()) {
+        (0, 1) => "1 first sighting in Activity".to_string(),
+        (0, n) => format!("{n} first sightings in Activity"),
+        // Every entry here opened an item that is still open, so `open` is at least `opened`.
+        _ => match open.max(opened) {
+            1 => "1 entry to review".to_string(),
+            n => format!("{n} entries to review"),
+        },
     };
     // Most severe first, then oldest first; three lines at most.
     let mut ordered: Vec<&Event> = events.iter().collect();
@@ -154,17 +176,35 @@ mod tests {
     #[test]
     fn findings_notify_by_default_and_everything_else_is_opt_in() {
         let s = NotificationSettings::default();
-        assert!(s.wants(&event(SourceId::Listener, Severity::High, 3, "dockerd")));
-        assert!(!s.wants(&event(SourceId::Network, Severity::Info, 0, "curl")));
+        assert!(s.wants(
+            &event(SourceId::Listener, Severity::High, 3, "dockerd"),
+            true
+        ));
+        assert!(
+            !s.wants(
+                &event(SourceId::Listener, Severity::High, 4, "dockerd"),
+                false
+            ),
+            "an item already announced while it stays open does not notify again"
+        );
+        assert!(!s.wants(&event(SourceId::Network, Severity::Info, 0, "curl"), false));
         let s = NotificationSettings {
             new_connections: true,
             ..s
         };
-        assert!(s.wants(&event(SourceId::Network, Severity::Info, 0, "curl")));
+        assert!(s.wants(&event(SourceId::Network, Severity::Info, 0, "curl"), false));
         assert!(
-            !s.wants(&event(SourceId::Network, Severity::Info, 2, "curl")),
+            !s.wants(&event(SourceId::Network, Severity::Info, 2, "curl"), false),
             "repeats never notify"
         );
+        let off = NotificationSettings {
+            findings: false,
+            ..s
+        };
+        assert!(!off.wants(
+            &event(SourceId::Listener, Severity::High, 0, "dockerd"),
+            true
+        ));
     }
 
     #[test]
@@ -179,6 +219,7 @@ mod tests {
                 0,
                 "dockerd is listening on 2375",
             ),
+            true,
             100,
         );
         b.push(
@@ -189,11 +230,15 @@ mod tests {
                 0,
                 "Scanned Downloads · 1 finding to review",
             ),
+            true,
             110,
         );
-        assert_eq!(b.due(&s, 129), None);
-        let n = b.due(&s, 130).unwrap();
-        assert_eq!(n.title, "2 entries to review");
+        assert_eq!(b.due(&s, 129, 2, |_| true), None);
+        let n = b.due(&s, 130, 3, |_| true).unwrap();
+        assert_eq!(
+            n.title, "3 entries to review",
+            "the title is the open count"
+        );
         assert_eq!(
             n.body,
             "dockerd is listening on 2375\nScanned Downloads · 1 finding to review"
@@ -201,10 +246,46 @@ mod tests {
         b.push(
             &s,
             &event(SourceId::Scan, Severity::Review, 0, "later"),
+            true,
             140,
         );
-        assert_eq!(b.due(&s, 175), None, "within a minute of the last one");
-        assert!(b.due(&s, 190).is_some());
+        assert_eq!(
+            b.due(&s, 175, 3, |_| true),
+            None,
+            "within a minute of the last one"
+        );
+        assert!(b.due(&s, 190, 3, |_| true).is_some());
+    }
+
+    #[test]
+    fn an_item_dealt_with_while_its_notification_waited_is_left_out() {
+        let s = NotificationSettings {
+            new_connections: true,
+            ..Default::default()
+        };
+        let mut b = Batch::default();
+        b.push(
+            &s,
+            &event(SourceId::Listener, Severity::High, 0, "dockerd"),
+            true,
+            100,
+        );
+        assert_eq!(b.due(&s, 130, 0, |_| false), None, "nothing left to say");
+        b.push(
+            &s,
+            &event(SourceId::Listener, Severity::High, 0, "dockerd"),
+            true,
+            200,
+        );
+        b.push(
+            &s,
+            &event(SourceId::Network, Severity::Info, 0, "curl reached 1.1.1.x"),
+            false,
+            200,
+        );
+        let n = b.due(&s, 230, 0, |_| false).unwrap();
+        assert_eq!(n.title, "1 first sighting in Activity");
+        assert_eq!(n.body, "curl reached 1.1.1.x");
     }
 
     #[test]
@@ -214,8 +295,13 @@ mod tests {
             ..Default::default()
         };
         let mut b = Batch::default();
-        b.push(&s, &event(SourceId::Scan, Severity::High, 0, "x"), 100);
-        assert_eq!(b.due(&s, 200), None);
-        assert_eq!(b.due(&s, 1100), None);
+        b.push(
+            &s,
+            &event(SourceId::Scan, Severity::High, 0, "x"),
+            true,
+            100,
+        );
+        assert_eq!(b.due(&s, 200, 1, |_| true), None);
+        assert_eq!(b.due(&s, 1100, 1, |_| true), None);
     }
 }

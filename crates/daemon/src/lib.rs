@@ -1,5 +1,6 @@
 //! bigmand: the per-user collector daemon. It owns the store and runs every check;
 //! the CLI, desktop app and native host talk to it over a private Unix socket.
+pub mod attention;
 pub mod export;
 pub mod server;
 pub mod timeline;
@@ -12,7 +13,7 @@ use bigman_core::{
     },
     export::{self as records, ExportSettings, Record},
     ipc::{DaemonHealth, ErrorBody, ProtectionStatus, Request, Response},
-    model::{now, Report, SampleSeries},
+    model::{now, Report, SampleSeries, Verb},
     notify::NotificationSettings,
     platform::{linux::ProcSockets, ProcessSockets},
     runner::Cancel,
@@ -62,7 +63,7 @@ impl Daemon {
     /// Opens the timeline store. Collection starts separately, with `timeline::start`.
     pub fn new(store: Store) -> anyhow::Result<Self> {
         let timeline = Timeline::open(&store)?;
-        Ok(Self {
+        let daemon = Self {
             exporter: export::Exporter::new(&timeline.db)?,
             timeline,
             sockets: Box::new(ProcSockets),
@@ -71,7 +72,10 @@ impl Daemon {
             stop: bigman_core::runner::cancel(),
             stop_reason: Mutex::default(),
             settings: Mutex::default(),
-        })
+        };
+        attention::carry_over(&daemon);
+        attention::reconcile(&daemon, "Found in Bigman's records when bigmand started");
+        Ok(daemon)
     }
 
     /// Settings no request may change. Empty until the policy file
@@ -289,7 +293,6 @@ impl Daemon {
                     sources,
                     limit: limit.min(20_000),
                 })?),
-                Request::Unread => Response::Unread(self.timeline.db.unread()?),
                 Request::PreviewTransaction { receipt } => {
                     Response::Decision(self.timeline.preview(*receipt, stop))
                 }
@@ -310,11 +313,6 @@ impl Daemon {
                     Some(r) => Response::Receipt(Box::new(r)),
                     None => error(format!("No receipt {id}")),
                 },
-                Request::MarkSeen { through } => {
-                    self.timeline.db.mark_seen(through)?;
-                    self.timeline.publish_unread();
-                    Response::Unread(self.timeline.db.unread()?)
-                }
                 Request::Samples {
                     since,
                     until,
@@ -388,7 +386,44 @@ impl Daemon {
                     Response::Plan(Box::new(actions::preview(&action, store)?))
                 }
                 Request::Apply { action } => {
-                    Response::Done(Box::new(actions::apply(&action, store, stop)?))
+                    let outcome = actions::apply(&action, store, stop)?;
+                    attention::after_action(self, &action);
+                    Response::Done(Box::new(outcome))
+                }
+                Request::Attention => Response::Attention(self.timeline.db.attention()?),
+                Request::OpenItems => Response::OpenItems(attention::open_items(self)?),
+                Request::CloseItem {
+                    source,
+                    key,
+                    through,
+                } => {
+                    if !self.timeline.db.is_open(source, &key)? {
+                        anyhow::ensure!(
+                            self.timeline.db.last_closing(source, &key)?.is_some(),
+                            "There is nothing to review for this entry."
+                        );
+                    }
+                    self.timeline.close_shown(source, &key, through);
+                    Response::Attention(self.timeline.db.attention()?)
+                }
+                Request::Reconcile => {
+                    attention::reconcile(self, "Decided with the bigman command");
+                    Response::Attention(self.timeline.db.attention()?)
+                }
+                Request::ReopenItem { source, key } => {
+                    if let Some(c) = self.timeline.db.last_closing(source, &key)? {
+                        anyhow::ensure!(
+                            c.reopen || c.verb == Verb::Looked,
+                            "This entry was dealt with where it is decided; take that decision back there."
+                        );
+                    }
+                    self.timeline.record_closings(
+                        &[(source, key.clone())],
+                        Verb::Reopen,
+                        &self.timeline.person,
+                        &key,
+                    );
+                    Response::Attention(self.timeline.db.attention()?)
                 }
             })
         })();
@@ -410,6 +445,7 @@ impl Daemon {
             downloads: setup::downloads(),
             receipt_hook: bigman_core::checks::hooks::installed().map(|(_, path)| path),
             services: setup::services_installed(),
+            monitor_expected: canary::setup::expected(&self.store),
         })
     }
 }

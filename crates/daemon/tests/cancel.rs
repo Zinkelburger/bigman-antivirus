@@ -36,6 +36,14 @@ fn disconnect_cancels_a_running_scan() {
         server::serve(&socket, Arc::new(Daemon::new(store).unwrap()), &daemon_stop)
     });
 
+    // Wait until the daemon serves, so the 300 ms below is spent scanning, not
+    // opening its store on a busy machine.
+    let mut client = bigman_core::ipc::client::Client::connect_to(&path).unwrap();
+    assert!(matches!(
+        client.request(Request::Health).unwrap(),
+        Response::Health(_)
+    ));
+
     let stream = UnixStream::connect(&path).unwrap();
     let mut writer = stream.try_clone().unwrap();
     write_frame(

@@ -15,7 +15,7 @@ describe("Hardening", () => {
     expect(rows[0]).toHaveTextContent("Turn off the SSH server");
     expect(within(rows[0] as HTMLElement).getByRole("button", { name: "Turn off…" })).toBeInTheDocument();
     expect(within(screen.getByRole("list", { name: "Optional" })).getAllByRole("listitem")).toHaveLength(2);
-    expect(screen.getByRole("tab", { name: "Hardening" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "Hardening 3" })).toHaveAttribute("aria-selected", "true");
   });
 
   it("gives every suggestion a heading under its group, and says which changes ask for a password", async () => {

@@ -18,8 +18,8 @@ export interface TimelineEntry {
   count: number;
   /** When it was first seen. */
   firstAt: number;
-  /** Arrived since the user last marked Activity as seen. */
-  unread?: boolean | undefined;
+  /** Its item is open: rated Review or High and not dealt with yet. */
+  open?: boolean | undefined;
 }
 
 /** Raw occurrences before folding; `key` says what makes two of them the same thing. */
