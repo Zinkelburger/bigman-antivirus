@@ -73,6 +73,33 @@ sys.exit(1 if detected else 0)
             assert response['type'] == kind, (request, response)
             return response.get('value')
 
+        # Open items: what needs your attention, and the one count every signal shows.
+        def open_items():
+            items = value({'type': 'open_items'}, 'open_items')
+            # The count and the list always agree.
+            assert value({'type': 'attention'}, 'attention')['open'] >= 0
+            return {(i['event']['source'], i['event']['key']): i for i in items}
+
+        def entry(source, match, timeout=20):
+            """Waits for the timeline entry of a check, then returns it."""
+            deadline = time.monotonic() + timeout
+            while True:
+                found = [e for e in value({'type': 'events', 'since': 0, 'until': None, 'sources': [source], 'limit': 500}, 'events') if match(e)]
+                if found:
+                    return found[0]
+                assert time.monotonic() < deadline, f'no {source} entry arrived'
+                time.sleep(0.25)
+
+        def agreed():
+            """The open count is the number of open items, at any moment nothing else changes."""
+            for _ in range(20):
+                before = value({'type': 'attention'}, 'attention')['open']
+                items = value({'type': 'open_items'}, 'open_items')
+                if value({'type': 'attention'}, 'attention')['open'] == before:
+                    assert len(items) == before, (before, items)
+                    return before
+            raise AssertionError('the open count kept moving')
+
         # Scan, preview a quarantine (changes nothing), apply it, restore.
         (downloads / 'ordinary.txt').write_text('ordinary fixture')
         flagged = downloads / 'flagged.txt'
@@ -93,6 +120,24 @@ sys.exit(1 if detected else 0)
         value({'type': 'apply', 'action': done['undo']}, 'done')
         assert flagged.read_text() == 'BIGMAN_TEST_DETECTION'
 
+        # The scan's entry is an open item that Quarantine closes, once every file it
+        # flagged is in quarantine; Restore opens it again.
+        scanned = entry('scan', lambda e: e['link'] == {'kind': 'report', 'id': scan['id']})
+        item = (scanned['source'], scanned['key'])
+        deadline = time.monotonic() + 10
+        while item not in open_items():
+            # It may have arrived while the file was still quarantined, closed by that decision; the restore reopens it.
+            assert time.monotonic() < deadline, 'the restored scan is not open'
+            time.sleep(0.25)
+        assert open_items()[item]['decide'] == 'quarantine' and open_items()[item]['report_kind'] == 'File scan'
+        # Membership, not counts: this machine's own listeners and logins can open items meanwhile.
+        done = value({'type': 'apply', 'action': action}, 'done')
+        assert item not in open_items()
+        agreed()
+        value({'type': 'apply', 'action': done['undo']}, 'done')
+        assert item in open_items()
+        agreed()
+
         # The inspector is chosen from the target: a folder lists package scripts.
         routed = value({'type': 'inspect_any', 'target': str(downloads)}, 'report')
         assert routed['kind'] == 'Project inspection', routed['kind']  # a folder gets packages and repo checks
@@ -104,6 +149,24 @@ sys.exit(1 if detected else 0)
         assert any(f['rule'] == 'shell.credentials' for f in inspected['findings'])
         assert not (root / 'MUST_NOT_RUN').exists()
         assert value({'type': 'report', 'id': inspected['id']}, 'report')['details'].startswith('echo preview')
+        # An inspection has no verb of its own: Mark as reviewed closes its entry, and undoing that reopens it.
+        noticed = entry('scan', lambda e: e['link'] == {'kind': 'report', 'id': inspected['id']})
+        item = (noticed['source'], noticed['key'])
+        deadline = time.monotonic() + 10
+        while item not in open_items():
+            assert time.monotonic() < deadline, 'the inspection did not open an item'
+            time.sleep(0.25)
+        assert open_items()[item]['decide'] == 'looked'
+        shown = open_items()[item]['event']['id']
+        value({'type': 'close_item', 'source': item[0], 'key': item[1], 'through': shown}, 'attention')
+        assert item not in open_items()
+        value({'type': 'reopen_item', 'source': item[0], 'key': item[1]}, 'attention')
+        assert item in open_items()
+        value({'type': 'close_item', 'source': item[0], 'key': item[1], 'through': shown}, 'attention')
+        agreed()
+        # Something Mark as reviewed did not close is not reopened by its undo.
+        refused = ask({'type': 'reopen_item', 'source': 'scan', 'key': 'report:nothing:here:review'})
+        assert refused['type'] == 'attention', refused
         error = ask({'type': 'preview', 'action': {'kind': 'rehearse', 'report': inspected['id'], 'sha256': 'wrong'}})
         assert error['type'] == 'plan'  # A preview only describes; the hash is checked on apply.
         assert ask({'type': 'apply', 'action': {'kind': 'rehearse', 'report': inspected['id'], 'sha256': 'wrong'}})['type'] == 'error'
@@ -148,6 +211,15 @@ sys.exit(1 if detected else 0)
         value({'type': 'preview', 'action': {'kind': 'accept_baseline', 'report': reviewed['id']}}, 'plan')
         value({'type': 'apply', 'action': {'kind': 'accept_baseline', 'report': reviewed['id']}}, 'done')
         assert value({'type': 'changes'}, 'report')['findings'] == []
+        # A startup file that changes after that is an open item until the new list is accepted.
+        (home / '.bashrc').write_text('echo changed startup\n')
+        changed = value({'type': 'changes'}, 'report')
+        assert any(f['severity'] != 'info' for f in changed['findings']), changed['findings']
+        noticed = entry('scan', lambda e: e['link'] == {'kind': 'report', 'id': changed['id']})
+        item = (noticed['source'], noticed['key'])
+        assert open_items()[item]['decide'] == 'accept_baseline'
+        value({'type': 'apply', 'action': {'kind': 'accept_baseline', 'report': changed['id']}}, 'done')
+        assert item not in open_items()
 
         # A session-only canary with a real monitor, verified by a fresh read.
         decoy = home / 'decoy.env'
@@ -185,7 +257,7 @@ sys.exit(1 if detected else 0)
             sub.sendall((json.dumps({'id': 900, 'request': {'type': 'subscribe', 'events': True, 'samples': False}}) + '\n').encode())
             pushes = sub.makefile('rb')
             first = json.loads(pushes.readline())
-            assert first['id'] == 900 and first['response']['value']['type'] == 'unread', first
+            assert first['id'] == 900 and first['response']['value']['type'] == 'attention', first
             value({'type': 'changes'}, 'report')
             started = time.monotonic()
             while True:
@@ -195,15 +267,9 @@ sys.exit(1 if detected else 0)
                     break
             assert time.monotonic() - started < 5, 'a new entry took longer than 5 s to arrive'
 
-        unread = value({'type': 'unread'}, 'unread')
-        assert unread['first_seen'] > 0
-        # The live sources keep noticing things on a busy machine, so an entry can
-        # arrive between asking what is unread and marking it seen. Marking through
-        # the newest entry leaves nothing unread once no entry lands in between.
-        deadline = time.monotonic() + 20
-        while value({'type': 'mark_seen', 'through': unread['through']}, 'unread')['first_seen'] != 0:
-            assert time.monotonic() < deadline, 'marking everything seen never left nothing unread'
-            unread = value({'type': 'unread'}, 'unread')
+        # There is no bulk "seen" any more: the count drops only when items are dealt with.
+        assert ask({'type': 'mark_seen', 'through': 0})['type'] == 'error'
+        agreed()
         names = {s['name'] for s in value({'type': 'sources'}, 'sources')}
         assert names >= {'throughput', 'traffic', 'connections', 'listeners', 'denials', 'reports'}, names
 
@@ -293,7 +359,7 @@ sys.exit(1 if detected else 0)
         stopped = subprocess.run([str(bin_dir / 'bigman'), 'daemon', 'stop'], env=env, capture_output=True, text=True, timeout=60)
         assert stopped.returncode == 0 and 'bigmand stopped' in stopped.stdout, (stopped.stdout, stopped.stderr)
         assert daemon.wait(timeout=5) == 0
-        print('PASS: scan, previewed quarantine and restore, nonexecuting inspection, package policy, disposable container launch, reviewed baseline, verified canary, history, timeline, live push, unread, receipt preview, Downloads and project watches, turning a watch off, stopping from the CLI and CLI over the daemon socket')
+        print('PASS: scan, previewed quarantine and restore, nonexecuting inspection, package policy, disposable container launch, reviewed baseline, verified canary, history, timeline, live push, open items closed by quarantine, accept as baseline and mark as reviewed, receipt preview, Downloads and project watches, turning a watch off, stopping from the CLI and CLI over the daemon socket')
     finally:
         daemon.terminate()
         daemon.wait(timeout=10)
@@ -319,6 +385,16 @@ sys.exit(1 if detected else 0)
         ssh = next(s for s in review['suggestions'] if s['id'] == 'harden.sshd')
         assert ssh['fix'] == {'kind': 'bigman', 'admin': True, 'verb': 'Turn off'}, ssh
 
+        # The daemon's hardening source enters each open suggestion as an item.
+        sshd_item = ('hardening', 'harden:harden.sshd')
+        lock_item = ('hardening', 'harden:harden.screen_lock')
+        deadline = time.monotonic() + 60
+        while not {sshd_item, lock_item} <= set(open_items()):
+            assert time.monotonic() < deadline, f'hardening suggestions did not open items: {list(open_items())}'
+            time.sleep(0.5)
+        assert open_items()[sshd_item]['decide'] == 'leave_as_is'
+        agreed()
+
         # The app sends only the suggestion's id; the daemon works out the command.
         action = {'kind': 'harden', 'id': 'harden.sshd'}
         plan = value({'type': 'preview', 'action': action}, 'plan')
@@ -328,6 +404,7 @@ sys.exit(1 if detected else 0)
         assert 'new setting is in place' in done['message'], done
         assert hardening_fakes.pkexec_calls(htools) == [['systemctl', 'disable', '--now', 'sshd.service']]
         assert done['undo'] == {'kind': 'undo_hardening', 'id': 'harden.sshd'}
+        assert sshd_item not in open_items(), 'making the change closes it'
         after = value({'type': 'hardening'}, 'hardening')
         assert [a['id'] for a in after['applied']] == ['harden.sshd']
         assert 'harden.sshd' not in {s['id'] for s in after['suggestions']}
@@ -336,6 +413,7 @@ sys.exit(1 if detected else 0)
         value({'type': 'apply', 'action': done['undo']}, 'done')
         assert hardening_fakes.unit(htools, 'sshd.service')['active'] == 'active'
         assert value({'type': 'hardening'}, 'hardening')['applied'] == []
+        assert sshd_item in open_items(), 'undoing the change reopens it'
 
         # Leave as it is changes nothing on the computer, and its own outcome offers the reverse.
         keep = {'kind': 'keep_setting', 'id': 'harden.screen_lock', 'keep': True}
@@ -344,13 +422,27 @@ sys.exit(1 if detected else 0)
         assert left['undo'] == {'kind': 'keep_setting', 'id': 'harden.screen_lock', 'keep': False}
         assert next(s for s in value({'type': 'hardening'}, 'hardening')['suggestions'] if s['id'] == 'harden.screen_lock')['kept']
         assert 'Autolock=false' in (hhome / '.config' / 'kscreenlockerrc').read_text()
+        assert lock_item not in open_items(), 'Leave as it is closes it'
+        agreed()
+
+        # Every closing is recorded in one place: who, with which verb, on what.
+        import sqlite3
+        db = sqlite3.connect(f"file:{root / 'harden-state' / 'bigman.db'}?mode=ro", uri=True)
+        log = db.execute('SELECT key, verb, reopen, by, subject FROM closings ORDER BY id').fetchall()
+        db.close()
+        me = __import__('pwd').getpwuid(os.geteuid()).pw_name
+        assert log == [
+            ('harden:harden.sshd', 'harden', 0, me, 'harden.sshd'),
+            ('harden:harden.sshd', 'undo_hardening', 1, me, 'harden.sshd'),
+            ('harden:harden.screen_lock', 'leave_as_is', 0, me, 'harden.screen_lock'),
+        ], log
 
         # An id the review no longer has is refused, before and at apply; nothing runs.
         stale = {'kind': 'harden', 'id': 'harden.nothing'}
         assert ask({'type': 'preview', 'action': stale})['type'] == 'error'
         assert ask({'type': 'apply', 'action': stale})['type'] == 'error'
         assert len(hardening_fakes.pkexec_calls(htools)) == 2
-        print('PASS: hardening review, previewed admin change through pkexec, check after, undo, leave as it is and refusal over the daemon socket')
+        print('PASS: hardening review, open items for suggestions, previewed admin change through pkexec closing its item, check after, undo reopening it, leave as it is closing one, the closing record, and refusal over the daemon socket')
     finally:
         daemon.terminate()
         daemon.wait(timeout=10)
