@@ -3,10 +3,12 @@
 //! transaction commits. Installing one is a previewed action approved through
 //! polkit; removing it is the same file deleted.
 use super::preview::Manager;
-use crate::runner::{self, Cancel};
+use crate::{
+    privileged,
+    runner::{self, Cancel},
+};
 use anyhow::{bail, Context, Result};
 use std::{
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -58,21 +60,11 @@ pub fn manager() -> Option<Manager> {
 /// changeable by anyone but root: otherwise any process running as you could edit
 /// it and gain root at the next update.
 pub fn trusted_binary(exe: &Path) -> Result<()> {
-    let mut path = Some(exe);
-    while let Some(p) = path {
-        let meta = p
-            .metadata()
-            .with_context(|| format!("Cannot inspect {}", p.display()))?;
-        if meta.uid() != 0 || meta.mode() & 0o022 != 0 {
-            bail!(
-                "The package manager runs this hook as root, so Bigman must be installed system-wide (owned by root, not writable by others). {} is {}.",
-                p.display(),
-                if meta.uid() != 0 { "not owned by root" } else { "writable by others" }
-            );
-        }
-        path = p.parent().filter(|parent| !parent.as_os_str().is_empty());
-    }
-    Ok(())
+    privileged::root_only(exe).map_err(|why| {
+        anyhow::anyhow!(
+            "The package manager runs this hook as root, so it needs Bigman installed system-wide: install the Bigman package for your distribution (.deb, .rpm or the Arch package). {why}, so a program running as you could replace it."
+        )
+    })
 }
 
 pub fn installed() -> Option<(Manager, PathBuf)> {
@@ -86,8 +78,10 @@ fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
-/// The one root command that installs (or removes) the hook, shown in the preview.
-pub fn plan(remove: bool) -> Result<(Manager, PathBuf, String, String)> {
+/// The one root command that installs (or removes) the hook, shown in the
+/// preview: the manager, the hook file, its text (given to the command on
+/// standard input), and the pkexec command.
+pub fn plan(remove: bool) -> Result<(Manager, PathBuf, String, Vec<String>)> {
     let manager = manager().context("Bigman found no dnf, apt or pacman to add a hook to")?;
     let path = hook_path(manager);
     if remove {
@@ -95,7 +89,7 @@ pub fn plan(remove: bool) -> Result<(Manager, PathBuf, String, String)> {
             manager,
             path.clone(),
             String::new(),
-            format!("rm -f {}", quote(&path.to_string_lossy())),
+            privileged::pkexec(&["rm", "-f", "--", &path.to_string_lossy()])?,
         ));
     }
     let exe = runner::bigman_executable()?;
@@ -110,7 +104,7 @@ pub fn plan(remove: bool) -> Result<(Manager, PathBuf, String, String)> {
         "install -D -m 0644 -o root -g root /dev/stdin {}",
         quote(&path.to_string_lossy())
     ));
-    Ok((manager, path, content, script))
+    Ok((manager, path, content, privileged::pkexec_script(&script)?))
 }
 
 fn rpm_installed(name: &str) -> bool {
@@ -124,9 +118,9 @@ fn rpm_installed(name: &str) -> bool {
 
 /// Runs the plan through pkexec; the hook text goes in on standard input.
 pub fn apply(remove: bool, stop: &Cancel) -> Result<String> {
-    let (manager, path, content, script) = plan(remove)?;
-    let mut cmd = Command::new("pkexec");
-    cmd.args(["/bin/sh", "-c", &script]);
+    let (manager, path, content, command) = plan(remove)?;
+    let mut cmd = Command::new(&command[0]);
+    cmd.args(&command[1..]);
     let out = runner::run_with_input(&mut cmd, content.as_bytes(), 600, stop)?;
     if !out.ok() {
         bail!(
@@ -179,7 +173,8 @@ mod tests {
         let exe = dir.path().join("bigman");
         std::fs::write(&exe, "").unwrap();
         let err = trusted_binary(&exe).unwrap_err().to_string();
-        assert!(err.contains("must be installed system-wide"), "{err}");
+        assert!(err.contains("needs Bigman installed system-wide"), "{err}");
+        assert!(err.contains("is not owned by root"), "{err}");
         assert!(
             trusted_binary(Path::new("/usr/bin/sh")).is_ok() || !Path::new("/usr/bin/sh").exists()
         );

@@ -105,25 +105,19 @@ pub fn tool_plan(tool: &str) -> Result<Vec<String>> {
     if !fedora && !debian {
         bail!("Automatic package setup supports Fedora, Debian and Ubuntu. Use your distribution's package manager on this system.");
     }
-    let mut cmd = if fedora {
-        vec!["pkexec", "dnf", "install", "-y"]
+    let mut argv = if fedora {
+        vec!["dnf", "install", "-y"]
     } else {
-        vec!["pkexec", "apt-get", "install", "-y"]
-    }
-    .into_iter()
-    .map(String::from)
-    .collect::<Vec<_>>();
+        vec!["apt-get", "install", "-y"]
+    };
     for p in packages {
-        cmd.push(
-            if debian && p == "ShellCheck" {
-                "shellcheck"
-            } else {
-                p
-            }
-            .into(),
-        );
+        argv.push(if debian && p == "ShellCheck" {
+            "shellcheck"
+        } else {
+            p
+        });
     }
-    Ok(cmd)
+    crate::privileged::pkexec(&argv)
 }
 /// Your login name, from the password database rather than the environment.
 fn login_name() -> Result<String> {
@@ -152,22 +146,10 @@ pub fn journal_group_plan(remove: bool) -> Result<Vec<String>> {
         bail!("This system has no systemd-journal group; the journal may use adm or wheel instead");
     }
     let user = login_name()?;
-    Ok(if remove {
-        vec![
-            "pkexec".into(),
-            "gpasswd".into(),
-            "-d".into(),
-            user,
-            "systemd-journal".into(),
-        ]
+    crate::privileged::pkexec(&if remove {
+        ["gpasswd", "-d", &user, "systemd-journal"]
     } else {
-        vec![
-            "pkexec".into(),
-            "usermod".into(),
-            "-aG".into(),
-            "systemd-journal".into(),
-            user,
-        ]
+        ["usermod", "-aG", "systemd-journal", &user]
     })
 }
 

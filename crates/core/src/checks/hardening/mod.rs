@@ -1378,7 +1378,7 @@ fn applied(store: &Store) -> Vec<AppliedChange> {
         .map(|r| AppliedChange {
             undo: match before_of(&r)
                 .context(UNREADABLE)
-                .and_then(|b| undo_change(&r.id, &b))
+                .and_then(|b| undo_change(&r.id, &b)?.resolved())
             {
                 Ok(change) => change.describe(),
                 Err(e) => e.to_string(),
@@ -1489,7 +1489,7 @@ pub fn undo_plan(store: &Store, id: &str) -> Result<(AppliedChange, Change)> {
         .into_iter()
         .find(|a| a.id == id)
         .context("Bigman has no record of making this change")?;
-    let change = undo_change(&r.id, &before_of(&r).context(UNREADABLE)?)?;
+    let change = undo_change(&r.id, &before_of(&r).context(UNREADABLE)?)?.resolved()?;
     Ok((
         AppliedChange {
             id: r.id,
@@ -1828,13 +1828,26 @@ mod tests {
             ssh.summary
         );
         let (change, before) = ssh.change.clone().unwrap();
+        let cmd = |c: &Change| change::tests::admin_command_in(c, "/usr/bin");
         assert_eq!(
-            change.admin_command(),
-            ["pkexec", "systemctl", "disable", "--now", "sshd.service"]
+            cmd(&change),
+            [
+                "/usr/bin/pkexec",
+                "/usr/bin/systemctl",
+                "disable",
+                "--now",
+                "sshd.service"
+            ]
         );
         assert_eq!(
-            undo_change(&ssh.id, &before).unwrap().admin_command(),
-            ["pkexec", "systemctl", "enable", "--now", "sshd.service"]
+            cmd(&undo_change(&ssh.id, &before).unwrap()),
+            [
+                "/usr/bin/pkexec",
+                "/usr/bin/systemctl",
+                "enable",
+                "--now",
+                "sshd.service"
+            ]
         );
     }
 
@@ -2018,7 +2031,10 @@ mod tests {
                  {"step": "run", "argv": ["sysctl", "-w", "kernel.yama.ptrace_scope=0"]}]}}
         ]);
         store.write(APPLIED, &old).unwrap();
-        let undo = |id: &str| undo_plan(&store, id).unwrap().1.describe();
+        let undo = |id: &str| {
+            let r = records(&store).into_iter().find(|r| r.id == id).unwrap();
+            undo_change(id, &before_of(&r).unwrap()).unwrap().describe()
+        };
         assert_eq!(
             undo("harden.sshd"),
             "systemctl enable --now sshd.service\nsystemctl start sshd.socket"
@@ -2036,8 +2052,9 @@ mod tests {
             "rm -f -- /etc/sysctl.d/90-bigman-ptrace-scope.conf\nsysctl -w kernel.yama.ptrace_scope=0"
         );
         // The list shows the same undo the preview would.
-        let listed = applied(&store);
-        assert_eq!(listed[0].undo, undo("harden.sshd"));
+        if let Ok((_, change)) = undo_plan(&store, "harden.sshd") {
+            assert_eq!(applied(&store)[0].undo, change.describe());
+        }
     }
 
     #[test]

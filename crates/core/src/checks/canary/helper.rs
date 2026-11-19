@@ -205,8 +205,9 @@ pub fn apply(remove: bool, stop: &Cancel) -> Result<String> {
         }
         checked_install(source()?, &PREVIEWED)?
     };
-    let mut cmd = Command::new("pkexec");
-    cmd.args(["/bin/sh", "-c", &p.script]);
+    let argv = crate::privileged::pkexec_script(&p.script)?;
+    let mut cmd = Command::new(&argv[0]);
+    cmd.args(&argv[1..]);
     let out = runner::run_with_input(&mut cmd, &p.binary, 300, stop)?;
     if !out.ok() {
         bail!(
@@ -265,12 +266,9 @@ pub fn allow_lock_script(uid: u32) -> String {
 /// Turns on account locking for the current account, with administrator
 /// approval through polkit.
 pub fn allow_lock() -> Result<()> {
-    let mut cmd = Command::new("pkexec");
-    cmd.args([
-        "/bin/sh",
-        "-c",
-        &allow_lock_script(unsafe { libc::getuid() }),
-    ]);
+    let argv = crate::privileged::pkexec_script(&allow_lock_script(unsafe { libc::getuid() }))?;
+    let mut cmd = Command::new(&argv[0]);
+    cmd.args(&argv[1..]);
     let out = runner::run(&mut cmd, 300, &runner::cancel())?;
     if !out.ok() {
         bail!("Account locking was not turned on: {}", out.stderr.trim());

@@ -31,6 +31,7 @@ use std::{
 pub mod fanotify;
 pub mod reader;
 pub mod server;
+pub mod trust;
 
 /// Where the helper listens. systemd creates the directory (RuntimeDirectory).
 pub const SOCKET: &str = "/run/bigman-canary/helper.sock";

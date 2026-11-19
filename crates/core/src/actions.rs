@@ -373,7 +373,8 @@ fn paths(list: &[PathBuf]) -> String {
 pub fn preview(action: &Action, store: &Store) -> Result<ActionPlan> {
     Ok(match action {
         Action::ReceiptHook { remove } => {
-            let (manager, path, content, script) = hooks::plan(*remove)?;
+            let (manager, path, content, command) = hooks::plan(*remove)?;
+            let command = crate::privileged::display(&command);
             ActionPlan {
                 undo: Some(if *remove {
                     "Turn the preview on again from Setup.".into()
@@ -392,9 +393,9 @@ pub fn preview(action: &Action, store: &Store) -> Result<ActionPlan> {
                         )
                     },
                     if *remove {
-                        format!("pkexec /bin/sh -c \"{script}\"")
+                        command
                     } else {
-                        format!("{}\n\n{content}\npkexec /bin/sh -c \"{script}\"", path.display())
+                        format!("{}\n\n{content}\n{command}", path.display())
                     },
                 )
             }
@@ -414,7 +415,7 @@ pub fn preview(action: &Action, store: &Store) -> Result<ActionPlan> {
                     &s.title,
                     &verb,
                     format!("{}\n\n{}", s.tradeoff, change.who()),
-                    change.describe(),
+                    change.resolved()?.describe(),
                 )
             }
         }
@@ -1067,7 +1068,10 @@ mod tests {
         let shown = preview(&action, &store).unwrap().details;
         let (_, runs) = hardening::undo_plan(&store, "harden.sshd").unwrap();
         assert_eq!(shown, runs.describe(), "the preview is not what runs");
-        assert_eq!(shown, "systemctl enable --now sshd.service");
+        assert!(
+            shown.ends_with("systemctl enable --now sshd.service"),
+            "{shown}"
+        );
         assert!(!format!("{runs:?}").contains("sudoers"), "{runs:?}");
 
         // Values the change could not have replaced are refused.
