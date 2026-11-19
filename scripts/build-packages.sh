@@ -28,12 +28,14 @@ export SOURCE_DATE_EPOCH
 # bigman-canary-helper is the optional root service for canary reader identification.
 # It ships beside bigman, where Protect > Canaries looks for it; nothing installs or
 # starts it until the user turns reader identification on.
-"$cargo" build --locked --release -p bigman-cli -p bigman-daemon -p bigman-canary-helper
+# bigman-admin is the administrator entry point every root change goes through, with
+# its polkit policy (one action per operation); both are installed only by packages.
+"$cargo" build --locked --release -p bigman-cli -p bigman-daemon -p bigman-canary-helper -p bigman-admin
 
 # tauri.conf.json bundles the CLI, the daemon and the helper from here, wherever the target dir is.
 stage=crates/app/src-tauri/bundle-bin
 rm -rf "$stage"
-install -Dm755 -t "$stage" "$target/release/bigman" "$target/release/bigmand" "$target/release/bigman-canary-helper"
+install -Dm755 -t "$stage" "$target/release/bigman" "$target/release/bigmand" "$target/release/bigman-canary-helper" "$target/release/bigman-admin"
 # Builds bigman-app in release mode, then the .deb and .rpm.
 (cd crates/app/src-tauri && ../ui/node_modules/.bin/tauri build --ci --bundles deb,rpm -- --locked)
 
@@ -51,6 +53,9 @@ install -Dm644 packaging/linux/bigman-app.desktop "$dir/share/applications/bigma
 # For the Arch package: the helper's unit and the scripts its bigman-bin.install runs.
 install -Dm644 packaging/linux/bigman-canary-helper.service "$dir/lib/systemd/system/bigman-canary-helper.service"
 install -Dm755 -t "$dir/lib/bigman" packaging/linux/postinst packaging/linux/prerm
+# For the Arch package too: the administrator entry point and its polkit policy.
+install -Dm755 "$target/release/bigman-admin" "$dir/libexec/bigman/bigman-admin"
+install -Dm644 packaging/linux/org.bigman.admin.policy "$dir/share/polkit-1/actions/org.bigman.admin.policy"
 icons=crates/app/src-tauri/icons
 for pair in 32x32:32x32.png 128x128:128x128.png 256x256:128x128@2x.png 512x512:icon.png; do
   install -Dm644 "$icons/${pair#*:}" "$dir/share/icons/hicolor/${pair%%:*}/apps/bigman-app.png"

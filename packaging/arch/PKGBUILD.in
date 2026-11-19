@@ -23,6 +23,9 @@ package() {
   install -Dm755 -t "$pkgdir/usr/bin" bin/bigman bin/bigmand bin/bigman-app bin/bigman-canary-helper
   install -Dm644 -t "$pkgdir/usr/lib/systemd/system" lib/systemd/system/bigman-canary-helper.service
   install -Dm755 -t "$pkgdir/usr/lib/bigman" lib/bigman/postinst lib/bigman/prerm
+  # The administrator entry point and its polkit policy (one action per operation).
+  install -Dm755 libexec/bigman/bigman-admin "$pkgdir/usr/libexec/bigman/bigman-admin"
+  install -Dm644 -t "$pkgdir/usr/share/polkit-1/actions" share/polkit-1/actions/org.bigman.admin.policy
   install -Dm644 -t "$pkgdir/usr/share/applications" share/applications/bigman-app.desktop
   for icon in share/icons/hicolor/*/apps/bigman-app.png; do
     install -Dm644 "$icon" "$pkgdir/usr/$icon"
