@@ -1508,7 +1508,28 @@ mod tests {
     fn a_real_child_is_stopped_and_not_restarted() {
         let d = tempfile::tempdir().unwrap();
         let store = Store::open(Some(d.path().join("state"))).unwrap();
-        let mut child = Command::new("sleep").arg("300").spawn().unwrap();
+        // A copy of sleep under a name nothing else runs (short enough for the
+        // 15-byte process name): the watch counts any
+        // new process of the same program, account and arguments (or the same
+        // service unit) as a restart, and other `sleep` processes started on a
+        // busy machine, in this session's unit included, are exactly that.
+        let program = d.path().join(format!("bmr-{}", std::process::id()));
+        let sleep = ["/usr/bin/sleep", "/bin/sleep"]
+            .into_iter()
+            .find(|p| std::path::Path::new(p).exists())
+            .unwrap();
+        std::fs::copy(sleep, &program).unwrap();
+        let mut child = (0..50)
+            .find_map(|_| match Command::new(&program).arg("300").spawn() {
+                // Another test thread forking while the copy was open for
+                // writing holds it open a moment longer (ETXTBSY).
+                Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => {
+                    std::thread::sleep(Duration::from_millis(20));
+                    None
+                }
+                other => Some(other.unwrap()),
+            })
+            .expect("the copied sleep could be started");
         let pid = child.id();
         let start = read_proc(pid).unwrap().start;
         assert!(
@@ -1532,9 +1553,12 @@ mod tests {
         assert_eq!(rules(&report), ["respawn.not-restarted"]);
         assert!(store.root.join(record_name(&report.id).unwrap()).exists());
         let (summary, details, _) = start_plan(&store, &report.id).unwrap();
-        assert!(summary.starts_with("Start sleep again"));
         assert!(
-            details.ends_with("-- /usr/bin/sleep 300") || details.ends_with("sleep 300"),
+            summary.starts_with(&format!("Start bmr-{} again", std::process::id())),
+            "{summary}"
+        );
+        assert!(
+            details.ends_with(&format!("{} 300", program.display())),
             "{details}"
         );
     }
