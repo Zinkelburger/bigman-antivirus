@@ -111,6 +111,8 @@ pub fn label(name: &str) -> &'static str {
         "heartbeat" => "Gaps in Bigman's monitoring",
         "skills" => "AI skills and plugins, as they are installed or change",
         "running" => "Running programs, kernel modules and sockets, every ten minutes",
+        "export_journald" => "Sending records to the system journal",
+        "export_file" => "Sending records to a file",
         _ => "Other",
     }
 }

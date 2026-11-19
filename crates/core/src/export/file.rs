@@ -1,0 +1,356 @@
+//! The file sink: JSON lines appended to a file in a private directory, rotated
+//! by size with renames (`events.jsonl` → `events.jsonl.1` → …) so a collector
+//! tailing the file follows it. The account that runs Bigman can edit this file;
+//! collectors that can read the journal should use the journald sink instead.
+use super::{Partial, Record, Sink};
+use anyhow::{bail, Context, Result};
+use std::{
+    fs::{self, File, OpenOptions},
+    io::Write,
+    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+    path::{Component, Path, PathBuf},
+};
+
+/// Rotate once the file would grow past this.
+pub const MAX_BYTES: u64 = 10 * 1024 * 1024;
+/// Rotated files kept: `events.jsonl.1` to `events.jsonl.3`.
+pub const KEEP: u32 = 3;
+/// The file's mode. A policy may later widen it for a collector's group.
+pub const MODE: u32 = 0o600;
+
+/// Refuses a path the sink could not use safely: it must be absolute, name a
+/// file, and contain no `.` or `..` parts.
+pub fn check_path(path: &Path) -> Result<()> {
+    if !path.is_absolute() {
+        bail!(
+            "The export file must be an absolute path: {}",
+            path.display()
+        );
+    }
+    if path.file_name().is_none()
+        || path
+            .components()
+            .skip(1)
+            .any(|c| !matches!(c, Component::Normal(_)))
+    {
+        bail!(
+            "The export file must name a file without . or .. parts: {}",
+            path.display()
+        );
+    }
+    if path.parent().is_none_or(|p| p == Path::new("/")) {
+        bail!(
+            "The export file needs a directory of its own: {}",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
+/// The directory a file sink writes in, checked like Bigman's own state
+/// directory: owned by you, not a symlink, mode 0700. A missing directory is
+/// fine here; it is created 0700 on first write.
+pub fn check_dir(path: &Path) -> Result<()> {
+    check_path(path)?;
+    let dir = path.parent().context("The export file has no directory")?;
+    match fs::symlink_metadata(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e).with_context(|| format!("Cannot read {}", dir.display())),
+        Ok(meta) => {
+            if !meta.is_dir()
+                || meta.uid() != unsafe { libc::geteuid() }
+                || meta.mode() & 0o077 != 0
+            {
+                bail!(
+                    "Private directory must be owned by you, not a symlink, and mode 0700: {}",
+                    dir.display()
+                );
+            }
+            Ok(())
+        }
+    }
+}
+
+/// The path of rotated file `n` (`events.jsonl.1`).
+pub fn rotated(path: &Path, n: u32) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(format!(".{n}"));
+    PathBuf::from(name)
+}
+
+pub struct FileSink {
+    path: PathBuf,
+    mode: u32,
+    max_bytes: u64,
+    keep: u32,
+    file: Option<File>,
+}
+
+impl FileSink {
+    pub fn new(path: &Path) -> Self {
+        FileSink {
+            path: path.into(),
+            mode: MODE,
+            max_bytes: MAX_BYTES,
+            keep: KEEP,
+            file: None,
+        }
+    }
+
+    /// A smaller rotation size, for tests.
+    pub fn with_max_bytes(mut self, max_bytes: u64) -> Self {
+        self.max_bytes = max_bytes;
+        self
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The open file, reopened when the path no longer names the file we hold
+    /// (removed, or rotated by someone else).
+    fn open(&mut self) -> Result<&mut File> {
+        if let Some(file) = &self.file {
+            let held = file.metadata()?;
+            let current = fs::symlink_metadata(&self.path).ok();
+            if !current.is_some_and(|m| m.dev() == held.dev() && m.ino() == held.ino()) {
+                self.file = None;
+            }
+        }
+        if self.file.is_none() {
+            check_path(&self.path)?;
+            let dir = self
+                .path
+                .parent()
+                .context("The export file has no directory")?;
+            crate::store::private_dir(dir)?;
+            let file = OpenOptions::new()
+                .append(true)
+                .create(true)
+                .mode(self.mode)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+                .open(&self.path)
+                .with_context(|| format!("Cannot open {}", self.path.display()))?;
+            let meta = file.metadata()?;
+            if !meta.is_file() || meta.uid() != unsafe { libc::geteuid() } {
+                bail!(
+                    "The export file must be a regular file you own: {}",
+                    self.path.display()
+                );
+            }
+            if meta.mode() & 0o777 != self.mode {
+                file.set_permissions(fs::Permissions::from_mode(self.mode))?;
+            }
+            self.file = Some(file);
+        }
+        Ok(self.file.as_mut().expect("opened above"))
+    }
+
+    /// Renames the files one step down, dropping the oldest, so the next write
+    /// starts a new file.
+    fn rotate(&mut self) -> Result<()> {
+        self.file = None;
+        for n in (1..self.keep).rev() {
+            match fs::rename(rotated(&self.path, n), rotated(&self.path, n + 1)) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(e).context("Cannot rotate the export file")
+                }
+                _ => {}
+            }
+        }
+        fs::rename(&self.path, rotated(&self.path, 1)).context("Cannot rotate the export file")
+    }
+
+    fn write_line(&mut self, line: &[u8]) -> Result<()> {
+        let max = self.max_bytes;
+        // The size on disk, not a count of our own writes: anything else that
+        // appended counts too.
+        let size = self.open()?.metadata()?.len();
+        if size > 0 && size + line.len() as u64 > max {
+            self.rotate()?;
+        }
+        let shown = self.path.display().to_string();
+        let file = self.open()?;
+        // One write per record, so a reader never sees half a line from us.
+        file.write_all(line)
+            .with_context(|| format!("Cannot write {shown}"))
+    }
+}
+
+impl Sink for FileSink {
+    fn send(&mut self, records: &[Record]) -> Result<(), Partial> {
+        let mut written = 0;
+        let mut failure = None;
+        for r in records {
+            let mut line = r.to_line().into_bytes();
+            line.push(b'\n');
+            match self.write_line(&line) {
+                Ok(()) => written += 1,
+                Err(e) => {
+                    failure = Some(e);
+                    break;
+                }
+            }
+        }
+        // The cursor moves only past lines that reached the disk.
+        if written > 0 {
+            if let Some(file) = &self.file {
+                if let Err(e) = file.sync_data() {
+                    self.file = None;
+                    return Err(Partial {
+                        sent: 0,
+                        error: anyhow::Error::new(e).context("Cannot flush the export file"),
+                    });
+                }
+            }
+        }
+        match failure {
+            Some(error) => {
+                self.file = None;
+                Err(Partial {
+                    sent: written,
+                    error,
+                })
+            }
+            None => Ok(()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::export::Identity;
+
+    fn record(n: u64) -> Record {
+        let identity = Identity {
+            host: "h".into(),
+            host_id: None,
+            user: None,
+            uid: 1000,
+            version: "0.2.0".into(),
+            store_id: "s".into(),
+        };
+        Record::stopped(&identity, n, 0, "signal")
+    }
+
+    fn lines(path: &Path) -> Vec<Record> {
+        fs::read_to_string(path)
+            .unwrap_or_default()
+            .lines()
+            .map(|l| Record::from_line(l).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn appends_json_lines_in_a_private_directory() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("state/bigman/export/events.jsonl");
+        let mut sink = FileSink::new(&path);
+        sink.send(&[record(1), record(2)]).unwrap();
+        sink.send(&[record(3)]).unwrap();
+        assert_eq!(
+            lines(&path)
+                .iter()
+                .map(|r| r.id.clone())
+                .collect::<Vec<_>>(),
+            [
+                "h:1000:s:stopped:1",
+                "h:1000:s:stopped:2",
+                "h:1000:s:stopped:3"
+            ]
+        );
+        assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+        assert_eq!(
+            fs::metadata(path.parent().unwrap()).unwrap().mode() & 0o777,
+            0o700
+        );
+        // A broadened file is put back to 0600 when reopened.
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        let mut again = FileSink::new(&path);
+        again.send(&[record(4)]).unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+    }
+
+    #[test]
+    fn rotates_by_size_and_keeps_three() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("export/events.jsonl");
+        let size = record(1).to_line().len() as u64 + 1;
+        // Two records per file.
+        let mut sink = FileSink::new(&path).with_max_bytes(size * 2);
+        for n in 1..=9 {
+            sink.send(&[record(n)]).unwrap();
+        }
+        let ids = |p: &Path| {
+            lines(p)
+                .iter()
+                .map(|r| r.id.rsplit(':').next().unwrap().to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&path), ["9"]);
+        assert_eq!(ids(&rotated(&path, 1)), ["7", "8"]);
+        assert_eq!(ids(&rotated(&path, 2)), ["5", "6"]);
+        assert_eq!(ids(&rotated(&path, 3)), ["3", "4"]);
+        assert!(!rotated(&path, 4).exists(), "only three are kept");
+    }
+
+    #[test]
+    fn a_file_removed_underneath_is_recreated() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("export/events.jsonl");
+        let mut sink = FileSink::new(&path);
+        sink.send(&[record(1)]).unwrap();
+        fs::remove_file(&path).unwrap();
+        sink.send(&[record(2)]).unwrap();
+        assert_eq!(lines(&path).len(), 1);
+    }
+
+    #[test]
+    fn refuses_symlinked_and_shared_directories_and_symlinked_files() {
+        let d = tempfile::tempdir().unwrap();
+        let real = d.path().join("real");
+        fs::create_dir(&real).unwrap();
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o700)).unwrap();
+        let link = d.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let p = FileSink::new(&link.join("events.jsonl"))
+            .send(&[record(1)])
+            .unwrap_err();
+        assert_eq!(p.sent, 0);
+        assert!(
+            p.error.to_string().contains("not a symlink"),
+            "{:#}",
+            p.error
+        );
+        assert!(check_dir(&link.join("events.jsonl")).is_err());
+
+        let shared = d.path().join("shared");
+        fs::create_dir(&shared).unwrap();
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(FileSink::new(&shared.join("events.jsonl"))
+            .send(&[record(1)])
+            .is_err());
+        assert!(check_dir(&shared.join("events.jsonl")).is_err());
+
+        let target = d.path().join("elsewhere");
+        fs::write(&target, "").unwrap();
+        std::os::unix::fs::symlink(&target, real.join("events.jsonl")).unwrap();
+        assert!(FileSink::new(&real.join("events.jsonl"))
+            .send(&[record(1)])
+            .is_err());
+        assert_eq!(
+            fs::read_to_string(&target).unwrap(),
+            "",
+            "nothing written through the link"
+        );
+
+        assert!(
+            check_dir(&d.path().join("new/events.jsonl")).is_ok(),
+            "missing is created later"
+        );
+        assert!(check_path(Path::new("/events.jsonl")).is_err());
+        assert!(check_path(Path::new("/home/a/../b/events.jsonl")).is_err());
+        assert!(check_path(Path::new("relative.jsonl")).is_err());
+    }
+}
