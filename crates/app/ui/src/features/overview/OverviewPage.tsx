@@ -189,7 +189,13 @@ function GettingStarted({ onOpenSetup }: { onOpenSetup: () => void }) {
   const openProtect = useShell((s) => s.openProtect);
   if (!readiness) return null;
   const items = readinessItems(readiness);
-  const steps = items.filter((i) => i.required && !i.done && i.step);
+  const open = items.filter((i) => i.required && !i.done && i.step);
+  // On a managed laptop, installing tools and joining groups are the
+  // organization's to decide: Setup shows them as they are, with their action,
+  // but they are not set as the employee's to-dos. Marking the startup files as
+  // known stays theirs: only the person at the keyboard recognises them.
+  const steps = policy?.managed ? open.filter((i) => i.id === "baseline") : open;
+  const forOrg = open.length - steps.length;
   if (steps.length === 0) return null;
   const done = items.filter((i) => i.required && i.done).length;
   const required = items.filter((i) => i.required).length;
@@ -206,7 +212,8 @@ function GettingStarted({ onOpenSetup }: { onOpenSetup: () => void }) {
           {policy?.managed
             ? `Your organization manages it on this computer${locked.length ? " and set which of these run" : ""}; Setup says what it set and what it receives.`
             : "Setup turns any of these off."}{" "}
-          {String(done)} of {String(required)} things Bigman needs are ready.
+          {String(done)} of {String(required)} things Bigman needs are ready
+          {forOrg > 0 ? `; ${forOrg === 1 ? "one more is" : `${String(forOrg)} more are`} for whoever looks after this computer, and Setup lists ${forOrg === 1 ? "it" : "them"}` : ""}.
         </p>
       </div>
       <ol className="m-0 flex list-none flex-col gap-4 p-0">

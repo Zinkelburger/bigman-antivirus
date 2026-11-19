@@ -33,12 +33,14 @@ This builds `bigman` (the CLI), `bigmand` (the background service that runs ever
 
 ## First use
 
-1. Open **Bigman** from the application menu. A note on **Overview** lists what it does on its own (see the next section); turn off anything you don't want.
-2. On **Overview**, click **Run checkup**. It only reads: which of Bigman's tools are installed, how old the malware signatures are, and which programs accept network connections.
-3. In **Setup**, install ClamAV if it is missing. Then in **Protect → Scans**, click **Update signatures** and scan your Downloads folder.
-4. In **Protect → Startup files**, click **Compare startup files**. The first time, this lists every file that starts programs or controls how you log in. Look through it, then click **Accept as baseline**; later comparisons show only what changed since.
-5. Optional: in **Protect → Canaries**, click **Create, monitor and test…**. This puts a decoy file in your Documents folder and alerts you when anything reads it. The result should say **Local read detection verified**.
-6. Optional: in **Setup → Background services**, install the services so Bigman's checks also run after you log in, not only once you open the app.
+1. Open **Bigman** from the application menu. Background checks start, and everything below that only reads your computer, or downloads public data, runs on its own.
+2. **Overview** shows the steps left, if any, as one short list (they are also in **Setup → Bigman's readiness**, which reads *Ready* once they are done):
+   - **Install ClamAV**, if it is missing (one previewed action and your administrator password). Bigman then downloads its malware signatures itself within a few minutes and scans what is already in Downloads once.
+   - **Look through your startup files and mark them as known.** About ten minutes after Bigman first starts it lists every file that starts programs or controls how you log in (or click **List them now**). Read the list in **Protect → Startup files**, then click **Mark as known…**. Only you can do this; Bigman never marks them for you, and later comparisons show only what changed. **Take back the mark…** forgets it again.
+   - **Join systemd-journal**, only if SELinux and AppArmor denials cannot be read on your system (a previewed polkit action; it takes effect at your next login).
+3. Optional, from **Setup → Bigman's readiness → Optional**: start Bigman when you log in (**Install services…**), show package changes before they run, and install other tools. In **Protect → Canaries**, **Create, monitor and test…** puts a decoy file in your Documents folder.
+
+On a computer an organization manages, installing tools and joining groups are left to whoever looks after it: **Setup** shows them as they are, with their action, and Overview asks only for the startup files.
 
 Installing tools works on Fedora, Debian and Ubuntu, from the repositories you already use, with your administrator password through polkit. Bigman does not add repositories or turn off security tools you already have.
 
@@ -48,24 +50,26 @@ Opening the app starts `bigmand` if it isn't already running. It runs as you, wi
 
 - **New downloads** are checked once they finish downloading, with the inspector that fits the file (installer script, archive, launcher, package, PDF and so on) or with ClamAV when none does. Files are only read: nothing is moved, deleted or opened.
 - **New project folders** cloned or unpacked into `~/Projects`, `~/src`, `~/code` (and similar folders) or Downloads are checked for what they would run when opened in an editor or terminal. Nothing in them is run.
-- **Security updates** are checked once a day and shortly after package changes. This is the only automatic use of the network. It downloads public security data from your distribution and CISA's list of exploited vulnerabilities; no package list is sent.
+- **Security updates** are checked once a day and shortly after package changes. It downloads public security data from your distribution and CISA's list of exploited vulnerabilities; no package list is sent.
+- **Malware signatures** are downloaded once a day into Bigman's private folder, once ClamAV is installed (a failed download is tried again an hour later). The first time they arrive, the files already in Downloads are scanned once. With the security-update check, this is the only automatic use of the network, and it sends nothing.
+- **Startup files** are compared with the list you marked as known every six hours and shortly after package changes, and **package sources** are read once a day; both only read configuration. **The running system** and **hardening suggestions** are checked every ten minutes, and **AI skills and plugins** whenever one is added or changes. Each view says when its check last ran and has one **Check now**.
 - **Activity** records the first time each of your programs connects somewhere new, new listening programs, package installs, SELinux and AppArmor denials, SSH keys and logins, AI-tool plugins and hardening suggestions. This only reads your own computer.
-- **Entries to review**: anything rated Review or High that you have not dealt with yet. **Overview** leads with them, one row each, and the rail badge, the tray icon and Protect's sub-tabs show how many there are. Deciding where the thing is decided closes it at once: **Mark as known** (Running), **Approve** (AI skills), **Accept as baseline** (Startup files), **Leave as it is** or making the change (Hardening), quarantining the flagged files of a scan. Entries with no such choice, such as a network login or a listening program, have **Mark as reviewed**, which records that you read it, not that it is harmless. It counts again if Bigman sees it again.
+- **Entries to review**: anything rated Review or High that you have not dealt with yet. **Overview** leads with them, one row each, and the rail badge, the tray icon and Protect's sub-tabs show how many there are. Deciding where the thing is decided closes it at once. Three verbs say you dealt with something, and they promise different things: **Mark as known** records a running-system row, an AI skill's version or the list of startup files *as it is now*, and it counts again if that changes; **Leave as it is** keeps a hardening suggestion from being suggested; **Mark as reviewed**, for entries with no such choice (a network login, a listening program), records that you read it, not that it is harmless, and it counts again if Bigman sees it again. Making the hardening change or quarantining a scan's flagged files closes their entries too. **Protect → Decisions** lists every decision, yours and the ones Bigman made because something no longer applies, and each one is undone with **Take back** while it still holds (**Undo** for a change Bigman made to the computer).
 - **Canaries**: once you set up a decoy file, its monitor runs as part of `bigmand`. It stops whenever `bigmand` stops, however that happens.
 - **Notifications**: a finding to review appears as a desktop notification once, when it first needs you, and again only if it comes back after you dealt with it; at most one a minute. Other kinds are off until you turn them on in **Setup → Notifications**.
 
-The first three can be turned off in **Setup → Checks that run on their own**, which the first-open note also offers. **Setup → What is collected** lists every source and whether it can read.
+The Downloads and project watches and the two daily downloads can be turned off in **Setup → Checks that run on their own** (an organization's policy can fix them). **Setup → Bigman's readiness** lists every source under *What is collected* and whether it can read.
 
 On a desktop that shows tray icons (KDE Plasma, or GNOME with the AppIndicator extension), closing the window also leaves the app itself in the tray; clicking the tray icon, or opening Bigman again, brings the same window back, and a right click shows its menu. On other desktops, closing the window quits the app. `bigman-app --background` starts it in the tray without opening a window, which is what a login autostart entry should run.
 
-To stop it, click **Stop background checks…** in **Setup → Background checks** (Bigman quits too, since the open app would start it again), choose **Quit and stop background checks** from the tray menu, or run `bigman daemon stop`. It starts again the next time you open Bigman. The canary monitor stops with it. If you installed the background services, it also starts at your next login, and the daily ClamAV signature download keeps running; remove the services in **Setup → Background services** or with `bigman services --remove --apply`.
+To stop it, click **Stop background checks…** in **Setup → Background checks** (Bigman quits too, since the open app would start it again), choose **Quit and stop background checks** from the tray menu, or run `bigman daemon stop`. It starts again the next time you open Bigman. The canary monitor stops with it. If you installed the background services, it also starts at your next login, and the services' own daily ClamAV signature download keeps running; remove the services in **Setup → Bigman's readiness → Optional** or with `bigman services --remove --apply`.
 
 ## What it checks
 
 | Area | Examples | Where |
 |---|---|---|
 | Before you run something | Installer scripts (`curl … \| sh`), archives, `.desktop` launchers, `.deb`, `.rpm`, Arch and AppImage packages, npm, Python, Rust and VS Code packages, lockfiles, PDFs, cloned projects | **Inspect**, `bigman check FILE-FOLDER-OR-URL` |
-| Files | ClamAV scans, quarantine and restore | **Protect → Scans**, `bigman scan` |
+| Files | ClamAV scans, quarantine and restore | **Protect → Files**, `bigman scan` |
 | Your system | Startup and login files against your baseline, package sources, security updates, hardening suggestions, AI-tool skills and plugins | **Protect** |
 | What happens | Connections, listening programs, traffic by program, package changes with install receipts, denials, SSH access | **Activity**, **Network**, **Traffic** |
 | Decoys | Canary files that alert you when read | **Protect → Canaries**, [docs/canaries.md](docs/canaries.md) |
