@@ -16,12 +16,12 @@ Tested with Wazuh 4.14.10, manager and agent, both from the official container i
 | File | Goes to | Purpose |
 |---|---|---|
 | `manager/bigman_decoders.xml` | manager: `/var/ossec/etc/decoders/` | Decodes records that arrive through journald |
-| `manager/bigman_rules.xml` | manager: `/var/ossec/etc/rules/` | Rules 117300-117372 |
+| `manager/bigman_rules.xml` | manager: `/var/ossec/etc/rules/` | Rules 117300-117385 |
 | `agent/bigman-journald.xml` | agent: `ossec.conf` | Collects the journald sink (recommended) |
 | `agent/bigman-file.xml` | agent: `ossec.conf` | Collects the file sink (fallback) |
 | `agent/bigman-heartbeat-check` | agent: `/usr/local/libexec/bigman-wazuh/` | Reports users whose Bigman stopped reporting |
 | `agent/bigman-heartbeat-check.xml` | agent: `ossec.conf` | Runs that script every 10 minutes |
-| `test/` | nowhere | The proof: `run.py`, sample records and expected alerts |
+| `test/` | nowhere | The proof: `run.py`, `journald_merge.py`, the exporter's golden records, samples built from them, expected alerts |
 
 ## Which sink to use
 
@@ -72,17 +72,14 @@ A collision is easy to miss: Wazuh 4.14 keeps only the first rule it loads with 
 
 ## Install on each laptop
 
-1. **Bigman.** Install the Bigman package, so the daemon is `/usr/bin/bigmand` (a copy installed from the tarball sits in the user's `~/.local/bin`, where the user can replace it). Turn on the export, either in Setup on each laptop or, to lock it, in the policy file `/etc/bigman/policy.toml`:
+1. **Bigman.** Install the Bigman package, so the daemon is `/usr/bin/bigmand` (a copy installed from the tarball sits in the user's `~/.local/bin`, where the user can replace it). Turn on the export as each user, in Setup (Sending records to a log collector) or with
 
-   ```toml
-   [export]
-   journald = true
-   min_severity = "info"
-   evidence = "full"
-   heartbeat_secs = 300
+   ```sh
+   bigman export set --journald on --apply
+   bigman export test        # one record marked as a test; on the manager it is rule 117385
    ```
 
-   `evidence = "none"` leaves the verbatim evidence out of every record if it is too sensitive to centralize; the rules work the same without it.
+   `bigman export set --evidence none --apply` leaves the verbatim evidence out of every record if it is too sensitive to centralize; the rules work the same without it. Bigman's `docs/export.md` describes every field. A root-owned policy file that turns the export on and locks it is being added to Bigman; until then each user turns it on, and can turn it off (which the pack reports, see rules 117364 and 117382).
 
 2. **Wazuh agent.** Append `agent/bigman-journald.xml` to `/var/ossec/etc/ossec.conf` (a file can hold several `<ossec_config>` blocks), or paste its `<localfile>` element into a centralized `agent.conf` group. For the file sink use `agent/bigman-file.xml` instead. Restart the agent.
 
@@ -104,7 +101,15 @@ A collision is easy to miss: Wazuh 4.14 keeps only the first rule it loads with 
 
 ### If the agent already collects from journald
 
-Wazuh 4.14 merges every journald `<localfile>` on an agent into one reader. The filters of each block stay together (ANDed), the blocks are ORed, `only-future-events` and `target` come from the last block, and a block with no filter at all stops meaning "everything" as soon as another block has filters. If an agent already has an unfiltered journald block, adding this one narrows that block to Bigman's entries. Give the existing block a filter that describes what it should collect, then restart the agent and check its log. (This behaviour is from reading the Wazuh 4.14.10 source, `src/config/localfile-config.c`, function `w_logreader_journald_merge`; the test only runs this pack's block on its own.)
+Wazuh 4.14 merges every journald `<localfile>` on an agent into one reader (the agent log says `Merge journald log configurations`). The filters inside each block are ANDed, the blocks are ORed, and a block with no filter at all stops collecting anything once another block has filters. `test/journald_merge.py` checked this on a real agent with an unfiltered journald block followed by this pack's block, writing a Bigman record from `/usr/bin/bigmand`, the same record forged from `/usr/bin/python3`, and an entry from another program:
+
+| First block | Bigman record | Forged record | Other program's entry |
+|---|---|---|---|
+| no filter (as most existing blocks are) | arrives once | dropped | **lost** |
+| `<filter field="_TRANSPORT">.</filter>` (matches every entry) | arrives once | **arrives** | arrives |
+| `<filter field="SYSLOG_IDENTIFIER" ignore_if_missing="yes">^(?!bigman$)</filter>` | arrives once | dropped | arrives |
+
+So adding the pack's block silently narrows an existing unfiltered block to nothing but Bigman, and the obvious repair, a filter every entry passes, lets forged Bigman entries in through the other block. If an agent already collects the journal, give that block the third filter: it keeps everything except entries that call themselves `bigman`, which only the pack's block, with its `_EXE` check, may collect. Each entry is sent once even when both blocks match it. `only-future-events` and `target` of the merged reader come from the last journald block in the file.
 
 ## What each alert means
 
@@ -148,10 +153,32 @@ Most Bigman rules have no tag on purpose: package install scripts, project autor
 | Rule | Level | Record | Meaning |
 |---|---|---|---|
 | 117360 | 0 (no alert) | `heartbeat` | Bigman is running. See "Heartbeats" |
-| 117361 | 3 | `started` | Bigman started; the alert lists its version, whether a policy file is in force (`managed`, `policy_sha256`) and which checks are on (`data.bigman.checks`) |
-| 117362 | 3 | `stopped` | Bigman stopped, on request or on a signal. Every logout and shutdown sends one, hence the low level; a daemon stopped while its user stays logged in shows up as rule 117371 |
-| 117363 | 3 | `settings_changed` | A check, notification category or the export was turned on |
-| 117364 | 7 | `settings_changed` | One was turned off (`to` is false), so this computer now reports less. ATT&CK T1562.001 |
+| 117361 | 3 | `started` | Bigman started; the alert lists its version, whether a policy file is in force (`data.bigman.managed`), which checks are on (`data.bigman.checks`) and what the export sends (`data.bigman.export`) |
+| 117365 | 5 | `started` | Bigman started after it last stopped without a normal shutdown (`previous.clean` is false): it was killed, crashed, or the computer lost power. `data.bigman.previous.at` is when it was last seen running |
+| 117362 | 3 | `stopped` | Bigman stopped normally, on request or on a signal. Every logout and shutdown sends one, hence the low level; a daemon stopped while its user stays logged in shows up as rule 117371 |
+| 117367 | 5 | `stopped` | Bigman stopped because part of it failed (`reason` is `error`) |
+| 117363 | 3 | `settings_changed` | A setting changed without reducing what is checked or sent (`lowered` is false): something turned on, `min_severity` lowered, a file path set |
+| 117364 | 7 | `settings_changed` | A setting changed so that this computer reports less (`lowered` is true): a check or notification category or an export sink turned off, `min_severity` raised, evidence set to `none`, heartbeats made less frequent. ATT&CK T1562.001 |
+
+`data.bigman.setting` names the setting (`checks.watch_projects`, `export.min_severity`, ...), `from` and `to` its values, and `summary` says it in a sentence.
+
+### Sources and sinks
+
+Bigman sends a `source_changed` record once when one of its sources (what it reads: `denials`, `downloads`, ...) or export sinks (`export_journald`, `export_file`) changes status.
+
+| Rule | Level | Meaning |
+|---|---|---|
+| 117381 | 7 | The source stopped collecting, or the sink stopped writing (`ok` is false; `why` says why, for example `permission_denied`). Until it comes back, this computer reports nothing from it, or nothing through that sink |
+| 117382 | 5 | The source or sink was turned off by a setting (`off` is true). The `settings_changed` record for the same change makes the level 7 alert |
+| 117380 | 3 | It works again |
+
+A failing sink's `source_changed` record goes out through the other sink at once, and through the failing sink itself when it works again.
+
+### Test records
+
+| Rule | Level | Meaning |
+|---|---|---|
+| 117385 | 3 | A record from `bigman export test`, sent to check that records arrive. Not a finding |
 
 ### Records the pack cannot place
 
@@ -162,7 +189,7 @@ Most Bigman rules have no tag on purpose: package install scripts, project autor
 | 117310 | 3 | An event whose `level` or `first_seen` is missing or invalid |
 | 117366 | 3 | A record kind this pack does not know (new kinds may be added within schema 1) |
 
-These keep malformed or newer records visible instead of dropping them. They should never fire with a Bigman release this pack was written for.
+These keep malformed or newer records visible instead of dropping them. Bigman's policy file work will add a `policy_changed` kind and a `policy_error` field, and fill in `policy_sha256`; until this pack gains rules for them, a `policy_changed` record arrives as rule 117366 (the samples include one), and the new fields are in the alert's data without a rule of their own.
 
 ### Heartbeat check
 
@@ -181,6 +208,7 @@ The supported way to act on an absence in Wazuh is to have the agent run a check
 - **file sink** (`--sink file`): it uses the modification time of the user's export file and requires a regular file the user owns. The user can `touch` it, so this is weaker.
 - **Suspend**: a laptop that slept for an hour would otherwise look like an hour without heartbeats. The script keeps the total time the computer has spent suspended from one run to the next; when it grew, the computer slept since the previous run, and nobody is reported missing on this run ("status": "waiting"). A running Bigman should have sent a heartbeat by the following run, as long as the check's interval is longer than `heartbeat_secs`.
 - **New sessions**: where `loginctl` is available, a user whose session is younger than `max-age` is reported "waiting", not "missing".
+- **After a kill**: a killed or crashed bigmand writes no `stopped` record. When it starts again, its `started` record says so (`previous.clean` false, rule 117365), with the time it was last seen running, so the gap is visible even if the check did not catch it.
 - **Tuning**: `--max-age` should be at least twice `heartbeat_secs` plus a margin (default 960 against 300). If the policy sets `heartbeat_secs = 900`, use `--max-age 2000` and `<interval>20m</interval>`.
 
 Heartbeats themselves make no alert (rule 117360, level 0); with `logall_json` on, they are in `archives.json`. To index every heartbeat as an alert, for a "last seen" view per laptop, override the rule in a rules file that loads after `bigman_rules.xml`, such as `local_rules.xml` (files load in name order):
@@ -204,25 +232,25 @@ At the default interval that is 288 alerts a day per logged-in user.
 - Wazuh stores every value as text: `bigman.uid` is `"1000"`, `bigman.first_seen` is `"true"`. Rules here compare text (`^3$`, `^true$`), never numbers; Wazuh 4 rules cannot compare numerically.
 - Arrays of objects (the heartbeat's `sources`) reach the alert as JSON. A rule sees such an array only as its printed JSON text, so it can run a regular expression over the whole array but cannot test one element's field.
 - The alert's `timestamp` is when the manager processed the record. A record delivered late (the laptop was offline) keeps its own time in `data.bigman.at`.
-- Records are delivered at least once. Wazuh does not de-duplicate; a record sent twice makes two alerts with the same `data.bigman.id`.
-- On the journald path, the manager sees only the host name, the identifier `bigman`, the process ID and the record. None of the journal's other fields (`_UID`, `_EXE`, `BIGMAN_*`) reach the manager; they can only be used in the agent's filters, which is where the pack uses `_EXE`.
+- Records are delivered at least once. Wazuh does not de-duplicate; a record sent twice makes two alerts with the same `data.bigman.id`. The id includes Bigman's `store_id`, which changes when a user's Bigman data is deleted (its event numbers then start again from 1), so ids stay unique.
+- On the journald path, the manager sees only the host name, the identifier `bigman`, the process ID and the record. Bigman does not set `SYSLOG_PID`, so the process ID in that line is the one journald recorded itself. None of the journal's other fields (`_UID`, `_EXE`, `BIGMAN_*`) reach the manager; they can only be used in the agent's filters, which is where the pack uses `_EXE`.
 
 ## Limits
 
-- **The user can stop Bigman.** `bigmand` runs as the logged-in user, who can stop it, remove its service or change its settings where the policy file does not lock them. What the organization sees: a `stopped` record (if it stopped cleanly), a `settings_changed` record for anything turned off, and the heartbeat check's "missing" alert while the user stays logged in. Nothing reports a Bigman that is not running while nobody is logged in, because then there is no user session for it to run in.
+- **The user can stop Bigman.** `bigmand` runs as the logged-in user, who can stop it, remove its service or change its settings where the policy file does not lock them. What the organization sees: a `stopped` record (if it stopped cleanly), a `settings_changed` record for anything turned off, a `source_changed` record when a sink is turned off, the heartbeat check's "missing" alert while the user stays logged in, and rule 117365 at the next start if Bigman was killed. Nothing reports a Bigman that is not running while nobody is logged in, because then there is no user session for it to run in.
 - **Forged records, journald sink.** journald stamps each entry with the sending program's path, and the agent forwards only entries from `/usr/bin/bigmand`. A user running `logger -t bigman`, `systemd-cat -t bigman` or a script that writes the same fields is filtered out on the laptop. The test checks the hardest of these: a record with every field identical, written through the native journal protocol by `/usr/bin/python3` as the same user, never reaches the manager. A user can still run `/usr/bin/bigmand` itself under a debugger or with `LD_PRELOAD` and make it write anything, so the filter stops casual forgery, not a determined local user. Entries cannot be edited or deleted by the user once written.
 - **Forged records, file sink.** The user owns the file and can write, edit, delete or truncate it, and the manager cannot tell a forged line from a real one. A user can also hide records by deleting lines before the agent reads them.
 - **File sink, first minute.** When the agent first sees a file (a new user, or the export just turned on) it starts at the end of the file, so the lines already in it are skipped; the agent looks for new files every 64 seconds by default (`logcollector.vcheck_files`). The first records Bigman writes to a new export file, typically the `settings_changed` for turning the export on and the first heartbeat, may be lost. Rotation is not affected: after Bigman renames `events.jsonl` to `events.jsonl.1`, the agent finishes the renamed file through the handle it holds and reads the new file from its start (the test checks this).
 - **Restarts and backlog.** With `only-future-events` set to `no` (as in the snippets), the agent resumes where it stopped after a restart. On the very first start it begins at the current end of the journal or file.
 - **Agent versions.** Wazuh's 4.14.10 changelog fixes logcollector "following symbolic links and opening non-regular files without validating them". On older agents a user could therefore point `events.jsonl` at a file they cannot read themselves, and the agent, running as root, would send its JSON lines to the manager. 4.14.10 refuses (the test checks this; older agents were not tried). Use 4.14.10 or later for the file sink. Journald collection needs 4.9 and journal rotation detection arrived in 4.12, according to the same changelog. Only 4.14.10 was tested.
-- **Record size.** Wazuh handles records up to about 64 KiB. Bigman caps evidence at 8 KiB, which keeps records far below that; the test sends an 8 KiB record with multibyte and escaped characters.
+- **Record size.** Wazuh cuts journal messages and file lines at about 64 KiB including its own prefix. Bigman never writes a record longer than 60,000 bytes (it shortens evidence, then summary, then key, and sets `evidence_truncated` or `truncated`); the test sends a record of exactly 60,000 bytes through both sinks, and an 8 KiB evidence with multibyte and escaped characters.
 
 ## The test
 
 `test/run.py` proves the pack end to end: a Wazuh manager and agent in rootless Podman, no root, no published ports, nothing written to the host's journal. It
 
 1. starts `wazuh-manager:4.14.10`, installs the decoder and rules as above, and requires `wazuh-analysisd -t` to accept them;
-2. runs every record through `wazuh-logtest` in both the file and journald forms and checks the rule and level;
+2. runs every record through `wazuh-logtest` in both the file and journald forms and checks the rule and level (records over 30,000 bytes are left to the agent path: `wazuh-logtest` gave no result for the 60,000-byte one);
 3. starts a test agent: the official `wazuh-agent:4.14.10` image plus systemd-journald, so the container has its own journal, and three users (`test/agent.Containerfile`);
 4. writes every record to that journal from a program at `/usr/bin/bigmand` running as a user, and a forged copy with identical fields from `/usr/bin/python3`;
 5. appends every record to a user's export file, renaming the file half way to rotate it, and covers a file that appears after the agent started and a symlink to a root-only file;
@@ -234,10 +262,12 @@ At the default interval that is 288 alerts a day per logged-in user.
 ```sh
 integrations/wazuh/test/run.py                          # the pack's samples
 integrations/wazuh/test/run.py --records events.jsonl   # any other records, e.g. Bigman's real output
+integrations/wazuh/test/run.py --records integrations/wazuh/test/golden-export-sample.jsonl
 integrations/wazuh/test/run.py --keep                   # leave the containers up to look around
+integrations/wazuh/test/journald_merge.py               # the journald merge question above
 ```
 
-`test/samples.jsonl` holds hand-written records for every severity, first-seen and repeat, an event without a rule, truncated and omitted evidence, every lifecycle kind, and a few records the pack must keep visible although it cannot place them. `test/expected.json` gives the expected rule and level for each. With `--records`, the expectation comes from `test/classify.py`, which encodes the same mapping as the rules independently; with the samples, `run.py` also checks that `classify.py` agrees with `expected.json`.
+`test/golden-export-sample.jsonl` is a copy of Bigman's `tests/golden/export-sample.jsonl`, the records `bigman export sample` prints: one of each kind, exactly as bigmand writes them. `test/samples.jsonl` starts with those eight records unchanged; `test/make_samples.py` adds edge cases, each a golden record with only what the case needs changed: every severity, first seen and repeat, an event without a rule, every ATT&CK-tagged family tried at least once, truncated and omitted evidence, a record of exactly 60,000 bytes, each `stopped` reason, `started` after clean and unclean stops, `settings_changed` with boolean, string, number and missing values, each `source_changed` state, and records the pack must keep visible although it cannot place them (a `policy_changed` kind, schema 2, an event without `first_seen`). When Bigman's golden file changes, copy it over and run `make_samples.py`, then update `expected.json`. `test/expected.json` gives the expected rule and level for each. With `--records`, the expectation comes from `test/classify.py`, which encodes the same mapping as the rules independently; with the samples, `run.py` also checks that `classify.py` agrees with `expected.json`.
 
 The test agent container gets `CAP_SYS_PTRACE`: without it the container's journald cannot read `/proc/<pid>/exe` of the sending process and leaves `_EXE` out, so the agent's filter drops everything. On a real computer journald runs as root and needs nothing.
 
