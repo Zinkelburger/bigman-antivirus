@@ -129,7 +129,16 @@ impl Downloads {
         let subject = path.display().to_string();
         IN_FLIGHT.lock().unwrap().insert(subject.clone());
         let routed = route::choose(&subject);
-        let result = if routed == route::Inspector::Installer && !script(path) {
+        // The same contents, as far as the file system can tell without reading
+        // it again: a file whose check the daemon did not live through is queued
+        // again at the next start, and must not stop it every time.
+        let contents = std::fs::symlink_metadata(path)
+            .map(|m| format!("{}:{}:{}:{}", m.dev(), m.ino(), m.size(), m.ctime()))
+            .unwrap_or_default();
+        let attempts = super::attempt(ctx.db, "downloads", &contents);
+        let result = if attempts > super::MAX_ATTEMPTS {
+            super::unfinished(ctx.store, routed.label(), &subject, attempts - 1)
+        } else if routed == route::Inspector::Installer && !script(path) {
             scan::scan(ctx.store, path, &self.stop)
         } else {
             match route::inspect_any(ctx.store, &subject, &self.stop) {
@@ -158,6 +167,7 @@ impl Downloads {
                 .touch(&format!("report-id:{}", r.id), SourceId::Scan, r.created);
         }
         IN_FLIGHT.lock().unwrap().remove(&subject);
+        super::attempt_done(ctx.db, "downloads");
         observation(ctx.now, &name, &subject, &digest, result)
     }
 }

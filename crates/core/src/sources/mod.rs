@@ -36,7 +36,7 @@ pub use traffic::{traffic_report, Traffic, STEP as TRAFFIC_STEP};
 pub use updates::Updates;
 
 use crate::{
-    model::{FlowSample, Observation, Sample, SkipReason},
+    model::{FlowSample, Observation, Report, Sample, SkipReason},
     store::{db::Db, Store},
 };
 use anyhow::Result;
@@ -122,6 +122,50 @@ fn cursor(db: &Db, source: &str) -> Option<String> {
 
 fn set_cursor(db: &Db, source: &str, value: &str) {
     let _ = db.set_setting(&format!("cursor.{source}"), value);
+}
+
+/// Checks of one thing that may start without finishing before Bigman stops
+/// trying: a check the daemon did not live through is tried once more, then
+/// recorded as Incomplete instead of being retried at every restart.
+const MAX_ATTEMPTS: u32 = 2;
+
+/// Notes, before it starts, that `source` is checking `what` (a key for the
+/// file's contents) and returns how many checks of it have now started
+/// without finishing, this one included. Sources check one thing at a time,
+/// so one setting per source holds it.
+fn attempt(db: &Db, source: &str, what: &str) -> u32 {
+    let key = format!("attempt.{source}");
+    let before = db
+        .setting(&key)
+        .ok()
+        .flatten()
+        .and_then(|v| {
+            let (n, w) = v.split_once(' ')?;
+            (w == what).then(|| n.parse::<u32>().ok()).flatten()
+        })
+        .unwrap_or(0);
+    let _ = db.set_setting(&key, &format!("{} {what}", before + 1));
+    before + 1
+}
+
+/// The check `attempt` noted has ended, whatever its result.
+fn attempt_done(db: &Db, source: &str) {
+    let _ = db.set_setting(&format!("attempt.{source}"), "");
+}
+
+/// The report for something whose checks kept stopping Bigman part-way.
+fn unfinished(store: &Store, label: &str, subject: &str, attempts: u32) -> anyhow::Result<Report> {
+    let mut r = Report::new(label, subject);
+    r.coverage.skip(
+        label,
+        SkipReason::Failed,
+        format!(
+            "Bigman stopped {} times while checking this, so it is not checked again on its own. Inspect it from the Inspect page to try once more.",
+            attempts
+        ),
+    );
+    store.save(&r)?;
+    Ok(r)
 }
 
 fn gap(why: SkipReason, detail: impl Into<String>) -> Gap {
