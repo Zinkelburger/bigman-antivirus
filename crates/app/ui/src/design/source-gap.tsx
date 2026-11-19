@@ -47,7 +47,7 @@ export function SourceGapLine() {
       ? first.name.startsWith("export_")
         ? `${first.label}: not sending; records wait and are retried.`
         : `${first.label}: not collected${since} (${SKIP_REASON[first.why ?? "failed"].toLowerCase()}).`
-      : `${String(gaps.length)} sources are not being collected.`;
+      : `${String(gaps.length)} sources are not being ${gaps.some((s) => s.name.startsWith("export_")) ? "collected or sent" : "collected"}.`;
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-body text-ink-muted">
       <CircleSlash aria-hidden size={16} className="shrink-0" />

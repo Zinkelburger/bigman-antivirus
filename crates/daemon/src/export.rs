@@ -444,7 +444,9 @@ impl Exporter {
         save: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
         let db = &timeline.db;
-        let mut active = self.active();
+        // Only a change to the export itself touches the sinks; a check or a
+        // notification category does not wait for a pass in progress.
+        let mut active = (old != new).then(|| self.active());
         let mut leaving = vec![];
         for sink in SINKS {
             let (was, will) = (
@@ -455,7 +457,8 @@ impl Exporter {
                 continue;
             }
             if was.is_some() {
-                leaving.push((sink, active.remove(sink), load_cursor(db, sink)));
+                let opened = active.as_mut().and_then(|a| a.remove(sink));
+                leaving.push((sink, opened, load_cursor(db, sink)));
                 self.health().remove(sink);
             }
             match &will {
