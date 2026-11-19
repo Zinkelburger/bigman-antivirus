@@ -10,11 +10,12 @@ use bigman_core::{
         canary, changes, doctor, hardening, inspect, integrations, packages, pdf, route, scan,
         setup,
     },
-    export::{self as records, ExportSettings, Record},
+    export::{self as records, By, ExportSettings, Record},
     ipc::{DaemonHealth, ErrorBody, ProtectionStatus, Request, Response},
     model::{now, Report, SampleSeries},
     notify::NotificationSettings,
     platform::{linux::ProcSockets, ProcessSockets},
+    policy::{self, Applied},
     runner::Cancel,
     sources::{network_snapshot, Preferences},
     store::{db::EventQuery, Store},
@@ -34,6 +35,9 @@ pub struct Daemon {
     /// Why `stop` was set: "request" for `Request::Shutdown`; a signal otherwise.
     pub stop_reason: Mutex<Option<&'static str>>,
     pub exporter: export::Exporter,
+    /// Where the administrator's policy is read from: /etc/bigman/policy.toml,
+    /// or another file named with `bigmand --policy-path`.
+    pub policy: policy::Source,
     /// Settings changes one at a time, so each is recorded against the last.
     settings: Mutex<()>,
 }
@@ -59,10 +63,18 @@ fn report(result: anyhow::Result<Report>) -> Response {
 }
 
 impl Daemon {
-    /// Opens the timeline store. Collection starts separately, with `timeline::start`.
+    /// Opens the timeline store, with the administrator's policy file.
+    /// Collection starts separately, with `timeline::start`.
     pub fn new(store: Store) -> anyhow::Result<Self> {
+        Self::with_policy(store, policy::Source::admin())
+    }
+
+    /// The same with the policy read from `policy`. Nothing is read until
+    /// `refresh_policy`; until then the policy last applied stays in force.
+    pub fn with_policy(store: Store, policy: policy::Source) -> anyhow::Result<Self> {
         let timeline = Timeline::open(&store)?;
         Ok(Self {
+            policy,
             exporter: export::Exporter::new(&timeline.db)?,
             timeline,
             sockets: Box::new(ProcSockets),
@@ -74,17 +86,16 @@ impl Daemon {
         })
     }
 
-    /// Settings no request may change. Empty until the policy file
-    /// (/etc/bigman/policy.toml) is read; names are `export::Change::setting`s.
-    fn locked(&self) -> Vec<String> {
-        vec![]
-    }
-
-    /// The one path every settings change takes: refused if locked, recorded
-    /// for the export as settings_changed, then saved and applied.
-    pub fn change_settings(&self, new: Setting) -> anyhow::Result<()> {
+    /// The one path every settings change takes: refused whole if it would
+    /// change a locked setting, recorded for the export as settings_changed,
+    /// then saved and applied. What is saved keeps your own value for each
+    /// locked field, so removing the policy gives your choice back. Returns
+    /// the settings now in effect.
+    pub fn change_settings(&self, new: Setting) -> anyhow::Result<Setting> {
         let _one = self.settings.lock().unwrap_or_else(|p| p.into_inner());
         let db = &self.timeline.db;
+        let applied = Applied::load(db);
+        let locks = applied.locks();
         let old_export = ExportSettings::load(db);
         let (changes, new_export) = match &new {
             Setting::Preferences(p) => (
@@ -100,21 +111,124 @@ impl Daemon {
                 (records::changes(records::EXPORT, &old_export, e), e.clone())
             }
         };
-        records::refuse_locked(&changes, &self.locked())?;
-        self.exporter
-            .change(&self.timeline, &old_export, &new_export, &changes, || {
+        policy::refuse(&changes, &applied)?;
+        self.exporter.change(
+            &self.timeline,
+            &old_export,
+            &new_export,
+            &changes,
+            None,
+            || {
                 match &new {
                     Setting::Preferences(p) => {
-                        db.set_setting(Preferences::KEY, &serde_json::to_string(p)?)?;
+                        let keep = policy::keep_stored(
+                            records::CHECKS,
+                            p,
+                            &Preferences::stored(db),
+                            locks,
+                        );
+                        db.set_setting(Preferences::KEY, &serde_json::to_string(&keep)?)?;
                         self.timeline.apply_preferences(p);
                     }
-                    Setting::Notifications(n) => self.timeline.set_notifications(n)?,
-                    Setting::Export(e) => {
-                        db.set_setting(ExportSettings::KEY, &serde_json::to_string(e)?)?
+                    Setting::Notifications(n) => {
+                        self.timeline.set_notifications(&policy::keep_stored(
+                            records::NOTIFICATIONS,
+                            n,
+                            &NotificationSettings::stored(db),
+                            locks,
+                        ))?
                     }
+                    Setting::Export(e) => db.set_setting(
+                        ExportSettings::KEY,
+                        &serde_json::to_string(&policy::keep_stored(
+                            records::EXPORT,
+                            e,
+                            &ExportSettings::stored(db),
+                            locks,
+                        ))?,
+                    )?,
                 }
                 Ok(())
-            })
+            },
+        )?;
+        Ok(match new {
+            Setting::Preferences(_) => Setting::Preferences(Preferences::load(db)),
+            Setting::Notifications(_) => Setting::Notifications(self.timeline.notifications()),
+            Setting::Export(_) => Setting::Export(ExportSettings::load(db)),
+        })
+    }
+
+    /// Reads the policy file and, when what it says differs from what was
+    /// applied (it appeared, changed, went away, or became usable or not),
+    /// applies it: a policy_changed record, a settings_changed record for each
+    /// setting whose value in effect changed (`by: policy`), the sinks and
+    /// sources brought in line, and the new state saved. Called at start and
+    /// before every pass of the forwarder, about once a second, so a change is
+    /// in force within a second and always before the next heartbeat.
+    pub fn refresh_policy(&self) {
+        let new = self.policy.read();
+        let _one = self.settings.lock().unwrap_or_else(|p| p.into_inner());
+        let db = &self.timeline.db;
+        let old = Applied::load(db);
+        if new == old {
+            return;
+        }
+        if new.same_as(&old) {
+            // No file either way; only where bigmand looks changed.
+            if let Err(e) = new.save(db) {
+                eprintln!("bigmand: could not save the policy state: {e:#}");
+            }
+            return;
+        }
+        let (prefs, notes, export) = (
+            Preferences::stored(db),
+            NotificationSettings::stored(db),
+            ExportSettings::stored(db),
+        );
+        let (old_export, new_export) = (
+            policy::overlay(records::EXPORT, &export, old.locks()),
+            policy::overlay(records::EXPORT, &export, new.locks()),
+        );
+        let new_prefs = policy::overlay(records::CHECKS, &prefs, new.locks());
+        let mut changes = records::changes(
+            records::CHECKS,
+            &policy::overlay(records::CHECKS, &prefs, old.locks()),
+            &new_prefs,
+        );
+        changes.extend(records::changes(
+            records::NOTIFICATIONS,
+            &policy::overlay(records::NOTIFICATIONS, &notes, old.locks()),
+            &policy::overlay(records::NOTIFICATIONS, &notes, new.locks()),
+        ));
+        changes.extend(records::changes(records::EXPORT, &old_export, &new_export));
+        for c in &mut changes {
+            c.by = By::Policy;
+        }
+        let record = Record::policy_changed(&self.exporter.identity, 0, now(), &old, &new);
+        eprintln!(
+            "bigmand: {}",
+            bigman_core::model::clean(record.summary.as_deref().unwrap_or_default())
+        );
+        let result = self.exporter.change(
+            &self.timeline,
+            &old_export,
+            &new_export,
+            &changes,
+            Some((&old, &new)),
+            || {
+                new.save(db)?;
+                self.timeline.apply_preferences(&new_prefs);
+                Ok(())
+            },
+        );
+        if let Err(e) = result {
+            eprintln!("bigmand: could not apply the policy: {e:#}");
+        }
+    }
+
+    /// The policy as applied, for Setup and `bigman policy status`.
+    pub fn policy_status(&self) -> policy::PolicyStatus {
+        Applied::load(&self.timeline.db).status()
     }
 
     /// A real record as `settings` would send it: the newest entry it lets
@@ -142,9 +256,9 @@ impl Daemon {
 
     fn export_plan(&self, new: &ExportSettings) -> anyhow::Result<actions::ActionPlan> {
         let current = ExportSettings::load(&self.timeline.db);
-        records::refuse_locked(
+        policy::refuse(
             &records::changes(records::EXPORT, &current, new),
-            &self.locked(),
+            &Applied::load(&self.timeline.db),
         )?;
         records::plan(&current, new, Some(&self.export_sample(new)))
     }
@@ -364,13 +478,18 @@ impl Daemon {
                     bigman_core::sources::Preferences::load(&self.timeline.db),
                 ),
                 Request::SetPreferences { preferences } => {
-                    self.change_settings(Setting::Preferences(preferences.clone()))?;
-                    Response::Preferences(preferences)
+                    match self.change_settings(Setting::Preferences(preferences))? {
+                        Setting::Preferences(p) => Response::Preferences(p),
+                        _ => unreachable!("a change answers with its own kind"),
+                    }
                 }
                 Request::SetNotifications { settings } => {
-                    self.change_settings(Setting::Notifications(settings.clone()))?;
-                    Response::Notifications(settings)
+                    match self.change_settings(Setting::Notifications(settings))? {
+                        Setting::Notifications(n) => Response::Notifications(n),
+                        _ => unreachable!("a change answers with its own kind"),
+                    }
                 }
+                Request::Policy => Response::Policy(Box::new(self.policy_status())),
                 Request::Export => {
                     Response::Export(Box::new(self.exporter.status(&self.timeline)?))
                 }
