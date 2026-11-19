@@ -92,7 +92,7 @@ pub fn state(store: &Store) -> Result<CanaryState> {
         canaries: list(store)?,
         monitor: setup::health(store),
         default_path: setup::default_path(),
-        helper_installed: Path::new(bigman_canary_helper::UNIT_PATH).exists(),
+        helper_installed: helper::installed(),
         lock_unavailable: lock_unavailable(Path::new("/etc/passwd"), unsafe { libc::getuid() }),
         lock_warning: lock_warning_here(),
         lock_allowed: helper::lock_allowed(),

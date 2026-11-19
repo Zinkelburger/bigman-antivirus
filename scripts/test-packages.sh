@@ -22,7 +22,7 @@ elif command -v pacman >/dev/null; then
   pacman -Syu --noconfirm --needed -q base-devel >/dev/null
   id builder >/dev/null 2>&1 || useradd -m builder
   build="$(mktemp -d)"
-  cp "$dist/PKGBUILD" "$dist/bigman-${version}-x86_64-linux.tar.gz" "$build/"
+  cp "$dist/PKGBUILD" "$dist/bigman-bin.install" "$dist/bigman-${version}-x86_64-linux.tar.gz" "$build/"
   # The release is not published yet: point the source at the local tarball.
   sed -i "s|^source=.*|source=(\"bigman-\$pkgver-x86_64-linux.tar.gz\")|" "$build/PKGBUILD"
   chown -R builder "$build"
@@ -36,6 +36,10 @@ for bin in bigman bigmand bigman-app bigman-canary-helper; do
   [[ -x /usr/bin/$bin ]] || fail "/usr/bin/$bin is missing"
 done
 [[ -f /usr/share/applications/bigman-app.desktop ]] || fail 'the bigman-app.desktop menu entry is missing'
+unit=/usr/lib/systemd/system/bigman-canary-helper.service
+grep -qx 'ExecStart=/usr/bin/bigman-canary-helper' "$unit" || fail "$unit is missing or runs another program"
+# Installed disabled: nothing runs as root until reader identification is turned on.
+[[ ! -e /etc/systemd/system/multi-user.target.wants/bigman-canary-helper.service ]] || fail 'the helper was enabled at install'
 bigman --version | grep -qF "$version" || fail "bigman --version does not say $version"
 bigmand --version | grep -qF "$version" || fail "bigmand --version does not say $version"
 # Every library the desktop app links must come with the package's dependencies.
@@ -56,4 +60,23 @@ sleep 3
 kill -0 "$pid" 2>/dev/null || fail 'bigmand exited at startup'
 kill "$pid"
 wait "$pid" 2>/dev/null || true
-echo "PASS: bigman $version installs and runs on $(. /etc/os-release && echo "$PRETTY_NAME")"
+# Removing the package deletes the receipt-preview hook that calls /usr/bin/bigman,
+# which would otherwise stop every later transaction.
+if command -v apt-get >/dev/null; then
+  hook=/etc/apt/apt.conf.d/80bigman-preview
+  printf 'DPkg::Pre-Install-Pkgs { "/usr/bin/bigman receipt --preview --manager apt"; };\n' > "$hook"
+  apt-get remove -y -qq bigman >/dev/null
+elif command -v dnf >/dev/null; then
+  hook=/etc/dnf/libdnf5-plugins/actions.d/bigman-preview.actions
+  mkdir -p "${hook%/*}"
+  printf 'pre_transaction:::raise_error=1:/usr/bin/bigman receipt --preview --manager dnf\n' > "$hook"
+  dnf remove -y -q bigman
+else
+  hook=/etc/pacman.d/hooks/bigman-preview.hook
+  mkdir -p "${hook%/*}"
+  printf '[Action]\nExec = /usr/bin/bigman receipt --preview --manager pacman\n' > "$hook"
+  pacman -R --noconfirm bigman-bin >/dev/null
+fi
+[[ ! -e /usr/bin/bigman ]] || fail 'removing the package left /usr/bin/bigman'
+[[ ! -e $hook ]] || fail "removing the package left $hook, which calls the removed /usr/bin/bigman"
+echo "PASS: bigman $version installs, runs and uninstalls cleanly on $(. /etc/os-release && echo "$PRETTY_NAME")"

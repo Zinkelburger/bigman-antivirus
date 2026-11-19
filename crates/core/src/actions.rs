@@ -290,10 +290,8 @@ fn response_facts(r: &canary::Responses) -> Vec<PlanFact> {
 /// helper refuses until then, whoever asks: without this, any program running
 /// as you could have the installed helper lock you out.
 fn lock_opt_in(r: &canary::Responses) -> Option<String> {
-    (r.lock_account
-        && std::path::Path::new(bigman_canary_helper::UNIT_PATH).exists()
-        && !canary::helper::lock_allowed())
-    .then(|| canary::helper::allow_lock_script(unsafe { libc::getuid() }))
+    (r.lock_account && canary::helper::installed() && !canary::helper::lock_allowed())
+        .then(|| canary::helper::allow_lock_script(unsafe { libc::getuid() }))
 }
 
 /// Adds that step to a plan, so the password prompt is expected and its exact
@@ -756,22 +754,34 @@ pub fn preview(action: &Action, store: &Store) -> Result<ActionPlan> {
         Action::CanaryHelper { remove } => {
             let p = canary::helper::plan(*remove)?;
             let mut facts = vec![];
-            if let (Some(source), Some(sha)) = (&p.source, &p.sha256) {
+            if let Some(program) = &p.program {
                 facts.push(PlanFact {
-                    label: "Copies".into(),
-                    value: source.display().to_string(),
+                    label: "Runs as root".into(),
+                    value: program.display().to_string(),
                 });
                 facts.push(PlanFact {
-                    label: "SHA-256".into(),
-                    value: sha.clone(),
+                    label: "Unit".into(),
+                    value: if p.unit.is_some() {
+                        format!("{}, written by Bigman (below)", bigman_canary_helper::UNIT_PATH)
+                    } else {
+                        format!("{}, installed by the Bigman package", bigman_canary_helper::PACKAGED_UNIT)
+                    },
                 });
             }
+            let command = crate::privileged::display(&p.command);
+            let details = match &p.unit {
+                Some(unit) => format!(
+                    "{}\n\n{unit}",
+                    command.replace(&format!("'{unit}'"), "<the unit file below>")
+                ),
+                None => command,
+            };
             ActionPlan {
                 facts,
                 undo: Some(if *remove {
                     "Turn reader identification on again from Protect > Canaries.".into()
                 } else {
-                    "Turn it off from Protect > Canaries; that removes the service and its binary.".into()
+                    "Turn it off from Protect > Canaries; that stops and disables the service.".into()
                 }),
                 details_label: Some("The commands run as root".into()),
                 note: (!*remove).then(|| "It can only watch files your account owns, reports a reader only to the decoy's owner, and only locks the owner's own local account.".into()),
@@ -779,13 +789,11 @@ pub fn preview(action: &Action, store: &Store) -> Result<ActionPlan> {
                     if *remove { "Turn off reader identification" } else { "Turn on reader identification" },
                     if *remove { "Turn off" } else { "Turn on" },
                     if *remove {
-                        "Stop and remove the root service. Accesses are still logged, without the process behind them."
+                        "Stop and disable the root service. Accesses are still logged, without the process behind them."
                     } else {
-                        "Install a small root service that uses the kernel's fanotify to name the process and user behind each access to your decoys. It also makes \"Kill the process\" and \"Lock your account\" possible. Administrator approval is asked for by polkit."
+                        "Start a small root service that uses the kernel's fanotify to name the process and user behind each access to your decoys. It also makes \"Kill the process\" and \"Lock your account\" possible. Administrator approval is asked for by polkit."
                     },
-                    p.script.replace(canary::helper::UNIT, "<the unit file below>")
-                        + if *remove { "" } else { "\n\n" }
-                        + if *remove { "" } else { canary::helper::UNIT },
+                    details,
                 )
             }
         }

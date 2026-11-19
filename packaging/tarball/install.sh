@@ -18,6 +18,20 @@ if [[ $prefix != /* || $prefix == *$'\n'* || $prefix == *$'\r'* || $prefix == *'
 fi
 sizes=(32x32 128x128 256x256 512x512)
 if $uninstall; then
+  if [[ $(id -u) == 0 ]]; then
+    # What Bigman set up as root for this prefix: the reader-identification unit
+    # and receipt-preview hooks that call these programs.
+    unit=/etc/systemd/system/bigman-canary-helper.service
+    if [[ -f $unit ]] && grep -qxF "ExecStart=$prefix/bin/bigman-canary-helper" "$unit"; then
+      systemctl disable --now bigman-canary-helper.service >/dev/null 2>&1 || true
+      rm -f "$unit"
+      systemctl daemon-reload || true
+    fi
+    for hook in /etc/dnf/libdnf5-plugins/actions.d/bigman-preview.actions /etc/apt/apt.conf.d/80bigman-preview \
+      /etc/pacman.d/hooks/bigman-preview.hook; do
+      if [[ -f $hook ]] && grep -qF "$prefix/bin/bigman receipt" "$hook"; then rm -f "$hook"; fi
+    done
+  fi
   rm -f "$prefix/bin/bigman" "$prefix/bin/bigmand" "$prefix/bin/bigman-app" "$prefix/bin/bigman-canary-helper" \
     "$prefix/share/applications/bigman-app.desktop"
   for size in "${sizes[@]}"; do rm -f "$prefix/share/icons/hicolor/$size/apps/bigman-app.png"; done

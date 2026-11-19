@@ -35,10 +35,21 @@ pub mod trust;
 
 /// Where the helper listens. systemd creates the directory (RuntimeDirectory).
 pub const SOCKET: &str = "/run/bigman-canary/helper.sock";
-/// Where Setup installs the helper binary, owned by root.
-pub const INSTALLED_BINARY: &str = "/usr/local/libexec/bigman/bigman-canary-helper";
-/// The helper's system unit.
+/// The helper's systemd unit.
+pub const UNIT_NAME: &str = "bigman-canary-helper.service";
+/// The helper program the Bigman packages install.
+pub const PACKAGED_BINARY: &str = "/usr/bin/bigman-canary-helper";
+/// The unit the Bigman packages install, disabled.
+pub const PACKAGED_UNIT: &str = "/usr/lib/systemd/system/bigman-canary-helper.service";
+/// The unit Bigman writes for a system-wide install that is not a package.
+/// It overrides the packaged one, so turning the helper off removes it.
 pub const UNIT_PATH: &str = "/etc/systemd/system/bigman-canary-helper.service";
+/// Present while the helper is turned on (`systemctl enable` makes it).
+pub const ENABLED_LINK: &str =
+    "/etc/systemd/system/multi-user.target.wants/bigman-canary-helper.service";
+/// Where older Bigman versions put a copy of the helper. Turning the helper
+/// off, and removing or upgrading the package, deletes it.
+pub const LEGACY_BINARY: &str = "/usr/local/libexec/bigman/bigman-canary-helper";
 /// A line longer than this is a protocol error, so one client cannot exhaust memory.
 pub const MAX_LINE: usize = 256 * 1024;
 /// How many decoys one connection may watch.

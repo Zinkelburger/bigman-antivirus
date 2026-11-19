@@ -67,15 +67,17 @@ Choose carefully what locks you out: a backup tool, a file synchronizer or an ap
 
 ## Reader identification (optional, needs root)
 
-inotify reports that a file was read, not who read it, and only root may ask the kernel which process did (fanotify). Reader identification is a small root service, `bigman-canary-helper`, installed from **Protect → Canaries → Turn on reader identification…** or:
+inotify reports that a file was read, not who read it, and only root may ask the kernel which process did (fanotify). Reader identification is a small root service, `bigman-canary-helper`, turned on from **Protect → Canaries → Turn on reader identification…** or:
 
 ```sh
 bigman canary helper            # preview the exact root commands and unit
-bigman canary helper --apply    # install through polkit
+bigman canary helper --apply    # turn on through polkit
 bigman canary helper --remove --apply
 ```
 
-Installing copies the binary to `/usr/local/libexec/bigman/` owned by root and enables `bigman-canary-helper.service`. The helper program is read once, from next to `bigman` only (never from `PATH`), and those bytes are piped to the root script, which writes them to a new file in the root-owned folder, checks its SHA-256 and only then gives it the program's name: root never installs bytes other than the ones hashed, and never runs a file your account can change. In the app, the hash checked is the one the preview showed, and an install is refused if the program changed since the preview. `bigman canary helper` and `--apply` are separate runs, so there the root script checks the hash that `--apply` reports.
+It needs Bigman installed system-wide. The .deb, .rpm and Arch packages install `/usr/bin/bigman-canary-helper` and its unit, `/usr/lib/systemd/system/bigman-canary-helper.service`, disabled; turning reader identification on is one command, `pkexec /usr/bin/systemctl enable --now bigman-canary-helper.service`. For a system-wide install that is not a package (`sudo ./install.sh /usr/local`), Bigman writes the same unit to `/etc/systemd/system` with `ExecStart` naming the helper next to `bigman`. Either way root runs the program where it is, with nothing copied, and only when no account but root could have replaced it: the program and every folder above it must be owned by root and not writable by others. A helper in a folder you own, such as `~/.local/bin` where `./install.sh` puts it by default, is refused with that reason, because any program running as you could swap it before an administrator approves the prompt.
+
+Upgrading the package restarts a helper that is on, so the new program runs; removing the package turns it off and deletes the unit Bigman wrote, root's account-locking opt-in and the receipt-preview hook (the scripts are `packaging/linux/postinst` and `prerm`). Older Bigman versions copied the helper to `/usr/local/libexec/bigman/` with their own unit; the package moves that onto the packaged unit (kept on if it was on), and turning reader identification off deletes it too. `sudo ./install.sh --uninstall /usr/local` turns off a helper set up for that prefix and deletes the hooks that call it.
 
 The monitor connects to `/run/bigman-canary/helper.sock` and names its decoys. Each access then records the reader's PID, user, login user (who logged in, even through sudo), command line, and the processes that started it. A decoy that is replaced (an atomic save, a restore, a copy moved over it) is marked again within a second, so reader identification does not quietly end. A process that exits before the helper reads `/proc` leaves only its PID.
 
@@ -86,7 +88,7 @@ The helper decides what a connection may do from the kernel's peer credentials, 
 - It locks only the connecting account's own local account, and only after an administrator allowed that for the account. Choosing **Lock your account** for a decoy asks for your password once and adds your user ID to `/etc/bigman-canary/lock-uids` (root-owned; the exact commands are in the preview). Until then the helper refuses, whoever asks: an installed helper is not a way for any program running as you to lock you out. It runs `usermod` at most once a minute per account, answers "already locked" without running anything, and refuses root, system accounts and IDs above `UID_MAX`. Turning reader identification off removes the file.
 - A connection is bounded: IDs of at most 64 bytes, 256 files per request, events passed on one kernel buffer at a time and dropped (and reported as lost) when the monitor is not reading. The service runs with a capability bounding set, `MemoryMax=64M` and `TasksMax=256`.
 
-Not checked on a real installation yet: the hardened unit and the account-locking path have been tested without root only, with a stand-in for `usermod`. If **Lock your account** fails after an update, the decoy's access log shows `usermod`'s own message.
+Not checked on a real installation yet: the hardened unit, the account-locking path, turning the packaged unit on and off, and the package scripts have been tested without root only (the scripts as root in a private user namespace with a stand-in for `systemctl`, `usermod` replaced by a stand-in). If **Lock your account** fails after an update, the decoy's access log shows `usermod`'s own message.
 
 Local monitoring cannot detect later use of a stolen token on a different computer. That needs a reachable callback service, either hosted by you or a provider; Bigman does not expose a network listener or provision one. This is optional and separate from account-free local detection.
 

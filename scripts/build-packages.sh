@@ -2,7 +2,7 @@
 # Builds the release files into dist/:
 #   bigman_VERSION_amd64.deb, bigman-VERSION-1.x86_64.rpm   (Tauri bundles)
 #   bigman-VERSION-x86_64-linux.tar.gz                       (the four programs, icons and install.sh)
-#   PKGBUILD                                                 (Arch bigman-bin, pointing at the tarball)
+#   PKGBUILD, bigman-bin.install                             (Arch bigman-bin, pointing at the tarball)
 #   SHA256SUMS
 # The release workflow runs this in an Ubuntu 22.04 container so the programs need
 # glibc 2.35 or newer. Needs Rust, Node.js 22 with npm, and WebKitGTK 4.1 development
@@ -48,6 +48,9 @@ trap 'rm -rf "$tree"' EXIT
 dir="$tree/bigman-$version"
 install -Dm755 -t "$dir/bin" "$target/release/bigman" "$target/release/bigmand" "$target/release/bigman-canary-helper" "$target/release/bigman-app"
 install -Dm644 packaging/linux/bigman-app.desktop "$dir/share/applications/bigman-app.desktop"
+# For the Arch package: the helper's unit and the scripts its bigman-bin.install runs.
+install -Dm644 packaging/linux/bigman-canary-helper.service "$dir/lib/systemd/system/bigman-canary-helper.service"
+install -Dm755 -t "$dir/lib/bigman" packaging/linux/postinst packaging/linux/prerm
 icons=crates/app/src-tauri/icons
 for pair in 32x32:32x32.png 128x128:128x128.png 256x256:128x128@2x.png 512x512:icon.png; do
   install -Dm644 "$icons/${pair#*:}" "$dir/share/icons/hicolor/${pair%%:*}/apps/bigman-app.png"
@@ -60,5 +63,6 @@ tar --sort=name --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owne
 
 sum="$(sha256sum "dist/$name.tar.gz" | cut -d' ' -f1)"
 sed -e "s/@VERSION@/$version/g" -e "s/@SHA256@/$sum/g" packaging/arch/PKGBUILD.in > dist/PKGBUILD
-(cd dist && sha256sum ./*.deb ./*.rpm ./*.tar.gz PKGBUILD | sed 's# \./# #' > SHA256SUMS)
+cp packaging/arch/bigman-bin.install dist/
+(cd dist && sha256sum ./*.deb ./*.rpm ./*.tar.gz PKGBUILD bigman-bin.install | sed 's# \./# #' > SHA256SUMS)
 ls -l dist
