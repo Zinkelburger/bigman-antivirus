@@ -332,7 +332,9 @@ fn project_report(dir: &Path) -> Result<Report> {
     r.coverage.notes.extend(checked.coverage.notes);
     r.coverage.skipped.extend(checked.coverage.skipped);
     // An OpenCode plugin checkout: its code runs inside OpenCode at every start.
-    if std::fs::read_to_string(dir.join("package.json")).is_ok_and(|p| opencode_plugin(&p)) {
+    let package_json =
+        crate::limits::read_inside(dir, Path::new("package.json"), crate::store::MAX_INPUT);
+    if package_json.is_ok_and(|p| opencode_plugin(&String::from_utf8_lossy(&p))) {
         let plugin = skills::item(&skills::Unit {
             kind: skills::Kind::CodePlugin,
             tools: vec![skills::Tool::OpenCode],
@@ -354,6 +356,13 @@ fn project_report(dir: &Path) -> Result<Report> {
         r.coverage
             .checked(format!("{}: {}", eco.label(), files.join(", ")));
         r.coverage.push(langpkg::notes(eco).into());
+        if let Some(why) = &listing.unread_text {
+            r.coverage.skip(
+                eco.label(),
+                crate::model::SkipReason::Unreadable,
+                why.clone(),
+            );
+        }
         langpkg::assess(&mut r, eco, &listing);
     }
     // Lockfiles at the project root, linted in place.
@@ -393,6 +402,67 @@ fn project_report(dir: &Path) -> Result<Report> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A sparse file of `len` bytes outside the project: it costs no disk, and
+    /// reading it whole costs `len` bytes of memory.
+    fn sparse(dir: &Path, len: u64) -> std::path::PathBuf {
+        let path = dir.join("sparse");
+        fs::File::create(&path).unwrap().set_len(len).unwrap();
+        path
+    }
+
+    #[test]
+    fn project_manifests_are_read_within_a_limit_and_not_through_links() {
+        // P2-8: package.json and Cargo.toml were read with read_to_string, no size
+        // cap, following links to anything.
+        crate::testing::bounded(
+            crate::test_name!("project_manifests_are_read_within_a_limit_and_not_through_links"),
+            64 << 20,
+            120,
+            || {
+                let outside = tempfile::tempdir().unwrap();
+                // 1 GiB: a size an unbounded read would reserve and fill under
+                // the test's address-space limit, so the peak shows it.
+                let big = sparse(outside.path(), 1 << 30);
+                let d = tempfile::tempdir().unwrap();
+                std::os::unix::fs::symlink(&big, d.path().join("package.json")).unwrap();
+                std::os::unix::fs::symlink(&big, d.path().join("Cargo.toml")).unwrap();
+                let r = project_report(d.path()).unwrap();
+                assert!(r.is_incomplete(), "{:?}", r.coverage);
+                // The same file in place, not linked, is over the size limit.
+                let d = tempfile::tempdir().unwrap();
+                fs::File::create(d.path().join("Cargo.toml"))
+                    .unwrap()
+                    .set_len(3 << 30)
+                    .unwrap();
+                let r = project_report(d.path()).unwrap();
+                assert!(r.is_incomplete(), "{:?}", r.coverage);
+            },
+        );
+    }
+
+    #[test]
+    fn a_crate_build_script_outside_the_folder_is_not_read() {
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(
+            outside.path().join("id_ed25519"),
+            "let k = std::fs::read(\".ssh/id_ed25519\"); AKIAIOSFODNN7EXAMPLE\n",
+        )
+        .unwrap();
+        let d = tempfile::tempdir().unwrap();
+        let rel = format!(
+            "../{}/id_ed25519",
+            outside.path().file_name().unwrap().to_string_lossy()
+        );
+        fs::write(
+            d.path().join("Cargo.toml"),
+            format!("[package]\nname = \"x\"\nbuild = \"{rel}\"\n"),
+        )
+        .unwrap();
+        let r = project_report(d.path()).unwrap();
+        let json = serde_json::to_string(&r).unwrap();
+        assert!(!json.contains("AKIAIOSFODNN7EXAMPLE"), "{json}");
+    }
+
     #[test]
     fn routes_by_scheme_type_and_magic_bytes() {
         let d = tempfile::tempdir().unwrap();

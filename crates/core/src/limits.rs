@@ -3,7 +3,10 @@
 //! Downloads, any new clone), so a limit is charged with bytes actually read or
 //! produced, never with a size the input declares, and reaching one is reported
 //! as "Incomplete" with the reason rather than failing or passing silently.
-use std::io::{self, Read};
+use std::{
+    io::{self, Read},
+    path::Path,
+};
 
 /// Entry names and link targets one listing keeps, in bytes, across all entries.
 pub const MAX_NAMES: u64 = 32 * 1024 * 1024;
@@ -140,6 +143,34 @@ impl Budget {
     pub fn exhausted(&self) -> bool {
         self.left == 0
     }
+}
+
+/// Reads `rel`, a path the input itself names (a manifest, a build script, an
+/// install file), from inside `root` and nowhere else: absolute paths and `..`
+/// are refused, a folder on the way that is a link must still resolve inside
+/// `root`, the file itself must be a regular file and not a link, and at most
+/// `max` bytes are read (`store::read_file`).
+pub fn read_inside(root: &Path, rel: &Path, max: u64) -> anyhow::Result<Vec<u8>> {
+    use std::path::Component;
+    let plain = rel
+        .components()
+        .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
+    let name = rel.file_name().filter(|_| plain);
+    let Some(name) = name else {
+        anyhow::bail!(
+            "{} is outside the folder being checked; it was not read.",
+            rel.display()
+        );
+    };
+    let real_root = std::fs::canonicalize(root)?;
+    let parent = std::fs::canonicalize(root.join(rel).parent().unwrap_or(root))?;
+    if !parent.starts_with(&real_root) {
+        anyhow::bail!(
+            "{} leads outside the folder being checked; it was not read.",
+            rel.display()
+        );
+    }
+    crate::store::read_file(&parent.join(name), max)
 }
 
 /// "8 MiB", "64 KiB", "2 GiB": a limit as reports state it.
