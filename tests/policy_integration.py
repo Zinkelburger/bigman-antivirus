@@ -265,7 +265,7 @@ with tempfile.TemporaryDirectory(prefix='bigman-policy-', dir=runtime) as work:
         as_json = json.loads(bigman('--json', 'policy', 'check', str(good), '--skip-ownership').stdout)
         assert as_json['would_apply'] is True and as_json['sha256'] == sha(first) and as_json['ownership_checked'] is False, as_json
         owned = bigman('policy', 'check', str(good), check=False)
-        assert owned.returncode == 2 and 'not root' in owned.stdout, owned.stdout
+        assert owned.returncode == 2 and 'not owned by root' in owned.stdout, owned.stdout
         bad = root / 'bad.toml'
         bad.write_text(partial)
         warned = bigman('policy', 'check', str(bad), '--skip-ownership', check=False)

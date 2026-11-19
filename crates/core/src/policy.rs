@@ -400,28 +400,9 @@ impl Trust {
         }
     }
 
+    /// Sec-1's one rule for files root relies on, with these owners.
     fn check(&self, path: &Path, meta: &std::fs::Metadata) -> std::result::Result<(), String> {
-        if !self.owners.contains(&meta.uid()) {
-            return Err(format!(
-                "{} belongs to uid {}, not root",
-                path.display(),
-                meta.uid()
-            ));
-        }
-        let mode = meta.mode() & 0o7777;
-        if mode & 0o022 != 0 {
-            return Err(format!(
-                "{} can be written by {} (mode {:04o})",
-                path.display(),
-                if mode & 0o002 != 0 {
-                    "anyone"
-                } else {
-                    "its group"
-                },
-                mode
-            ));
-        }
-        Ok(())
+        bigman_canary_helper::trust::closed_to_others(path, meta, &self.owners)
     }
 }
 
@@ -1182,7 +1163,7 @@ url = 5
         let Read::Refused(PolicyError::Untrusted, why) = read(&file, &Trust::root()) else {
             panic!()
         };
-        assert!(why.contains("not root"), "{why}");
+        assert!(why.contains("not owned by root"), "{why}");
     }
 
     #[test]

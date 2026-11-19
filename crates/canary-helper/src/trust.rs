@@ -26,19 +26,50 @@ pub fn root_only(path: &Path) -> Result<(), String> {
         while let Some(p) = part {
             let meta = std::fs::symlink_metadata(p)
                 .map_err(|e| format!("{} cannot be inspected: {e}", p.display()))?;
-            if meta.uid() != 0 {
-                return Err(format!("{} is not owned by root", p.display()));
-            }
-            // A link's own mode means nothing; what it points at is checked
-            // along the resolved path.
-            if !meta.file_type().is_symlink() && meta.mode() & 0o022 != 0 {
-                return Err(format!(
-                    "{} can be changed by accounts other than root",
-                    p.display()
-                ));
-            }
+            closed_to_others(p, &meta, &[0])?;
             part = p.parent();
         }
+    }
+    Ok(())
+}
+
+/// The rule for one file or directory, which `root_only` applies along a path
+/// and the policy file reader (bigman_core::policy) applies to each folder and
+/// to the descriptor it reads: owned by one of `owners` (root; a policy being
+/// tried with `bigmand --policy-path` also accepts the account's own) and not
+/// writable by group or others. A symbolic link's own mode means nothing; what
+/// it points at is checked where it resolves.
+pub fn closed_to_others(
+    path: &Path,
+    meta: &std::fs::Metadata,
+    owners: &[u32],
+) -> Result<(), String> {
+    if !owners.contains(&meta.uid()) {
+        return Err(if owners == [0] {
+            format!(
+                "{} is not owned by root (it belongs to uid {})",
+                path.display(),
+                meta.uid()
+            )
+        } else {
+            format!(
+                "{} is not owned by root or this account (it belongs to uid {})",
+                path.display(),
+                meta.uid()
+            )
+        });
+    }
+    let mode = meta.mode() & 0o7777;
+    if !meta.file_type().is_symlink() && mode & 0o022 != 0 {
+        return Err(format!(
+            "{} can be changed by accounts other than root: by {} (mode {mode:04o})",
+            path.display(),
+            if mode & 0o002 != 0 {
+                "anyone"
+            } else {
+                "its group"
+            }
+        ));
     }
     Ok(())
 }
