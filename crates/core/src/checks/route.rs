@@ -273,7 +273,7 @@ fn skill_listing(path: &Path, stop: &Cancel, r: &mut Report) -> Option<archive::
     let format = archive::format_of(path)?;
     match archive::list_with(path, format, stop, &SKILL_TEXT) {
         Ok(l) => {
-            if let Some(why) = &l.truncated {
+            if let Some(why) = l.truncated.as_ref().or(l.unread_text.as_ref()) {
                 r.coverage.skip(
                     "Skill and plugin rules: later entries",
                     crate::model::SkipReason::LimitReached,

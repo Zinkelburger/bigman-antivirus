@@ -389,10 +389,10 @@ fn deb(path: &Path, stop: &Cancel) -> Result<Package> {
         .iter()
         .find(|m| m.0.starts_with("control.tar"))
         .context("The .deb has no control archive")?;
-    for e in archive::list_part(path, control.1, control.2, stop, &DEB_CONTROL)
-        .context("Cannot list the .deb's control archive")?
-        .entries
-    {
+    let control = archive::list_part(path, control.1, control.2, stop, &DEB_CONTROL)
+        .context("Cannot list the .deb's control archive")?;
+    let control_limit = control.truncated.or(control.unread_text);
+    for e in control.entries {
         let Some(text) = e.content else { continue };
         match e.name.trim_start_matches("./") {
             "control" => {
@@ -413,7 +413,7 @@ fn deb(path: &Path, stop: &Cancel) -> Result<Package> {
         .context("The .deb has no data archive")?;
     let listing = archive::list_part(path, data.1, data.2, stop, &NOTHING)
         .context("Cannot list the .deb's data archive")?;
-    p.truncated = listing.truncated;
+    p.truncated = listing.truncated.or(control_limit);
     p.files = listing
         .entries
         .into_iter()
@@ -437,7 +437,7 @@ fn arch(path: &Path, stop: &Cancel) -> Result<Package> {
     let listing = archive::list_with(path, format, stop, &ARCH_META)?;
     let mut p = Package {
         format: "pacman".into(),
-        truncated: listing.truncated,
+        truncated: listing.truncated.or(listing.unread_text),
         ..Default::default()
     };
     for mut e in listing.entries {

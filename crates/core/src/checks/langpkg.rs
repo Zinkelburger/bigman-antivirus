@@ -607,6 +607,7 @@ mod tests {
                 compressed: 1,
                 entries,
                 truncated: None,
+                unread_text: None,
             },
         );
         r.findings
@@ -739,6 +740,7 @@ mod tests {
             compressed: 1,
             entries,
             truncated: None,
+            unread_text: None,
         };
         let wheel = listing(vec![file("demo-1.2.dist-info/METADATA", "Metadata-Version: 2.1\nName: demo\nVersion: 1.2\nAuthor-email: Dee <d@example.invalid>\nProject-URL: Source, https://example.invalid/demo\n\nLong description: Name: not this\n")]);
         assert_eq!(identity(Ecosystem::Wheel, &wheel).unwrap(), "Package: demo 1.2\nMaintainer: Dee <d@example.invalid>\nHomepage: https://example.invalid/demo");

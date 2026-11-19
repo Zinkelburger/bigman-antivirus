@@ -4,6 +4,7 @@ pub mod actions;
 pub mod checks;
 pub mod fetch;
 pub mod ipc;
+pub mod limits;
 pub mod model;
 pub mod notify;
 pub mod platform;
@@ -11,3 +12,5 @@ pub mod rules;
 pub mod runner;
 pub mod sources;
 pub mod store;
+#[cfg(test)]
+pub(crate) mod testing;
