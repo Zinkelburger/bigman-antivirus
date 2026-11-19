@@ -40,6 +40,8 @@
   117330-117359  events from rule families with an ATT&CK mapping
   117360-117369  lifecycle records (heartbeat, started, stopped, settings_changed)
   117370-117379  the missing-heartbeat check (agent/bigman-heartbeat-check)
+  117380-117384  source_changed: a source or export sink changed status
+  117385-117389  test records from "bigman export test"
 
   Levels
   ======
@@ -385,6 +387,9 @@
 
   <!-- ================================================== lifecycle ====== -->
 
+  <!-- Every record kind carries "summary", one plain sentence written by
+       Bigman, which the descriptions below repeat. -->
+
   <!-- heartbeat: bigmand is running; sent every interval_secs (default 300).
        Level 0, so no alert: a heartbeat is a sign of life, not news. Whether
        heartbeats stop arriving is checked on the agent by
@@ -400,9 +405,10 @@
     <group>bigman_lifecycle,bigman_heartbeat,</group>
   </rule>
 
-  <!-- started: bigmand started. The record carries the same body as a
-       heartbeat, so the alert shows which checks were on, whether a policy
-       file was in force and its hash. -->
+  <!-- started: bigmand started with export on. The record carries the same
+       body as a heartbeat, so the alert shows which checks are on
+       (data.bigman.checks), what the export sends (data.bigman.export) and
+       whether a policy file is in force (data.bigman.managed). -->
   <rule id="117361" level="3">
     <if_sid>117303</if_sid>
     <field name="bigman.kind" type="pcre2">^started$</field>
@@ -410,11 +416,24 @@
     <group>bigman_lifecycle,</group>
   </rule>
 
-  <!-- stopped: bigmand stopped, because it was asked to (reason "request")
-       or got a signal (reason "signal", which includes every logout and
-       shutdown). Level 3 because this happens at every logout; a daemon
-       that is stopped while its user is still logged in shows up as a
-       missing heartbeat (rule 117371). -->
+  <!-- started after an unclean stop: previous.clean is false, so the last
+       time bigmand ran it did not stop normally. It was killed, crashed, or
+       the computer lost power or was reset; previous.at is when it was last
+       seen running. A user who kills bigmand and starts it again later shows
+       up here even if the heartbeat check missed the gap. -->
+  <rule id="117365" level="5">
+    <if_sid>117361</if_sid>
+    <field name="bigman.previous.clean" type="pcre2">^false$</field>
+    <description>Bigman started for $(bigman.user) on $(bigman.host) after it last stopped without a normal shutdown (last seen running $(bigman.previous.at))</description>
+    <group>bigman_lifecycle,</group>
+  </rule>
+
+  <!-- stopped: bigmand stopped normally, because it was asked to (reason
+       "request") or got a signal (reason "signal", which includes every
+       logout and shutdown). Level 3 because this happens at every logout; a
+       daemon that is stopped while its user is still logged in shows up as
+       a missing heartbeat (rule 117371). A kill or crash writes no stopped
+       record; see rule 117365. -->
   <rule id="117362" level="3">
     <if_sid>117303</if_sid>
     <field name="bigman.kind" type="pcre2">^stopped$</field>
@@ -422,34 +441,99 @@
     <group>bigman_lifecycle,</group>
   </rule>
 
-  <!-- settings_changed: a check, a notification category or the export was
-       turned on or off. Turning something on is level 3. -->
+  <!-- stopped with reason "error": bigmand stopped because part of it
+       failed, not because anyone asked. -->
+  <rule id="117367" level="5">
+    <if_sid>117362</if_sid>
+    <field name="bigman.reason" type="pcre2">^error$</field>
+    <description>Bigman stopped because of an error for $(bigman.user) on $(bigman.host)</description>
+    <group>bigman_lifecycle,</group>
+  </rule>
+
+  <!-- settings_changed: one setting changed. lowered is false: the change
+       does not reduce what is checked, shown or sent (something turned on,
+       min_severity lowered, a shorter heartbeat). -->
   <rule id="117363" level="3">
     <if_sid>117303</if_sid>
     <field name="bigman.kind" type="pcre2">^settings_changed$</field>
-    <field name="bigman.to" type="pcre2" negate="yes">^false$</field>
-    <description>Bigman setting $(bigman.setting) changed from $(bigman.from) to $(bigman.to) for $(bigman.user) on $(bigman.host)</description>
+    <field name="bigman.lowered" type="pcre2">^false$</field>
+    <description>Bigman setting $(bigman.setting) changed for $(bigman.user) on $(bigman.host): $(bigman.summary)</description>
     <group>bigman_lifecycle,bigman_settings,</group>
   </rule>
 
-  <!-- settings_changed to false: a check, a notification category or the
-       export was turned off, so this computer now reports less. -->
+  <!-- settings_changed with lowered true: a check or notification category
+       turned off, an export sink turned off or its file cleared,
+       min_severity raised, evidence set to none, or heartbeats made less
+       frequent. This computer now reports less. -->
   <rule id="117364" level="7">
     <if_sid>117303</if_sid>
     <field name="bigman.kind" type="pcre2">^settings_changed$</field>
-    <field name="bigman.to" type="pcre2">^false$</field>
-    <description>Bigman setting $(bigman.setting) turned off for $(bigman.user) on $(bigman.host)</description>
+    <field name="bigman.lowered" type="pcre2">^true$</field>
+    <description>Bigman setting $(bigman.setting) changed so that less is checked or reported for $(bigman.user) on $(bigman.host): $(bigman.summary)</description>
     <group>bigman_lifecycle,bigman_settings,</group>
     <mitre><id>T1562.001</id></mitre>
   </rule>
 
   <!-- A record kind this pack does not know. New kinds may be added within
-       schema 1; this keeps them visible until the pack is updated. -->
+       schema 1 (a policy_changed kind is planned); this keeps them visible
+       until the pack is updated. -->
   <rule id="117366" level="3">
     <if_sid>117303</if_sid>
-    <field name="bigman.kind" type="pcre2" negate="yes">^event$|^heartbeat$|^started$|^stopped$|^settings_changed$</field>
-    <description>Bigman record of kind $(bigman.kind), which this rule pack does not know: update the Bigman Wazuh pack</description>
+    <field name="bigman.kind" type="pcre2" negate="yes">^(event|heartbeat|started|stopped|settings_changed|source_changed|test)$</field>
+    <description>Bigman record of kind $(bigman.kind), which this rule pack does not know: $(bigman.summary)</description>
     <group>bigman_unknown,</group>
+  </rule>
+
+  <!-- ============================================ source changes ====== -->
+
+  <!-- source_changed: one of Bigman's sources (what it reads, such as
+       "denials" or "downloads") or one of its export sinks
+       ("export_journald", "export_file") changed status. Sent once per
+       change; heartbeats keep the full list. The three rules cover the
+       three states and exclude each other. -->
+
+  <!-- Works again (ok, not off), or was turned back on. -->
+  <rule id="117380" level="3">
+    <if_sid>117303</if_sid>
+    <field name="bigman.kind" type="pcre2">^source_changed$</field>
+    <field name="bigman.ok" type="pcre2">^true$</field>
+    <field name="bigman.off" type="pcre2">^false$</field>
+    <description>Bigman is collecting $(bigman.name) again for $(bigman.user) on $(bigman.host): $(bigman.summary)</description>
+    <group>bigman_lifecycle,bigman_source,</group>
+  </rule>
+
+  <!-- Stopped working: Bigman can no longer read this source, or can no
+       longer write this export sink (why: tool_missing, permission_denied,
+       failed, ...). Until it comes back, this computer reports nothing from
+       it, or nothing through that sink. -->
+  <rule id="117381" level="7">
+    <if_sid>117303</if_sid>
+    <field name="bigman.kind" type="pcre2">^source_changed$</field>
+    <field name="bigman.ok" type="pcre2">^false$</field>
+    <field name="bigman.off" type="pcre2">^false$</field>
+    <description>Bigman stopped collecting $(bigman.name) for $(bigman.user) on $(bigman.host) ($(bigman.why)): $(bigman.summary)</description>
+    <group>bigman_lifecycle,bigman_source,</group>
+  </rule>
+
+  <!-- Turned off by a setting. The settings_changed record for the same
+       change makes the level 7 alert (117364); this one is a notch lower. -->
+  <rule id="117382" level="5">
+    <if_sid>117303</if_sid>
+    <field name="bigman.kind" type="pcre2">^source_changed$</field>
+    <field name="bigman.off" type="pcre2">^true$</field>
+    <description>Bigman source $(bigman.name) turned off for $(bigman.user) on $(bigman.host): $(bigman.summary)</description>
+    <group>bigman_lifecycle,bigman_source,</group>
+  </rule>
+
+  <!-- ======================================================= test ====== -->
+
+  <!-- test: written by "bigman export test" to check that records arrive.
+       Not a finding. -->
+  <rule id="117385" level="3">
+    <if_sid>117303</if_sid>
+    <field name="bigman.kind" type="pcre2">^test$</field>
+    <description>Bigman export test record from $(bigman.user) on $(bigman.host), not a finding</description>
+    <group>bigman_test,</group>
   </rule>
 
   <!-- ======================================== missing heartbeat ====== -->
