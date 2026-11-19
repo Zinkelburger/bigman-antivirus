@@ -242,6 +242,42 @@ enum Commands {
         #[command(subcommand)]
         command: DaemonCommands,
     },
+    /// Send Bigman's records to the system journal or a file, for a log
+    /// collector such as a Wazuh agent (docs/export.md).
+    Export {
+        #[command(subcommand)]
+        command: ExportCommands,
+    },
+}
+#[derive(Subcommand)]
+enum ExportCommands {
+    /// What is sent and where, and each sink's position and last error.
+    Status,
+    /// Sample records, one per kind, exactly as the sinks write them.
+    Sample,
+    /// Send one record marked as a test through every sink that is on.
+    Test,
+    /// Show the change to what is sent and where; nothing changes without --apply.
+    Set {
+        /// The system journal (recommended for organizations).
+        #[arg(long, value_parser = ["on", "off"])]
+        journald: Option<String>,
+        /// A JSON-lines file: a path, `default` (~/.local/state/bigman/export/events.jsonl) or `off`.
+        #[arg(long, value_name = "PATH|default|off")]
+        file: Option<String>,
+        /// Leave out timeline entries below this severity.
+        #[arg(long, value_parser = ["info", "review", "high"])]
+        min_severity: Option<String>,
+        /// `none` leaves each entry's evidence out of its record.
+        #[arg(long, value_parser = ["full", "none"])]
+        evidence: Option<String>,
+        /// Seconds between heartbeats (60 to 86400).
+        #[arg(long)]
+        heartbeat_secs: Option<u64>,
+        /// Make the change.
+        #[arg(long)]
+        apply: bool,
+    },
 }
 #[derive(Subcommand)]
 enum DaemonCommands {
@@ -869,6 +905,10 @@ fn run() -> Result<()> {
             daemon_live(command, cli.json)?;
             None
         }
+        Some(Commands::Export { command }) => {
+            export_command(command, cli.json)?;
+            None
+        }
         Some(Commands::Receipt {
             stage,
             preview,
@@ -1082,6 +1122,199 @@ fn daemon_request(request: ipc::Request) -> Result<ipc::Response> {
         ipc::Response::Error(e) => bail!("Daemon error: {}", e.message),
         response => Ok(response),
     }
+}
+
+/// `bigman export …`: thin over the daemon, except `sample`, which needs nothing.
+fn export_command(command: ExportCommands, json: bool) -> Result<()> {
+    use bigman_core::export::{self, EvidenceMode, ExportSettings};
+    let status = || -> Result<export::ExportStatus> {
+        match daemon_request(ipc::Request::Export)? {
+            ipc::Response::Export(s) => Ok(*s),
+            other => bail!("Unexpected daemon response: {other:?}"),
+        }
+    };
+    match command {
+        ExportCommands::Sample => {
+            // Usually piped into another tool; a reader that stops early is fine.
+            let mut out = std::io::stdout().lock();
+            for r in export::record::samples() {
+                if writeln!(out, "{}", r.to_line()).is_err() {
+                    break;
+                }
+            }
+        }
+        ExportCommands::Status => {
+            let s = status()?;
+            let failing = s.sinks.iter().any(|k| !k.ok);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&s)?);
+            } else {
+                print!("{}", export_status_text(&s, model::now()));
+            }
+            if failing {
+                std::process::exit(1);
+            }
+        }
+        ExportCommands::Test => {
+            let ipc::Response::ExportTest(results) = daemon_request(ipc::Request::ExportTest)?
+            else {
+                bail!("Unexpected daemon response");
+            };
+            if json {
+                println!("{}", serde_json::to_string_pretty(&results)?);
+            } else {
+                for r in &results {
+                    let place = match r.name.as_str() {
+                        "journald" => "System journal",
+                        _ => "File",
+                    };
+                    if r.ok {
+                        println!("{place} ({}): sent test record {}", r.target, r.detail);
+                    } else {
+                        println!(
+                            "{place} ({}): not sent: {}",
+                            r.target,
+                            model::clean(&r.detail)
+                        );
+                    }
+                }
+                if results.iter().any(|r| r.ok && r.name == "journald") {
+                    println!("\nFind it with: journalctl -t bigman -n 5 -o cat");
+                }
+            }
+            if results.iter().any(|r| !r.ok) {
+                std::process::exit(1);
+            }
+        }
+        ExportCommands::Set {
+            journald,
+            file,
+            min_severity,
+            evidence,
+            heartbeat_secs,
+            apply,
+        } => {
+            let current = status()?;
+            let mut s: ExportSettings = current.settings.clone();
+            if let Some(v) = journald {
+                s.journald = v == "on";
+            }
+            if let Some(f) = file {
+                s.file = match f.as_str() {
+                    "off" => None,
+                    "default" => Some(current.default_file.clone()),
+                    path => Some(PathBuf::from(path)),
+                };
+            }
+            if let Some(m) = min_severity {
+                s.min_severity = match m.as_str() {
+                    "high" => model::Severity::High,
+                    "review" => model::Severity::Review,
+                    _ => model::Severity::Info,
+                };
+            }
+            if let Some(e) = evidence {
+                s.evidence = if e == "none" {
+                    EvidenceMode::None
+                } else {
+                    EvidenceMode::Full
+                };
+            }
+            if let Some(secs) = heartbeat_secs {
+                s.heartbeat_secs = secs;
+            }
+            let action = bigman_core::actions::Action::Export { settings: s };
+            if apply {
+                let ipc::Response::Done(done) = daemon_request(ipc::Request::Apply { action })?
+                else {
+                    bail!("Unexpected daemon response");
+                };
+                println!("{}", done.message);
+            } else {
+                let ipc::Response::Plan(p) = daemon_request(ipc::Request::Preview { action })?
+                else {
+                    bail!("Unexpected daemon response");
+                };
+                println!("{}\n\n{}", p.title, p.summary);
+                if let Some(note) = &p.note {
+                    println!("\n{note}");
+                }
+                if !p.facts.is_empty() {
+                    println!();
+                    for f in &p.facts {
+                        println!("{}: {}", f.label, f.value);
+                    }
+                }
+                if !p.details.is_empty() {
+                    println!(
+                        "\n{}:\n{}",
+                        p.details_label.as_deref().unwrap_or("Exactly what changes"),
+                        p.details
+                    );
+                }
+                if let Some(u) = &p.undo {
+                    println!("\nTo undo: {u}");
+                }
+                println!("\nNothing has changed. Run again with --apply to make this change.");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `bigman export status` as text.
+fn export_status_text(s: &bigman_core::export::ExportStatus, now: u64) -> String {
+    use bigman_core::export::EvidenceMode;
+    let settings = &s.settings;
+    if s.sinks.is_empty() {
+        return format!(
+            "Export is off: Bigman writes no records for a log collector.\nTurn it on with: bigman export set --journald on   (or --file default for {})\n",
+            s.default_file.display()
+        );
+    }
+    let mut out = String::from("Export is on.\n");
+    for k in &s.sinks {
+        let place = match k.name.as_str() {
+            "journald" => "System journal",
+            _ => "File",
+        };
+        out.push_str(&format!("\n{place}: {}\n", k.target));
+        let last = k.last_sent.map_or("no record yet".to_string(), |t| {
+            format!("last record {}", local_time(t))
+        });
+        if k.ok {
+            out.push_str(&format!("  Working; {last}.\n"));
+        } else {
+            out.push_str(&format!(
+                "  Not sending: {}\n  {last}; next try {}.\n",
+                model::clean(k.last_error.as_deref().unwrap_or("unknown error")),
+                k.retry_at.map_or("soon".to_string(), |t| if t <= now {
+                    "now".into()
+                } else {
+                    format!("at {}", local_time(t))
+                })
+            ));
+        }
+        out.push_str(&format!(
+            "  Position: entry {}, {} waiting.\n",
+            k.cursor.map_or("none".to_string(), |c| c.to_string()),
+            k.pending
+        ));
+    }
+    out.push_str(&format!(
+        "\nEntries sent: {}. Evidence: {}. Heartbeat: every {} seconds.\n",
+        match settings.min_severity {
+            model::Severity::Info => "all",
+            model::Severity::Review => "Review and High",
+            model::Severity::High => "High only",
+        },
+        match settings.evidence {
+            EvidenceMode::Full => "included, up to 8 KiB per entry",
+            EvidenceMode::None => "left out",
+        },
+        settings.heartbeat_secs
+    ));
+    out
 }
 
 fn print_event(e: &model::Event) {
