@@ -15,7 +15,7 @@ Companion material in this repository:
 
 **One sentence.** Bigman is GlassWire for Linux security: a pretty, always-running app that shows what is happening on your machine, inspects things before you run them, explains what the system's own defenses are doing, and tells you what to update, without ever pretending to know the machine is safe.
 
-**Who it is for.** One person on one Linux workstation: desktop users, developers and open-source maintainers. Not fleets, not servers, not security teams. Wazuh, Velociraptor and the commercial EDRs serve those.
+**Who it is for.** One person on one Linux workstation: desktop users, developers and open-source maintainers. That stays the default. Since 2026-11-19 (Part K) an organization that installs Bigman on employees' laptops is a second audience, served only through managed settings (a root-owned policy file) and records exported to the SIEM it already runs; the employee is always told what is managed and what is sent. Not servers, and no Bigman server or console for fleets: Wazuh, Velociraptor and the commercial EDRs remain the console and the response tooling, and Bigman feeds them.
 
 **Product principles.** These are hard constraints, inherited from the README and the research, and the implementing agent must not relax them.
 
@@ -554,6 +554,10 @@ Made on 2026-10-29 by the owner, answering the open questions:
 8. **Previewed actions (2026-11-02):** every state change is a `core::actions::Action` with a daemon-written preview and a verb for its confirm button; reversible changes return their undo action, offered as Undo in the result; the extra acknowledgment is reserved for running unreviewed code (the installer rehearsal).
 
 9. **Hardening (2026-11-02):** suggestions live in Protect > Hardening, the first Protect sub-view, with a fifth Overview tile. Bigman offers a change only when it can preview it exactly and undo it. Firmware, installer-time and display-manager settings (Secure Boot, disk encryption, autologin) and installing a missing firewall get manual steps. A change is refused, with the reason, when it would cut you off (turning off SSH while you are logged in over the network) or would not last (a sysctl file read after Bigman's sets another value).
+
+Made on 2026-11-19 by the owner:
+
+10. **Organizations (2026-11-19):** organizations are in scope as a second audience, after one person on one workstation. They get event export to the log collector they already run ([export.md](../export.md)), settings locked by a root-owned `/etc/bigman/policy.toml` read by the per-user daemon, and a heartbeat that says Bigman is running, which checks are on and whether the policy is in force ([organizations.md](../organizations.md)). No Bigman server, console, enrolment or remote control; the SIEM is the console; still not an EDR. The employee is always told that Bigman is managed and exactly what is sent. Because the daemon runs as the employee, a policy prevents casual changes and makes deliberate ones visible; it is not a control against a determined insider. Enforcing settings against the employee would need a root-owned component following the canary helper's opt-in file pattern, which is an open decision.
 
 Open, ask the owner when reached:
 

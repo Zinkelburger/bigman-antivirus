@@ -24,6 +24,8 @@ bigman export sample                            # fixed sample records, one per 
 
 `bigman export status` exits 1 while a sink is failing; `bigman export test` exits 1 when a sink did not take the test record.
 
+An organization can fix any of these settings in `/etc/bigman/policy.toml` ([organizations.md](organizations.md)). Setup then shows them as set by your organization, and a change to one is refused, with its name, from the app and the command line alike.
+
 ## Sinks
 
 ### System journal (recommended)
@@ -58,14 +60,14 @@ The account that runs Bigman can edit or delete this file. Use it for collectors
 
 One JSON object per line, UTF-8, no newline inside a record, never longer than 60,000 bytes (Wazuh cuts lines and journal messages at about 64 KiB including its own prefix). Everything is under one top-level key, `bigman`, so a collector's flattened names are `bigman.<field>`. Fields that do not apply are left out, never `null`. Within `/1` fields may be added but are never renamed or given another type; a change of that kind moves to `bigman.event/2`. Collectors should ignore fields they do not know.
 
-`bigman export sample` prints one record of each kind (and a second timeline entry without the optional fields); [tests/golden/export-sample.jsonl](../tests/golden/export-sample.jsonl) keeps the same lines.
+`bigman export sample` prints one record of each kind (and a second timeline entry without the optional fields, and a second `settings_changed` made by a policy); [tests/golden/export-sample.jsonl](../tests/golden/export-sample.jsonl) keeps the same lines.
 
 ### Every record
 
 | Field | Type | Meaning |
 |---|---|---|
 | `schema` | string | `bigman.event/1` |
-| `kind` | string | `event` (a timeline entry), `heartbeat`, `started`, `stopped`, `settings_changed`, `source_changed`, `test` |
+| `kind` | string | `event` (a timeline entry), `heartbeat`, `started`, `stopped`, `settings_changed`, `source_changed`, `policy_changed`, `test` |
 | `id` | string | Unique and stable: a collector can drop a record it already has by this. See below |
 | `at` | string | When, RFC 3339 in UTC to the second with `Z`: `2026-11-19T14:02:11Z` |
 | `host` | string | The kernel hostname |
@@ -77,7 +79,7 @@ One JSON object per line, UTF-8, no newline inside a record, never longer than 6
 | `summary` | string | One plain sentence. For a timeline entry, exactly the Activity text |
 | `truncated` | bool | Present (true) only when `summary` or `key` was shortened to keep the record under 60,000 bytes |
 
-`id` is `<host_id>:<uid>:<store_id>:<event_id>` for a timeline entry and `<host_id>:<uid>:<store_id>:<kind>:<n>` for the others, where `n` is the queued record's number for `started`, `stopped`, `settings_changed` and `source_changed`, the Unix time in seconds for `heartbeat` and in milliseconds for `test`. Without a `host_id`, the hostname takes its place.
+`id` is `<host_id>:<uid>:<store_id>:<event_id>` for a timeline entry and `<host_id>:<uid>:<store_id>:<kind>:<n>` for the others, where `n` is the queued record's number for `started`, `stopped`, `settings_changed`, `source_changed` and `policy_changed`, the Unix time in seconds for `heartbeat` and in milliseconds for `test`. Without a `host_id`, the hostname takes its place.
 
 ### `event`: a timeline entry
 
@@ -106,9 +108,13 @@ A heartbeat goes to each working sink at the configured interval (default 300 se
 |---|---|---|
 | `interval_secs` | number | Seconds until the next heartbeat |
 | `uptime_secs` | number | Seconds since bigmand started (0 in `started`) |
-| `managed` | bool | Whether an administrator's policy file is in force. Always false in this version |
-| `policy_sha256` | string | The policy file's SHA-256, when `managed` |
-| `checks` | object | Each automatic check you can switch, by name, and whether it is on: `check_updates`, `watch_downloads`, `watch_projects` |
+| `managed` | bool | Whether an administrator's policy file (`/etc/bigman/policy.toml`) is in force ([organizations.md](organizations.md)). Parts of it may still be ignored; see the next fields |
+| `policy_sha256` | string | The policy file's SHA-256, when `managed`: compare it with the file you deployed |
+| `policy_error` | string | When a policy file is there but not in force: `untrusted` (it or a folder above it is not owned by root, or can be written by group or others), `symlink`, `unreadable` or `invalid` (not TOML). `managed` is then false |
+| `policy_unknown` | array of strings | Keys in the policy this version does not know, ignored (`checks.watch_everything`, `telemetry`). Left out when there are none |
+| `policy_invalid` | array of strings | Keys whose value was refused (wrong type, out of range); those settings stay the user's choice. Left out when there are none |
+| `policy_path` | string | The policy file bigmand reads, only when it is not `/etc/bigman/policy.toml` (bigmand was started with `--policy-path` to try a file). `managed` is then always false, whatever the file says |
+| `checks` | object | Each automatic check you can switch, by name, and whether it is on (as in effect, policy included): `check_updates`, `watch_downloads`, `watch_projects` |
 | `export` | object | What export is set to: `journald` (bool), `file` (bool), `min_severity` (string), `evidence` (`full` or `none`) |
 | `sources` | array | Each collector's health: `{name, ok, off, why?}`. `off` is a check you turned off, not a gap; `ok: false` is a gap, with `why` one of `tool_missing`, `permission_denied`, `needs_helper`, `limit_reached`, `cancelled`, `unreadable`, `failed`, `not_applicable`, `daemon_unavailable`. The sinks are listed too, as `export_journald` and `export_file`, so a heartbeat on one sink shows the other failing |
 | `last_event_id` | number | The newest timeline entry, when there is one |
@@ -120,17 +126,30 @@ Written when bigmand stops normally. `reason` is `request` (Setup, the tray, `bi
 
 ### `settings_changed`
 
-One record per field when a setting changes, from Setup, the tray or the CLI, so turning monitoring down is itself visible.
+One record per field when a setting changes, from Setup, the tray or the CLI, or because a policy appeared, changed or went away, so turning monitoring down is itself visible.
 
 | Field | Type | Meaning |
 |---|---|---|
 | `setting` | string | `checks.check_updates`, `checks.watch_downloads`, `checks.watch_projects`, `notifications.findings`, `notifications.new_connections`, `notifications.new_listeners`, `notifications.packages`, `notifications.denials`, `export.journald`, `export.file`, `export.min_severity`, `export.evidence`, `export.heartbeat_secs` |
 | `from`, `to` | bool, string or number | The value before and after: a JSON boolean for an on/off setting, a string for `export.file`, `export.min_severity` and `export.evidence`, a number for `export.heartbeat_secs`. Left out when unset, as `export.file` is while the file is off |
 | `lowered` | bool | True when the change reduces what is checked, shown or sent: a check or notification category turned off, a sink turned off or the file cleared, `min_severity` raised, `evidence` set to `none`, `heartbeat_secs` lengthened |
+| `by` | string | `user` for a request through bigmand (Setup, the tray, the CLI); `policy` when the policy file locking, changing or releasing the setting changed the value in effect (releasing gives the user's own choice back). The summary starts "Changed" or "The policy changed" |
 
 Pausing notifications from the tray is not recorded: Activity and the export keep every entry while paused.
 
 Turning a sink off writes its own `settings_changed` record to that sink before it closes.
+
+### `policy_changed`
+
+One record when what the policy file says changes: it appears, its content changes, it disappears, or it becomes unusable or usable again (see [organizations.md](organizations.md#when-the-file-is-not-right)). A change made while bigmand was stopped is recorded when it starts. Each setting whose value in effect moved also gets a `settings_changed` record with `by: "policy"`, after this one. Rereading an unchanged file writes nothing.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `from` | string | SHA-256 of the policy that was in force before; left out when none was |
+| `to` | string | SHA-256 of the policy in force now; left out when none is |
+| `locked` | array of strings | The settings now locked, by the names `settings_changed` uses; empty when none |
+| `lowered` | bool | True when a setting locked before is not locked now (including the policy going away or becoming unusable) |
+| `managed`, `policy_sha256`, `policy_error`, `policy_unknown`, `policy_invalid`, `policy_path` | | As in a heartbeat, for the state after the change |
 
 ### `source_changed`
 
@@ -172,7 +191,7 @@ To send less:
 
 ## Limits
 
-- **Bigman runs as you.** You (and any program running as you) can turn export off, stop bigmand, edit or delete the export file, and write journal entries that claim to be from Bigman. What an organization can rely on: journald's own `_UID` and `_EXE` fields, `settings_changed` and `stopped` records, and gaps in heartbeats. A policy file that locks these settings is planned; it still cannot stop the account from stopping Bigman.
+- **Bigman runs as you.** You (and any program running as you) can turn export off, stop bigmand, edit or delete the export file, and write journal entries that claim to be from Bigman. What an organization can rely on: journald's own `_UID` and `_EXE` fields, `settings_changed`, `policy_changed` and `stopped` records, and gaps in heartbeats. An administrator's policy file ([organizations.md](organizations.md)) can lock these settings so a change from Setup or the CLI is refused, but it cannot stop the account from stopping Bigman, running a modified copy or editing its store.
 - **Not a transport.** Bigman writes locally and does not forward, buffer remotely, encrypt or sign records; that is the collector's job.
 - **Only what Bigman sees.** Records are Bigman's timeline. A source that cannot read (shown as a gap) produces no records for that time; the heartbeat says so.
 - **The file sink is not tamper-evident**, and its rotation keeps at most about 40 MiB.
@@ -180,7 +199,7 @@ To send less:
 ## For integrators
 
 - Test against `bigman export sample` or [tests/golden/export-sample.jsonl](../tests/golden/export-sample.jsonl).
-- Match on `bigman.schema == "bigman.event/1"`; compare `bigman.level` numerically; group by `bigman.kind`; alert on `first_seen` with `level >= 2`; treat `settings_changed` with `lowered: true`, `source_changed` with `ok: false`, `started` with `previous.clean: false`, and a missing heartbeat for more than two intervals, as worth a look.
+- Match on `bigman.schema == "bigman.event/1"`; compare `bigman.level` numerically; group by `bigman.kind`; alert on `first_seen` with `level >= 2`; treat `settings_changed` with `lowered: true`, `policy_changed` with `lowered: true` or a `policy_error`, a heartbeat whose `managed` is false or whose `policy_sha256` is not the one you deployed, `source_changed` with `ok: false`, `started` with `previous.clean: false`, and a missing heartbeat for more than two intervals, as worth a look.
 - A missing heartbeat cannot be caught by a rule that matches records, since nothing arrives; it needs a check on the collector's side (the Wazuh pack ships one).
 - Rule severities are the registry's ([rules.md](rules.md)); a few rules raise their usual severity from context (a skill that runs commands is Review, High when a command downloads and runs code), so key alerts on `level`, not on the rule ID alone.
 - De-duplicate on `bigman.id`.

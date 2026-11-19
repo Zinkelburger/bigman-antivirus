@@ -50,10 +50,14 @@ bigman export status                    # what is sent to a log collector and wh
 bigman export set --journald on         # preview; add --apply to turn the journal sink on
 bigman export set --file default --apply
 bigman export test                      # one record marked as a test through each sink that is on
-bigman export sample                    # fixed sample records, one per kind (event, heartbeat, started, stopped, settings_changed, source_changed, test)
+bigman export sample                    # fixed sample records, one per kind (event, heartbeat, started, stopped, settings_changed, source_changed, policy_changed, test)
+bigman policy status                    # the organization's policy in force here, and why a file is not used; --json
+bigman policy check policy.toml         # validate a policy file exactly as bigmand reads it; --skip-ownership for a file in a repository
 ```
 
-`bigman export` talks to `bigmand`, which keeps the export settings; `sample` needs no daemon. `set` takes `--journald on|off`, `--file PATH|default|off`, `--min-severity info|review|high`, `--evidence full|none` and `--heartbeat-secs N` (60 to 86400), shows the preview and changes nothing without `--apply`. `status` exits 1 while a sink is failing, and `test` exits 1 when a sink did not take the test record. The record schema, the sinks and what records contain are in [export.md](export.md).
+`bigman export` talks to `bigmand`, which keeps the export settings; `sample` needs no daemon. `set` takes `--journald on|off`, `--file PATH|default|off`, `--min-severity info|review|high`, `--evidence full|none` and `--heartbeat-secs N` (60 to 86400), shows the preview and changes nothing without `--apply`. `status` exits 1 while a sink is failing, and `test` exits 1 when a sink did not take the test record. The record schema, the sinks and what records contain are in [export.md](export.md). When an organization's policy locks an export setting, a change to it is refused with the setting's name and nothing in that request is applied.
+
+`bigman policy check FILE` reads a policy file the way `bigmand` does, including the test that it and every folder above it belong to root and cannot be written by group or others (skip that test with `--skip-ownership` for a file still in a repository), and prints what it would lock, the contact shown to employees and any ignored keys, in text or with `--json`. It exits 0 when the file would be in force with nothing ignored and 2 otherwise. `bigman policy status` asks `bigmand` what is in force and exits 1 when a file is there but not, or not wholly, in force; without `bigmand` it says what it would apply. The policy file and what it locks are in [organizations.md](organizations.md).
 
 Baseline acceptance rechecks the saved report’s inventory hash and refuses changes made since review.
 

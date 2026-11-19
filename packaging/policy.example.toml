@@ -1,0 +1,92 @@
+# Bigman policy: settings an organization fixes on this computer.
+#
+# Install as /etc/bigman/policy.toml, owned by root and readable by everyone:
+#
+#   sudo install -D -o root -g root -m 0644 policy.toml /etc/bigman/policy.toml
+#
+# Bigman uses the file only when it and every folder above it belong to root,
+# none can be written by group or others, and none is a symbolic link. Check a
+# file before you deploy it (exit 0 means it would be in force with nothing
+# ignored):
+#
+#   bigman policy check policy.toml --skip-ownership     # while it is in your repository
+#   bigman policy check /etc/bigman/policy.toml          # once installed, ownership included
+#   bigman policy status                                 # what bigmand applies now
+#
+# A key that is present is locked to its value: the employee sees it in Setup,
+# disabled, marked "Set by your organization", and a request to change it is
+# refused. A key that is left out (or commented out, as below) stays the
+# employee's choice. bigmand re-reads the file about once a second; no restart
+# is needed. Unknown keys and values of the wrong type are ignored and listed
+# in every heartbeat (policy_unknown, policy_invalid); the rest still applies.
+# A file that does not parse, cannot be read or fails the ownership test
+# applies nothing, and every heartbeat says so (policy_error).
+#
+# Bigman runs as the employee, who can stop it, run a modified copy or edit
+# its store. A policy prevents accidental and casual changes and makes
+# deliberate ones visible (settings_changed, policy_changed and stopped
+# records, and heartbeats that stop). It is not a control against a determined
+# insider. See docs/organizations.md.
+
+[checks]
+# The automatic checks. true keeps a check on, false keeps it off.
+
+# Check for security updates once a day and after package changes (downloads
+# public advisory data; no package list is sent).
+# check_updates = true
+
+# Check each new file in Downloads as it finishes downloading.
+# watch_downloads = true
+
+# Check each new project folder cloned or unpacked into ~/Projects, ~/src,
+# ~/code or Downloads.
+# watch_projects = true
+
+[notifications]
+# Desktop notification categories. Activity and the export keep every entry
+# whatever these say; they only choose what interrupts the employee.
+
+# Anything rated Review or High.
+# findings = true
+
+# A program on the network for the first time, or reaching somewhere new.
+# new_connections = false
+
+# A program starting to listen for connections.
+# new_listeners = false
+
+# Package installs, updates and removals.
+# packages = false
+
+# SELinux and AppArmor stopping a program.
+# denials = false
+
+[export]
+# Where Bigman writes its records for your log collector (docs/export.md).
+# Bigman sends nothing over the network itself.
+
+# The system journal, as SYSLOG_IDENTIFIER=bigman. Recommended: journald
+# stamps _UID and _EXE itself and the employee cannot change entries.
+# journald = true
+
+# A JSON-lines file, rotated at 10 MiB with 3 kept. %u is the user name, %h the
+# home folder, %% a percent sign. false keeps the file sink off. The employee
+# can edit this file; use it only for collectors that cannot read the journal.
+# file = "%h/.local/state/bigman/export/events.jsonl"
+
+# Timeline entries below this severity are not sent: "info", "review" or
+# "high". Heartbeats and lifecycle records are always sent.
+# min_severity = "info"
+
+# "full" includes each entry's evidence (matched lines, up to 8 KiB); "none"
+# leaves it out. Summaries can still name paths and programs.
+# evidence = "full"
+
+# Seconds between heartbeats, 60 to 86400. Alert when a computer misses two.
+# heartbeat_secs = 300
+
+[contact]
+# Shown to the employee in Setup, beside what is fixed. One line each.
+# name = "IT Security"
+# email = "security@example.com"
+# url = "https://intranet.example/security"
