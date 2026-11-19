@@ -565,7 +565,7 @@ pub fn reconcile(daemon: &Daemon, subject: &str) {
         Verb::Quarantine,
     ] {
         for (source, key, closed_on) in t.db.closed_with(verb).unwrap_or_default() {
-            let link = (verb == Verb::Quarantine).then(|| Link::Report { id: closed_on });
+            let link = (verb == Verb::Quarantine).then_some(Link::Report { id: closed_on });
             if let Some((false, _, back)) = decided(source, &key, link.as_ref()) {
                 reopen.entry(back).or_default().push((source, key));
             }
