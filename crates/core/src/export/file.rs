@@ -54,7 +54,24 @@ pub fn check_dir(path: &Path) -> Result<()> {
     check_path(path)?;
     let dir = path.parent().context("The export file has no directory")?;
     match fs::symlink_metadata(dir) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // It is created on first write, so the nearest folder that exists
+            // must let you create it.
+            let parent = dir
+                .ancestors()
+                .skip(1)
+                .find(|a| a.exists())
+                .context("The export file has no existing folder above it")?;
+            let path = std::ffi::CString::new(parent.as_os_str().as_encoded_bytes())?;
+            if unsafe { libc::access(path.as_ptr(), libc::W_OK | libc::X_OK) } != 0 {
+                bail!(
+                    "{} cannot be created: you cannot write to {}",
+                    dir.display(),
+                    parent.display()
+                );
+            }
+            Ok(())
+        }
         Err(e) => Err(e).with_context(|| format!("Cannot read {}", dir.display())),
         Ok(meta) => {
             if !meta.is_dir()
@@ -346,9 +363,13 @@ mod tests {
         );
 
         assert!(
-            check_dir(&d.path().join("new/events.jsonl")).is_ok(),
+            check_dir(&d.path().join("new/deeper/events.jsonl")).is_ok(),
             "missing is created later"
         );
+        if unsafe { libc::geteuid() } != 0 {
+            let e = check_dir(Path::new("/proc/bigman-test/events.jsonl")).unwrap_err();
+            assert!(e.to_string().contains("cannot be created"), "{e}");
+        }
         assert!(check_path(Path::new("/events.jsonl")).is_err());
         assert!(check_path(Path::new("/home/a/../b/events.jsonl")).is_err());
         assert!(check_path(Path::new("relative.jsonl")).is_err());

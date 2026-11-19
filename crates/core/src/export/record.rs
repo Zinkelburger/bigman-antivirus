@@ -455,6 +455,11 @@ impl Record {
         serde_json::to_string(&Envelope { bigman: self }).unwrap_or_default()
     }
 
+    /// The same record indented for reading, fields in the order they are sent.
+    pub fn to_pretty(&self) -> String {
+        serde_json::to_string_pretty(&Envelope { bigman: self }).unwrap_or_default()
+    }
+
     pub fn from_line(line: &str) -> serde_json::Result<Record> {
         Ok(serde_json::from_str::<Envelope<Record>>(line)?.bigman)
     }

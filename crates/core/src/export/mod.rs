@@ -453,9 +453,7 @@ pub fn plan(
     }));
     let (details, details_label) = match sample {
         Some(r) => (
-            serde_json::to_string_pretty(&serde_json::from_str::<serde_json::Value>(
-                &r.to_line(),
-            )?)?,
+            r.to_pretty(),
             Some(if r.kind == record::Kind::Event {
                 "Your newest Activity entry as it would be sent (one line of JSON, shown indented)"
                     .to_string()
@@ -607,9 +605,11 @@ mod tests {
 
     #[test]
     fn turning_on_previews_destinations_facts_and_the_sample() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("state/bigman/export/events.jsonl");
         let on = ExportSettings {
             journald: true,
-            file: Some("/home/alice/.local/state/bigman/export/events.jsonl".into()),
+            file: Some(file.clone()),
             ..Default::default()
         };
         let p = plan(&ExportSettings::default(), &on, Some(&sample())).unwrap();
@@ -617,9 +617,14 @@ mod tests {
             (p.title.as_str(), p.verb.as_str()),
             ("Send Bigman's records to a log collector", "Start sending")
         );
-        assert!(p.summary.starts_with(
-            "Bigman writes every Activity entry, and a heartbeat every 5 minutes, to the system journal and /home/alice/.local/state/bigman/export/events.jsonl."
-        ), "{}", p.summary);
+        assert!(
+            p.summary.starts_with(&format!(
+                "Bigman writes every Activity entry, and a heartbeat every 5 minutes, to the system journal and {}.",
+                file.display()
+            )),
+            "{}",
+            p.summary
+        );
         assert!(p.summary.contains("lines of scripts"));
         let facts: Vec<(&str, &str)> = p
             .facts
@@ -640,12 +645,9 @@ mod tests {
         assert!(facts
             .iter()
             .any(|(l, v)| *l == "System journal" && v.contains("SYSLOG_IDENTIFIER=bigman")));
-        // The sample is the exact record, indented for reading.
-        let shown: serde_json::Value = serde_json::from_str(&p.details).unwrap();
-        assert_eq!(
-            shown,
-            serde_json::from_str::<serde_json::Value>(&sample().to_line()).unwrap()
-        );
+        // The sample is the exact record, indented, its fields in the order sent.
+        assert_eq!(Record::from_line(&p.details).unwrap(), sample());
+        assert!(p.details.find("\"schema\"").unwrap() < p.details.find("\"at\"").unwrap());
         assert!(p
             .details_label
             .unwrap()
