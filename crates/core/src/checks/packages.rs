@@ -212,13 +212,23 @@ pub fn inventory(path: &Path) -> Result<Report> {
             r.errors.push("No package.json files found. Provide a project, installed dependency tree, or npm .tgz archive.".into());
         }
         if root.is_dir() {
-            let projects: Vec<&Path> = paths
+            let all: Vec<&Path> = paths
                 .iter()
                 .filter(|p| !p.components().any(|c| c.as_os_str() == "node_modules"))
                 .filter_map(|p| p.parent())
-                .take(50)
                 .collect();
-            for project in &projects {
+            let projects = &all[..all.len().min(50)];
+            if all.len() > projects.len() {
+                r.coverage.skip(
+                    format!(
+                        "node_modules/.bin of {} more packages",
+                        all.len() - projects.len()
+                    ),
+                    SkipReason::LimitReached,
+                    "The commands of the first 50 packages in the project were checked.",
+                );
+            }
+            for project in projects {
                 bin_links(&mut r, &root, project);
             }
             if projects
@@ -354,6 +364,20 @@ fn shim_problem(text: &str, bin: &Path, root: &Path) -> Option<String> {
 /// checked, already canonical.
 fn bin_links(r: &mut Report, root: &Path, project: &Path) {
     let bin = project.join("node_modules/.bin");
+    // node_modules (or .bin) may be a link; one that leads out of the project
+    // is not listed, so files elsewhere are never read into a finding.
+    match fs::canonicalize(&bin) {
+        Ok(real) if real.starts_with(root) => {}
+        Ok(real) => {
+            r.coverage.skip(
+                bin.strip_prefix(root).unwrap_or(&bin).display().to_string(),
+                SkipReason::NotApplicable,
+                format!("Links to {}, outside the project; not read", real.display()),
+            );
+            return;
+        }
+        Err(_) => return,
+    }
     let Ok(entries) = fs::read_dir(&bin) else {
         return;
     };
@@ -365,7 +389,8 @@ fn bin_links(r: &mut Report, root: &Path, project: &Path) {
                 || a.join("node_modules/.modules.yaml").is_file()
                 || a.join("pnpm-lock.yaml").is_file()
         });
-    for e in entries.flatten().take(5000) {
+    let mut entries = entries.flatten();
+    for e in entries.by_ref().take(5000) {
         let path = e.path();
         let name = e.file_name().to_string_lossy().into_owned();
         // pnpm also writes Windows shims, which no Linux shell runs.
@@ -409,6 +434,13 @@ fn bin_links(r: &mut Report, root: &Path, project: &Path) {
                 "`npm run` and `npx` run this before any other program of that name. Delete node_modules and install again from the lockfile, and find out what wrote this file.",
             );
         }
+    }
+    if entries.next().is_some() {
+        r.coverage.skip(
+            format!("{} past its first 5,000 commands", bin.display()),
+            SkipReason::LimitReached,
+            "Later commands there were not checked.",
+        );
     }
 }
 
