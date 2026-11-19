@@ -303,8 +303,8 @@
     "id": "persistence.change",
     "severity": "review",
     "title": "A startup file changed",
-    "explanation": "A file that starts programs for you (a systemd unit, autostart entry, shell profile, cron file), a file that starts one on an event (a D-Bus service file, a systemd generator, a network dispatcher script), or a program in a developer tool folder (npm's global prefix, nvm, pnpm, ~/.cargo/bin, ~/go/bin), is new or different from the baseline you accepted.",
-    "remediation": "Review the file and the package that owns it before accepting it into the baseline.",
+    "explanation": "A file that starts programs for you (a systemd unit, autostart entry, shell profile, cron file), a file that starts one on an event (a D-Bus service file, a systemd generator, a network dispatcher script), or a program in a developer tool folder (npm's global prefix, nvm, pnpm, ~/.cargo/bin, ~/go/bin), is new or different from the list you marked as known.",
+    "remediation": "Review the file and the package that owns it before you mark the list as known.",
     "threats": [
       "HI-01",
       "HI-02",
@@ -366,7 +366,7 @@
     "id": "persistence.extension-new",
     "severity": "review",
     "title": "A new editor extension",
-    "explanation": "An extension appeared in VS Code, VSCodium, Cursor or Windsurf since the baseline. Extensions run with your permissions whenever the editor starts, and a project's setup step or a stolen publisher account can install one.",
+    "explanation": "An extension appeared in VS Code, VSCodium, Cursor or Windsurf since you marked the startup files as known. Extensions run with your permissions whenever the editor starts, and a project's setup step or a stolen publisher account can install one.",
     "remediation": "If you did not install it, remove it in the editor and check what ran just before it appeared.",
     "threats": [
       "SC-19",
@@ -377,7 +377,7 @@
     "id": "persistence.extension-updated",
     "severity": "info",
     "title": "An editor extension was updated",
-    "explanation": "An extension's version changed since the baseline, which is what the editor's own updates do.",
+    "explanation": "An extension's version changed since you marked the startup files as known, which is what the editor's own updates do.",
     "remediation": "Nothing to do if the editor updates its extensions.",
     "threats": [
       "SC-19"
@@ -410,7 +410,7 @@
     "severity": "review",
     "title": "A startup file changed permissions or owner",
     "explanation": "A startup or configuration file has the same content as before but a different mode or owner.",
-    "remediation": "Check why before accepting the new baseline; a writable startup file lets other users change what runs for you.",
+    "remediation": "Check why before you mark the list as known; a writable startup file lets other users change what runs for you.",
     "threats": [
       "HI-01",
       "HI-05",
@@ -421,7 +421,7 @@
     "id": "persistence.removed",
     "severity": "review",
     "title": "A startup file was removed",
-    "explanation": "A startup file in your baseline is gone.",
+    "explanation": "A startup file in the list you marked as known is gone.",
     "remediation": "Check whether an update or your own change explains it.",
     "threats": [
       "HI-01",
@@ -434,9 +434,9 @@
   {
     "id": "persistence.initial",
     "severity": "info",
-    "title": "Startup file recorded for the first baseline",
-    "explanation": "There is no baseline yet, so every startup file is listed for review.",
-    "remediation": "Review the list, then accept it as the baseline to compare future changes against.",
+    "title": "Startup file recorded for the first list",
+    "explanation": "Nothing is marked as known yet, so every startup file is listed for you to look through.",
+    "remediation": "Look through the list, then mark it as known; later comparisons show only what changes after that.",
     "threats": [
       "HI-01",
       "HI-02",

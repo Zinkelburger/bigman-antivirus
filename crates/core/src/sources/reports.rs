@@ -36,7 +36,7 @@ pub fn report_sentence(r: &Report) -> String {
         "Installer inspection" => format!("Inspected {}", r.subject),
         "Package script inventory" => format!("Listed package scripts in {}", r.subject),
         "Persistence changes" => "Compared startup files".to_string(),
-        "Baseline accepted" => "Accepted the startup files as they are".to_string(),
+        "Baseline accepted" => "Marked the startup files as known".to_string(),
         "Signature update" => "Updated virus signatures".to_string(),
         "Canary verification" => format!("Tested the canary {}", r.subject),
         "Local canary setup" => "Set up canary files".to_string(),
