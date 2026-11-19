@@ -248,6 +248,29 @@ enum Commands {
         #[command(subcommand)]
         command: ExportCommands,
     },
+    /// Settings an organization fixes in /etc/bigman/policy.toml
+    /// (docs/organizations.md).
+    Policy {
+        #[command(subcommand)]
+        command: PolicyCommands,
+    },
+}
+#[derive(Subcommand)]
+enum PolicyCommands {
+    /// Validate a policy file exactly as bigmand would, and print what it
+    /// would lock. Exits 0 when it would be in force with nothing ignored, 2
+    /// otherwise.
+    Check {
+        file: PathBuf,
+        /// Skip the test that the file and every folder above it belong to
+        /// root and cannot be written by group or others: for a file still in
+        /// a repository. bigmand never skips it.
+        #[arg(long)]
+        skip_ownership: bool,
+    },
+    /// The policy in force on this computer, and why a file that is there is
+    /// not used. Exits 1 when a policy file is there but not (wholly) in force.
+    Status,
 }
 #[derive(Subcommand)]
 enum ExportCommands {
@@ -909,6 +932,10 @@ fn run() -> Result<()> {
             export_command(command, cli.json)?;
             None
         }
+        Some(Commands::Policy { command }) => {
+            policy_command(command, cli.json)?;
+            None
+        }
         Some(Commands::Receipt {
             stage,
             preview,
@@ -1260,6 +1287,215 @@ fn export_command(command: ExportCommands, json: bool) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// `bigman policy …`. `check` reads the file itself, exactly as bigmand
+/// does; `status` asks bigmand what it applies.
+fn policy_command(command: PolicyCommands, json: bool) -> Result<()> {
+    use bigman_core::policy::{self, Applied, Source};
+    match command {
+        PolicyCommands::Check {
+            file,
+            skip_ownership,
+        } => {
+            let path = std::path::absolute(&file)?;
+            let account = policy::Account::current();
+            let read = if skip_ownership {
+                match std::fs::read_to_string(&path) {
+                    Ok(text) => policy::Read::Text {
+                        sha256: store::digest(text.as_bytes()),
+                        text,
+                    },
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => policy::Read::Missing,
+                    Err(e) => policy::Read::Refused(
+                        policy::PolicyError::Unreadable,
+                        format!("{} cannot be read: {e}", path.display()),
+                    ),
+                }
+            } else {
+                policy::read(&path, &policy::Trust::root())
+            };
+            let applied = Applied::from_read(&path, true, read, &account);
+            let clean = applied.in_force()
+                && applied.policy.unknown.is_empty()
+                && applied.policy.invalid.is_empty();
+            let templated =
+                std::fs::read_to_string(&path).is_ok_and(|t| t.contains("%u") || t.contains("%h"));
+            if json {
+                let mut v = serde_json::to_value(applied.status())?;
+                v["ownership_checked"] = (!skip_ownership).into();
+                v["would_apply"] = applied.in_force().into();
+                v["missing"] = applied.absent().into();
+                println!("{}", serde_json::to_string_pretty(&v)?);
+            } else {
+                print!(
+                    "{}",
+                    policy_check_text(&applied, skip_ownership, templated.then_some(&account))
+                );
+            }
+            if !clean {
+                std::process::exit(2);
+            }
+        }
+        PolicyCommands::Status => {
+            let (status, running) = match daemon_request(ipc::Request::Policy) {
+                Ok(ipc::Response::Policy(s)) => (*s, true),
+                Ok(other) => bail!("Unexpected daemon response: {other:?}"),
+                // Without bigmand nothing is in force; say what it would apply.
+                Err(_) => (Source::admin().read().status(), false),
+            };
+            if json {
+                let mut v = serde_json::to_value(&status)?;
+                v["daemon_running"] = running.into();
+                println!("{}", serde_json::to_string_pretty(&v)?);
+            } else {
+                if !running {
+                    println!("bigmand is not running, so nothing is in force now. When it starts, it applies this:\n");
+                }
+                print!("{}", policy_status_text(&status));
+            }
+            if status.error.is_some() || !status.unknown.is_empty() || !status.invalid.is_empty() {
+                std::process::exit(1);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The locked settings, the contact and the ignored keys, shared by `policy
+/// check` and `policy status`.
+fn policy_body(s: &bigman_core::policy::PolicyStatus) -> String {
+    let mut out = String::new();
+    if s.locks.is_empty() {
+        out.push_str("It locks no settings: every setting stays the user's choice.\n");
+    } else {
+        out.push_str(&format!(
+            "It locks {}:\n",
+            match s.locks.len() {
+                1 => "1 setting".to_string(),
+                n => format!("{n} settings"),
+            }
+        ));
+        let width = s.locks.keys().map(String::len).max().unwrap_or(0);
+        for key in bigman_core::policy::keys().filter(|k| s.locks.contains_key(*k)) {
+            let value = match &s.locks[key] {
+                serde_json::Value::Null => "false (no file)".to_string(),
+                serde_json::Value::String(v) => format!("\"{v}\""),
+                v => v.to_string(),
+            };
+            let label = bigman_core::policy::label(key).unwrap_or_default();
+            out.push_str(&format!("  {key:width$} = {value}   ({label})\n"));
+        }
+    }
+    let c = &s.contact;
+    if !c.is_empty() {
+        let parts: Vec<&str> = [&c.name, &c.email, &c.url]
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+            .collect();
+        out.push_str(&format!("Contact shown in Setup: {}\n", parts.join(" · ")));
+    }
+    if !s.unknown.is_empty() {
+        out.push_str(&format!(
+            "Ignored, not something this version of Bigman knows: {}\n",
+            s.unknown.join(", ")
+        ));
+    }
+    if !s.invalid.is_empty() {
+        out.push_str("Ignored, the value cannot be used (the setting stays the user's choice):\n");
+        for p in &s.invalid {
+            out.push_str(&format!("  {}: {}\n", p.key, p.message));
+        }
+    }
+    out
+}
+
+fn policy_check_text(
+    a: &bigman_core::policy::Applied,
+    skipped: bool,
+    templated: Option<&bigman_core::policy::Account>,
+) -> String {
+    let path = a.path.display();
+    let mut out = format!("{path}\n");
+    if a.absent() {
+        out.push_str("Not found.\n");
+        return out;
+    }
+    out.push_str(if skipped {
+        "Ownership: not checked (--skip-ownership). bigmand uses the file only if it and every folder above it belong to root and cannot be written by group or others.\n"
+    } else if a.error.is_some_and(|e| {
+        matches!(e, bigman_core::policy::PolicyError::Untrusted | bigman_core::policy::PolicyError::Symlink)
+    }) {
+        ""
+    } else {
+        "Ownership: the file and every folder above it belong to root and cannot be written by group or others.\n"
+    });
+    if let (Some(e), Some(detail)) = (a.error, &a.detail) {
+        out.push_str(&format!(
+            "\nNot used: {}.\n{}\n",
+            e.reason(),
+            model::clean(detail)
+        ));
+        out.push_str("\nResult: bigmand would not use this file; every setting would stay the user's choice, and heartbeats would carry policy_error.\n");
+        return out;
+    }
+    if let Some(sha) = &a.sha256 {
+        out.push_str(&format!("SHA-256: {sha}\n"));
+    }
+    out.push('\n');
+    out.push_str(&policy_body(&a.status()));
+    if let Some(account) = templated {
+        out.push_str(&format!(
+            "\n%u and %h are shown for the account running this check ({}, {}); each user's bigmand expands them for that user.\n",
+            account.user,
+            account.home.display()
+        ));
+    }
+    let ignored = a.policy.unknown.len() + a.policy.invalid.len();
+    out.push_str(&if ignored == 0 {
+        "\nResult: bigmand would put this policy in force.\n".to_string()
+    } else {
+        format!(
+            "\nResult: bigmand would put this policy in force but ignore {}; heartbeats would list {}.\n",
+            if ignored == 1 { "1 key".to_string() } else { format!("{ignored} keys") },
+            if ignored == 1 { "it" } else { "them" }
+        )
+    });
+    out
+}
+
+fn policy_status_text(s: &bigman_core::policy::PolicyStatus) -> String {
+    let path = s.path.display();
+    let mut out = String::new();
+    if !s.admin {
+        out.push_str(&format!(
+            "bigmand reads {path} (started with --policy-path) instead of {}. It is enforced the same way, but heartbeats name this path and report the computer as not managed.\n\n",
+            bigman_core::policy::DEFAULT_PATH
+        ));
+    }
+    if let (Some(e), Some(detail)) = (s.error, &s.detail) {
+        out.push_str(&format!(
+            "Not managed: {path} is there but not used, because {}.\n{}\nEvery setting is the user's choice until it is fixed; heartbeats carry policy_error \"{}\".\n",
+            e.reason(),
+            model::clean(detail),
+            e.as_str()
+        ));
+        return out;
+    }
+    if !s.in_force {
+        out.push_str(&format!(
+            "Not managed: there is no {path}, so every setting is the user's choice.\n"
+        ));
+        return out;
+    }
+    out.push_str(&format!(
+        "{}: {path} is in force.\nSHA-256: {}\n\n",
+        if s.managed { "Managed" } else { "Not managed" },
+        s.sha256.as_deref().unwrap_or_default()
+    ));
+    out.push_str(&policy_body(s));
+    out
 }
 
 /// `bigman export status` as text.
