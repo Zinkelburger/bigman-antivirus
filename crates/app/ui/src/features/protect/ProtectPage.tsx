@@ -1,4 +1,5 @@
-import { DaemonGate, PageHeader, SegmentedTabs } from "@/design";
+import { countByPlace, DaemonGate, PageHeader, SegmentedTabs } from "@/design";
+import { useOpenItems } from "@/ipc";
 import { AuditsView } from "./AuditsView";
 import { CanariesView } from "./CanariesView";
 import { HardeningView } from "./HardeningView";
@@ -37,10 +38,13 @@ const BODY: Record<ProtectView, () => React.JSX.Element> = {
 export function ProtectPage() {
   const { view, setView } = useProtectView();
   const Body = BODY[view];
+  // How many entries to review each sub-view holds: the open items decided there.
+  const counts = countByPlace(useOpenItems().data ?? []);
+  const tabs = VIEWS.map((v) => ({ ...v, count: v.id === "quarantine" ? undefined : counts[v.id] }));
   return (
     <>
       <PageHeader title="Protect" />
-      <SegmentedTabs label="Protect" tabs={VIEWS} active={view} onSelect={setView} />
+      <SegmentedTabs label="Protect" tabs={tabs} active={view} onSelect={setView} />
       <div role="tabpanel" aria-label={VIEWS.find((v) => v.id === view)?.label} className="px-6 py-5">
         <DaemonGate>
           <Body />

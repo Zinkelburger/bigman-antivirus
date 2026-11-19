@@ -83,7 +83,8 @@ export const statusScenarios: Record<string, ProtectionStatus> = {
     receipt_hook: null,
     services: false,
     tools: tools(["lynis", "osv-scanner", "osqueryi", "yr", "pdfid.py", "pdf-parser.py"]),
-    signatures: { updated: days(5), location: "/var/lib/clamav" },
+    signatures: { updated: days(5), location: "/var/lib/clamav", stale: true },
+    monitor_expected: true,
     monitor: {
       updated: NOW - 2,
       pid: 4121,
@@ -101,7 +102,8 @@ export const statusScenarios: Record<string, ProtectionStatus> = {
     receipt_hook: null,
     services: false,
     tools: tools([]),
-    signatures: { updated: minutes(180), location: "/home/sam/.local/share/bigman/signatures" },
+    signatures: { updated: minutes(180), location: "/home/sam/.local/share/bigman/signatures", stale: false },
+    monitor_expected: true,
     monitor: {
       updated: NOW - 1,
       pid: 4121,
@@ -119,7 +121,9 @@ export const statusScenarios: Record<string, ProtectionStatus> = {
     receipt_hook: null,
     services: false,
     tools: tools(["shellcheck", "strace"]),
-    signatures: { updated: minutes(600), location: "/var/lib/clamav" },
+    signatures: { updated: minutes(600), location: "/var/lib/clamav", stale: false },
+    // Canaries are set up here and the monitor is not running.
+    monitor_expected: true,
     monitor: null,
     last_scan: scanIncomplete,
   },
@@ -130,6 +134,8 @@ export const statusScenarios: Record<string, ProtectionStatus> = {
     services: false,
     tools: tools(TOOL_LIST.map(([name]) => name)),
     signatures: null,
+    // Nobody set up a canary: nothing is said about the monitor.
+    monitor_expected: false,
     monitor: null,
     last_scan: null,
   },

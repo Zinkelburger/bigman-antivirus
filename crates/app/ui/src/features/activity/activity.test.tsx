@@ -54,8 +54,8 @@ describe("Activity timeline", () => {
     expect(within(panel).getByText("net.listener.docker_api")).toBeInTheDocument();
   });
 
-  it("adds pushed entries at the top and marks everything as seen", async () => {
-    const { user } = renderWithDaemon(
+  it("adds pushed entries at the top", async () => {
+    renderWithDaemon(
       <>
         <Live />
         <ActivityPage />
@@ -64,24 +64,27 @@ describe("Activity timeline", () => {
     await screen.findByRole("option", { name: /container API is reachable/ });
     await call({ type: "pdf", path: "/home/sam/Downloads/statement.pdf" }, "report");
     expect(await screen.findByRole("option", { name: /Read the PDF \/home\/sam\/Downloads\/statement\.pdf/ })).toBeInTheDocument();
-    const mark = screen.getByRole("button", { name: "Mark all as seen" });
-    expect(mark).toBeEnabled();
-    await user.click(mark);
-    await waitFor(() => expect(mark).toBeDisabled());
   });
 
-  it("filters to what is new since the last look and undoes a mark", async () => {
-    const { user } = renderWithDaemon(<ActivityPage />);
-    const onlyNew = await screen.findByRole("button", { name: /New since your last look/ });
-    await user.click(onlyNew);
+  it("filters to entries to review, and Mark as reviewed closes one with Undo", async () => {
+    const { user } = renderWithDaemon(
+      <>
+        <Live />
+        <ActivityPage />
+      </>,
+    );
+    const toReview = await screen.findByRole("button", { name: /To review/ });
+    await waitFor(() => expect(toReview).toHaveTextContent("10"));
+    await user.click(toReview);
     const list = screen.getByRole("listbox", { name: "Activity" });
-    const rows = within(list).getAllByRole("option");
-    expect(rows.every((r) => r.textContent.includes("New since your last look"))).toBe(true);
-    await user.click(screen.getByRole("button", { name: "Mark all as seen" }));
-    expect(await screen.findByText(/^Marked \d+ entries as seen\.$/)).toBeInTheDocument();
-    expect(onlyNew).toHaveAttribute("aria-pressed", "false");
+    expect(within(list).getAllByRole("option").every((r) => r.textContent.includes("To review:"))).toBe(true);
+    await user.click(within(list).getByRole("option", { name: /container API is reachable/ }));
+    const panel = await screen.findByRole("dialog", { name: "The container API is reachable on port 2375" });
+    await user.click(within(panel).getByRole("button", { name: "Mark as reviewed" }));
+    expect(await screen.findByText("Marked as reviewed.")).toBeInTheDocument();
+    await waitFor(() => expect(toReview).toHaveTextContent("9"));
     await user.click(screen.getByRole("button", { name: "Undo" }));
-    await waitFor(() => expect(screen.getByRole("button", { name: "Mark all as seen" })).toBeEnabled());
+    await waitFor(() => expect(toReview).toHaveTextContent("10"));
   });
 
   it("keeps 10,000 entries scrollable by rendering only what is visible", async () => {

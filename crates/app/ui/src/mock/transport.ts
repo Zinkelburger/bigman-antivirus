@@ -22,8 +22,10 @@ import {
   type ScanItem,
   type RunningItem,
   type SkillItem,
+  type Attention,
+  type OpenItem,
   type Transport,
-  type Unread,
+  type Verb,
 } from "@/ipc";
 import rules from "@/ipc/generated/rules.json";
 import { checkup, history, NOW, report, scanWithFinding, statusScenarios } from "./fixtures";
@@ -33,6 +35,8 @@ import { seedSkills, skillsReport } from "./skills";
 import { INTERFACES, networkSnapshot, RECEIPTS, securityUpdates, reportEvent, sampleAt, samplesFor, seedEvents, sourceStatuses, trafficFor } from "./live";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+/** One item: what the timeline folds together. */
+const itemId = (e: { source: string; key: string }) => `${e.source}\0${e.key}`;
 const id = () => crypto.randomUUID();
 const now = () => Math.floor(Date.now() / 1000);
 /** Lockfile names core's lockfile::format_of recognises. */
@@ -67,7 +71,8 @@ class MockDaemon {
   monitor: boolean;
   running = new Map<string, () => void>();
   events: Event[];
-  seenThrough: number;
+  /** Items dealt with: the newest entry id each closing covered, and its verb, by "source\0key". */
+  closed = new Map<string, { through: number; verb: Verb; subject: string }>();
   notifications: NotificationSettings = { findings: true, new_connections: false, new_listeners: false, packages: false, denials: false, paused_until: null };
   subscribers = new Set<(live: Live) => void>();
   hook = false;
@@ -97,8 +102,9 @@ class MockDaemon {
       this.reports = [...this.reports, securityUpdates("calm", "3f6c2a1e-0000-4000-8000-500000000001", NOW - 3 * 3_600)].sort((a, b) => b.created - a.created);
     }
     this.events = seedEvents(scenario, this.reports);
-    // Everything older than an hour was looked at already.
-    this.seenThrough = this.events.filter((e) => e.at < NOW - 3_600).reduce((m, e) => Math.max(m, e.id), 0);
+    // One listener was marked as reviewed already, so a closed item shows too.
+    const beam = this.events.find((e) => e.key === "listener:beam.smp:0.0.0.0:4000");
+    if (beam) this.closed.set(itemId(beam), { through: beam.id, verb: "looked", subject: beam.key });
     this.items.set(scanWithFinding.id, [
       { path: "/home/sam/Downloads/invoice-copy.zip", hash: "275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f", detected: true, signature: "Win.Test.EICAR_HDB-1" },
       { path: "/home/sam/Downloads/notes.txt", hash: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", detected: false, signature: "" },
@@ -142,21 +148,116 @@ class MockDaemon {
   record(event: Event) {
     this.events = [...this.events, event];
     this.push({ type: "event", value: event });
-    this.push({ type: "unread", value: this.unread() });
+    this.push({ type: "attention", value: this.attention() });
   }
 
   push(live: Live) {
     for (const subscriber of this.subscribers) subscriber(live);
   }
 
-  unread(): Unread {
-    const fresh = this.events.filter((e) => e.id > this.seenThrough);
-    return {
-      first_seen: fresh.filter((e) => e.seen_before === 0).length,
-      to_review: fresh.filter((e) => e.severity !== "info").length,
-      through: fresh.at(-1)?.id ?? this.seenThrough,
-      seen_through: this.seenThrough,
-    };
+  /** The newest Review or High entry of each item, as the store keeps them (db.rs). */
+  latest(): Map<string, Event> {
+    const last = new Map<string, Event>();
+    for (const e of this.events) if (e.severity !== "info") last.set(itemId(e), e);
+    return last;
+  }
+
+  /** Open items, High first then newest, with the verb that closes each (daemon attention.rs). */
+  openItems(): OpenItem[] {
+    const open = [...this.latest().entries()].filter(([id, e]) => (this.closed.get(id)?.through ?? 0) < e.id).map(([, e]) => e);
+    open.sort((a, b) => Number(b.severity === "high") - Number(a.severity === "high") || b.at - a.at || b.id - a.id);
+    return open.map((event) => {
+      const report = event.link?.kind === "report" ? this.reports.find((r) => r.id === (event.link as { id: string }).id) : undefined;
+      return { event, decide: this.decide(event, report), report_kind: report?.kind ?? null };
+    });
+  }
+
+  decide(event: Event, report: Report | undefined): Verb {
+    const inner = (prefix: string) => event.key.slice(prefix.length, event.key.lastIndexOf(":"));
+    switch (event.source) {
+      case "running": {
+        // Marking needs a check whose list holds the row, as the daemon's does.
+        const row = this.runningItems.size ? this.runningRows.find((r) => r.key === inner("running:")) : undefined;
+        return row && row.section !== "disagreements" ? "mark_known" : "looked";
+      }
+      case "skill":
+        return this.skillItems.size && this.skills.some((i) => i.key === inner("skill:")) ? "approve" : "looked";
+      case "hardening":
+        return this.hardening.open.some((s) => `harden:${s.id}` === event.key) ? "leave_as_is" : "looked";
+      default:
+        if (report?.kind === "Persistence changes" && report.errors.length === 0) return "accept_baseline";
+        if (report?.kind === "File scan" && (this.items.get(report.id) ?? []).some((i) => i.detected && !this.held(i.path, i.hash))) return "quarantine";
+        return "looked";
+    }
+  }
+
+  held(path: string, hash: string): boolean {
+    return this.quarantine.some((q) => !q.restored && q.original === path && q.hash === hash);
+  }
+
+  attention(): Attention {
+    const open = this.openItems();
+    return { open: open.length, high: open.filter((i) => i.event.severity === "high").length };
+  }
+
+  /** The one place items close or reopen, as the daemon's record_closings. */
+  settle(ids: string[], verb: Verb, closes: boolean, subject: string, through = Infinity) {
+    const items = this.latest();
+    let changed = false;
+    for (const id of ids) {
+      const last = items.get(id);
+      if (!last) continue;
+      const closed = (this.closed.get(id)?.through ?? 0) >= last.id;
+      if (closes && !closed) this.closed.set(id, { through: Math.min(last.id, through), verb, subject });
+      else if (!closes && closed) this.closed.delete(id);
+      else continue;
+      changed = true;
+    }
+    if (changed) this.push({ type: "attention", value: this.attention() });
+  }
+
+  /** Items with a key under `prefix` followed only by a digest, as the daemon matches versions. */
+  versions(source: Event["source"], prefix: string): string[] {
+    return [...this.latest().values()].filter((e) => e.source === source && e.key.startsWith(prefix) && !e.key.slice(prefix.length).includes(":")).map(itemId);
+  }
+
+  closedBy(ids: string[], verb: Verb): string[] {
+    return ids.filter((id) => this.closed.get(id)?.verb === verb);
+  }
+
+  /** After an applied action: what it decided closes, taking a decision back reopens (daemon after_action). */
+  decided(action: Action) {
+    switch (action.kind) {
+      case "mark_known": return this.settle(this.versions("running", `running:${action.key}:`), "mark_known", true, action.key);
+      case "forget_known": return this.settle(this.closedBy(this.versions("running", `running:${action.key}:`), "mark_known"), "take_back_mark", false, action.key);
+      case "approve_skill": return this.settle(this.versions("skill", `skill:${action.key}:`), "approve", true, action.key);
+      case "revoke_skill_approval": return this.settle(this.closedBy(this.versions("skill", `skill:${action.key}:`), "approve"), "take_back_approval", false, action.key);
+      case "accept_baseline": return this.settle(this.startupItems(), "accept_baseline", true, action.report);
+      case "restore_previous_baseline": return this.settle(this.closedBy(this.startupItems(), "accept_baseline"), "restore_baseline", false, "");
+      case "harden": return this.settle([`hardening\0harden:${action.id}`], "harden", true, action.id);
+      case "undo_hardening": return this.settle(this.closedBy([`hardening\0harden:${action.id}`], "harden"), "undo_hardening", false, action.id);
+      case "keep_setting":
+        return action.keep
+          ? this.settle([`hardening\0harden:${action.id}`], "leave_as_is", true, action.id)
+          : this.settle(this.closedBy([`hardening\0harden:${action.id}`], "leave_as_is"), "suggest_again", false, action.id);
+      case "quarantine": {
+        const flagged = (this.items.get(action.report) ?? []).filter((i) => i.detected);
+        if (flagged.length === 0 || !flagged.every((i) => this.held(i.path, i.hash))) return;
+        return this.settle([...this.latest().values()].filter((e) => e.link?.kind === "report" && e.link.id === action.report).map(itemId), "quarantine", true, action.report);
+      }
+      case "restore": {
+        const q = this.quarantine.find((x) => x.id === action.id);
+        if (!q) return;
+        const ids = [...this.closed].filter(([, c]) => c.verb === "quarantine" && (this.items.get(c.subject) ?? []).some((i) => i.path === q.original && i.hash === q.hash)).map(([id]) => id);
+        return this.settle(ids, "restore", false, action.id);
+      }
+      default:
+        return;
+    }
+  }
+
+  startupItems(): string[] {
+    return [...this.latest().values()].filter((e) => e.key.startsWith("report:Persistence changes:")).map(itemId);
   }
 
   /** Runs a check for `ms`, or returns a cancelled report if cancelled first. */
@@ -389,7 +490,7 @@ class MockDaemon {
       case "status": {
         const value = statusScenarios[this.scenario] ?? statusScenarios.findings;
         if (!value) throw new Error("missing fixture");
-        return { type: "status", value: { ...value, monitor: this.monitor ? value.monitor : null, receipt_hook: this.hook ? "/etc/dnf/libdnf5-plugins/actions.d/bigman-preview.actions" : null } };
+        return { type: "status", value: { ...value, monitor: this.monitor ? value.monitor : null, monitor_expected: this.canaries.length > 0 && (this.monitor || value.monitor_expected), receipt_hook: this.hook ? "/etc/dnf/libdnf5-plugins/actions.d/bigman-preview.actions" : null } };
       }
       case "doctor": return r(await this.check(token, 1_200, checkup, "Security checkup", "Local Linux workstation"));
       case "hardening": await sleep(400 * this.speed); return { type: "hardening", value: this.hardening.review() };
@@ -502,7 +603,18 @@ class MockDaemon {
       case "rules": return { type: "rules", value: rules as RuleInfo[] };
       case "open_tool": return { type: "done", value: { message: "Opened.", report: null, undo: null } };
       case "events": return { type: "events", value: this.events.filter((e) => e.at >= request.since && (request.until === null || e.at <= request.until) && (request.sources.length === 0 || request.sources.includes(e.source))).slice(-request.limit).reverse() };
-      case "unread": return { type: "unread", value: this.unread() };
+      case "attention":
+      case "reconcile": return { type: "attention", value: this.attention() };
+      case "open_items": return { type: "open_items", value: this.openItems() };
+      case "close_item":
+      case "reopen_item": {
+        const id = itemId(request);
+        const last = this.closed.get(id);
+        if (!this.latest().has(id)) return { type: "error", value: { message: "There is nothing to review for this entry." } };
+        if (request.type === "reopen_item" && last && last.verb !== "looked") return { type: "error", value: { message: "This entry was dealt with where it is decided; take that decision back there." } };
+        this.settle([id], request.type === "close_item" ? "looked" : "reopen", request.type === "close_item", request.key, request.type === "close_item" ? request.through : Infinity);
+        return { type: "attention", value: this.attention() };
+      }
       case "preview_transaction": return { type: "error", value: { message: "Previews come from package-manager hooks, not the app" } };
       case "decide":
         this.push({ type: "preview_done", value: { id: request.id, proceed: request.proceed, by: "you" } });
@@ -510,12 +622,6 @@ class MockDaemon {
       case "receipt": {
         const found = RECEIPTS[request.id];
         return found ? { type: "receipt", value: found } : { type: "error", value: { message: `No receipt ${request.id}` } };
-      }
-      case "mark_seen": {
-        this.seenThrough = Math.max(0, request.through);
-        const unread = this.unread();
-        this.push({ type: "unread", value: unread });
-        return { type: "unread", value: unread };
       }
       case "samples": return { type: "samples", value: this.scenario === "empty" ? { bucket: 1, samples: [] } : samplesFor(request.since, request.until, request.points) };
       case "traffic": return { type: "traffic", value: trafficFor(this.scenario, request.since, request.until, request.points) };
@@ -530,7 +636,12 @@ class MockDaemon {
       case "set_notifications": this.notifications = request.settings; return { type: "notifications", value: this.notifications };
       case "subscribe": return { type: "error", value: { message: "Subscribe needs a connection of its own" } };
       case "preview": return { type: "plan", value: this.plan(request.action) };
-      case "apply": await sleep(700 * this.speed); return { type: "done", value: this.apply(request.action) };
+      case "apply": {
+        await sleep(700 * this.speed);
+        const outcome = this.apply(request.action);
+        this.decided(request.action);
+        return { type: "done", value: outcome };
+      }
     }
   }
 }
@@ -560,7 +671,7 @@ export function mockTransport(scenario = "findings", latencyMs = 250, speed = 1)
           if (live.type === "samples" ? samples : events) onPush(live);
         };
         daemon.subscribers.add(subscriber);
-        if (events) onPush({ type: "unread", value: daemon.unread() });
+        if (events) onPush({ type: "attention", value: daemon.attention() });
         // `?scenario=preview`: a transaction waits for an answer as soon as the app connects.
         const waiting = RECEIPTS["rc-412"];
         if (events && scenario === "preview" && waiting) {

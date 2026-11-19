@@ -3,7 +3,7 @@
 import type { Action, ActionOutcome, ActionPlan, AppliedChange, Coverage, HardeningReview, InPlace, Suggestion } from "@/ipc";
 import { NOW, report } from "./fixtures";
 
-const SUGGESTIONS: Suggestion[] = [
+export const SUGGESTIONS: Suggestion[] = [
   {
     id: "harden.sshd",
     rule: "harden.sshd",

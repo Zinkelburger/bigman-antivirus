@@ -20,6 +20,7 @@ import {
 import { KeyRound } from "lucide-react";
 import { useId, type ReactNode } from "react";
 import { useHardening, type Suggestion } from "@/ipc";
+import { useRequestedDetail } from "./store";
 
 /** A titled group of rows; the heading names the list for screen readers. */
 function Section({ title, children }: { title: string; children: ReactNode }) {
@@ -146,6 +147,11 @@ function SuggestionRow({ suggestion: s }: { suggestion: Suggestion }) {
 export function HardeningView() {
   const review = useHardening();
   const now = nowSeconds();
+  const open = useDrilldown((d) => d.open);
+  // An entry to review from Overview or Activity opens its suggestion here.
+  useRequestedDetail("hardening", review.data !== undefined, (id) =>
+    open({ title: review.data?.suggestions.find((s) => s.id === id)?.title ?? "Hardening", content: <SuggestionDetail id={id} /> }),
+  );
   if (review.isPending) return <Skeleton shape="rows" count={5} />;
   if (review.isError) {
     return <IncompleteNotice title="Bigman could not read this computer's settings" errors={[review.error.message]} />;

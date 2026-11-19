@@ -15,12 +15,11 @@ import {
   SourceGapLine,
   Timeline,
   useDrilldown,
-  useToasts,
 } from "@/design";
-import { useEvents, useMarkSeen, useUnread, type Event, type Severity } from "@/ipc";
+import { useEvents, useOpenItems, type Event, type Severity } from "@/ipc";
 import { useShell } from "@/shell/store";
 
-const NEW = [{ value: "new", label: "New since your last look" }] as const;
+const TO_REVIEW = [{ value: "open", label: "To review" }] as const;
 
 const SEVERITIES: readonly { value: Severity; label: string }[] = [
   { value: "high", label: "High" },
@@ -30,23 +29,29 @@ const SEVERITIES: readonly { value: Severity; label: string }[] = [
 
 export function ActivityPage() {
   const events = useEvents(0);
-  const unread = useUnread();
-  const markSeen = useMarkSeen();
+  const openItems = useOpenItems();
   const open = useDrilldown((s) => s.open);
-  const toast = useToasts((s) => s.push);
-  const { unreadOnly, setUnreadOnly } = useShell();
+  const { openOnly, setOpenOnly, openProtect } = useShell();
   const [search, setSearch] = useState("");
   const [sources, setSources] = useState<Set<string>>(new Set());
   const [severities, setSeverities] = useState<Set<Severity>>(new Set());
   const now = nowSeconds();
 
   const byId = useMemo(() => new Map<string, Event>((events.data ?? []).map((e) => [String(e.id), e])), [events.data]);
-  const seenThrough = unread.data?.seen_through ?? Infinity;
-  const folded = useMemo(
-    () => fold((events.data ?? []).map(eventOccurrence)).map((e) => ({ ...e, unread: Number(e.id) > seenThrough })),
-    [events.data, seenThrough],
+  // A row is to review while its item is open; the row folds every entry of that item.
+  const openKeys = useMemo(
+    () => new Set((openItems.data ?? []).map((i) => `${i.event.source}\0${i.event.key}`)),
+    [openItems.data],
   );
-  const newCount = folded.filter((e) => e.unread).length;
+  const folded = useMemo(
+    () =>
+      fold((events.data ?? []).map(eventOccurrence)).map((e) => {
+        const event = byId.get(e.id);
+        return { ...e, open: event !== undefined && openKeys.has(`${event.source}\0${event.key}`) };
+      }),
+    [events.data, byId, openKeys],
+  );
+  const openCount = folded.filter((e) => e.open).length;
   // Counts are of rows on screen, not of raw events.
   const sourceOptions = useMemo(() => {
     const counts = new Map<string, number>();
@@ -63,44 +68,19 @@ export function ActivityPage() {
     };
     return folded.filter(
       (e) =>
-        (!unreadOnly || e.unread) &&
+        (!openOnly || e.open) &&
         (sources.size === 0 || sources.has(e.source)) &&
         (severities.size === 0 || severities.has(e.severity)) &&
         (!needle || matches(e.id, e.summary)),
     );
-  }, [folded, byId, search, sources, severities, unreadOnly]);
-  const filtering = search !== "" || sources.size > 0 || severities.size > 0 || unreadOnly;
-  const markAll = () => {
-    if (!unread.data) return;
-    const before = unread.data.seen_through;
-    const count = newCount;
-    markSeen.mutate(unread.data.through, {
-      onSuccess: () => {
-        setUnreadOnly(false);
-        toast(`Marked ${count === 1 ? "1 entry" : `${String(count)} entries`} as seen.`, {
-          label: "Undo",
-          run: () => markSeen.mutate(before),
-        });
-      },
-    });
-  };
+  }, [folded, byId, search, sources, severities, openOnly]);
+  const filtering = search !== "" || sources.size > 0 || severities.size > 0 || openOnly;
 
   return (
     <>
       <PageHeader
         title="Activity"
         controls={<SearchField value={search} onChange={setSearch} label="Search activity" />}
-        action={
-          unread.data && (
-            <ActionButton
-              disabled={unread.data.through <= unread.data.seen_through}
-              busy={markSeen.isPending}
-              onClick={markAll}
-            >
-              Mark all as seen
-            </ActionButton>
-          )
-        }
       />
       <div className="flex flex-col gap-4 px-6 py-5">
         <DaemonGate>
@@ -119,10 +99,10 @@ export function ActivityPage() {
               <div className="grid grid-cols-[max-content_minmax(0,1fr)] items-center gap-x-3 gap-y-2">
                 <span aria-hidden className="text-small font-semibold text-ink-muted">Show</span>
                 <FilterChips
-                  label="Show only new entries"
-                  options={NEW.map((o) => ({ ...o, count: newCount }))}
-                  selected={new Set(unreadOnly ? ["new"] : [])}
-                  onChange={(next) => setUnreadOnly(next.has("new"))}
+                  label="Show only entries to review"
+                  options={TO_REVIEW.map((o) => ({ ...o, count: openCount }))}
+                  selected={new Set(openOnly ? ["open"] : [])}
+                  onChange={(next) => setOpenOnly(next.has("open"))}
                 />
                 <span aria-hidden className="text-small font-semibold text-ink-muted">Source</span>
                 <FilterChips label="Filter by source" options={sourceOptions} selected={sources} onChange={setSources} />
@@ -136,7 +116,7 @@ export function ActivityPage() {
                 height={560}
                 onOpen={(entry) => {
                   const event = byId.get(entry.id);
-                  if (event) open({ title: entry.summary, content: <EventPanel event={event} /> });
+                  if (event) open({ title: entry.summary, content: <EventPanel event={event} onDecide={openProtect} /> });
                 }}
                 empty={
                   filtering ? (
@@ -147,7 +127,7 @@ export function ActivityPage() {
                           setSearch("");
                           setSources(new Set());
                           setSeverities(new Set());
-                          setUnreadOnly(false);
+                          setOpenOnly(false);
                         }}
                       >
                         Clear filters

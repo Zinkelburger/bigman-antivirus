@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef } from "react";
 import type { Action } from "./generated/Action";
+import type { Event } from "./generated/Event";
 import type { NotificationSettings } from "./generated/NotificationSettings";
 import type { Preferences } from "./generated/Preferences";
 import type { Request } from "./generated/Request";
@@ -215,20 +216,33 @@ export function useReceipt(id: string) {
   return useQuery({ queryKey: ["receipt", id], queryFn: () => call({ type: "receipt", id }, "receipt"), staleTime: 60_000 });
 }
 
-/** What arrived since Activity was last marked as seen; kept current by pushes. */
-export function useUnread() {
+/**
+ * Every open item: a distinct thing rated Review or High that nobody has dealt
+ * with yet, with its newest entry. The rail badge, Overview and Protect's
+ * sub-tab counts all read this one list; a push reloads it whenever an item
+ * opens or closes.
+ */
+export function useOpenItems() {
   return useQuery({
-    queryKey: ["unread"],
-    queryFn: () => call({ type: "unread" }, "unread"),
+    queryKey: ["open-items"],
+    queryFn: () => call({ type: "open_items" }, "open_items"),
     refetchInterval: (query) => poll(60_000)(query),
   });
 }
 
-export function useMarkSeen() {
+/** Mark as reviewed, or its undo: for entries with no verb of their own. */
+export function useReviewed() {
   const client = useQueryClient();
   return useMutation({
-    mutationFn: (through: number) => call({ type: "mark_seen", through }, "unread"),
-    onSuccess: (unread) => client.setQueryData(["unread"], unread),
+    // Closing covers entries up to the one shown, so one that arrived meanwhile stays open.
+    mutationFn: ({ event, reviewed }: { event: Event; reviewed: boolean }) =>
+      call(
+        reviewed
+          ? { type: "close_item", source: event.source, key: event.key, through: event.id }
+          : { type: "reopen_item", source: event.source, key: event.key },
+        "attention",
+      ),
+    onSuccess: () => client.invalidateQueries({ queryKey: ["open-items"] }),
   });
 }
 

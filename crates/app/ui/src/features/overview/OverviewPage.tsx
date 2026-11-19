@@ -4,17 +4,20 @@ import {
   ActionButton,
   AutomaticChecks,
   DataTable,
+  detailKey,
   EventPanel,
   eventOccurrence,
   fold,
   hardeningSummary,
   type HardeningSummary,
   ago,
+  heldIn,
   IncompleteNotice,
   KeyValue,
   maxSeverity,
   nowSeconds,
   PageHeader,
+  placeOf,
   plural,
   ProgressRow,
   reportFigure,
@@ -23,13 +26,17 @@ import {
   reportSeverity,
   reportStatus,
   Select,
+  SEVERITY_RANK,
+  SeverityBadge,
   signatureAge,
+  sourceLabel,
   Skeleton,
   StatusLine,
   StatusTile,
   Timeline,
   useDrilldown,
   useToasts,
+  type DecisionPlace,
   type TileState,
 } from "@/design";
 import {
@@ -38,18 +45,18 @@ import {
   useHardening,
   useEvents,
   useHistory,
+  useOpenItems,
   usePreferences,
+  useQuarantined,
+  useScanItems,
   useStatus,
-  useUnread,
-  type Event,
+  type OpenItem,
   type ProtectionStatus,
   type Report,
   type ToolState,
-  type Unread,
 } from "@/ipc";
 import { useShell, type Range } from "@/shell/store";
 
-const STALE_DAYS = 3;
 const RANGES = [
   { value: "24h", label: "Last 24 hours" },
   { value: "7d", label: "Last 7 days" },
@@ -66,13 +73,13 @@ const toolColumns: ColumnDef<ToolState>[] = [
 function readiness(status: ProtectionStatus, now: number) {
   const installed = status.tools.filter((t) => t.available).length;
   const signatures = status.signatures;
-  const fresh = signatures !== null && now - signatures.updated <= STALE_DAYS * 86_400;
-  // Name the one thing to do, not a vague "needs setup".
+  // Name the one thing to do, not a vague "needs setup". Canaries are optional:
+  // the monitor only matters once you set one up.
   const value = !signatures
     ? "No signatures yet"
-    : !fresh
+    : signatures.stale
       ? "Signatures out of date"
-      : !status.monitor
+      : status.monitor_expected && !status.monitor
         ? "Canary files not watched"
         : "Ready";
   const age = signatures ? `Signatures ${signatureAge(signatures.updated, now)}` : "File scans need ClamAV signatures";
@@ -93,7 +100,9 @@ function ToolsPanel({ status, now }: { status: ProtectionStatus; now: number }) 
             label: "Canary files",
             value: status.monitor
               ? `Watched: ${status.monitor.watched} of ${plural(status.monitor.configured, "file")}`
-              : "Not watched. Reads of decoy files are not noticed.",
+              : status.monitor_expected
+                ? "Not watched. Reads of decoy files are not noticed."
+                : "Not set up. Canaries are optional; Protect › Canaries sets one up.",
           },
           {
             label: "Malware signatures",
@@ -116,27 +125,77 @@ function ToolsPanel({ status, now }: { status: ProtectionStatus; now: number }) 
   );
 }
 
-/** The one sentence the eye lands on: what to look at, or the calm status line. */
-function ResultLine({ events, status, rangeLabel, now }: { events: Event[]; status: ProtectionStatus; rangeLabel: string; now: number }) {
-  const open = useDrilldown((s) => s.open);
-  const toReview = events.filter((e) => e.severity !== "info");
+const openColumns = (now: number): ColumnDef<OpenItem>[] => [
+  {
+    id: "what",
+    header: "What",
+    accessorFn: (i) => i.event.summary,
+    // The sentence is the finding: it wraps to two lines rather than being cut.
+    cell: ({ row }) => <span className="line-clamp-2 whitespace-normal text-ink">{row.original.event.summary}</span>,
+  },
+  { id: "where", header: "Noticed by", accessorFn: (i) => sourceLabel(i.event.source), meta: { width: "9rem" } },
+  {
+    id: "when",
+    header: "When",
+    accessorFn: (i) => i.event.at,
+    cell: ({ row }) => ago(row.original.event.at, now),
+    meta: { width: "8rem" },
+  },
+  {
+    id: "seen",
+    header: "Seen",
+    accessorFn: (i) => i.event.seen_before + 1,
+    cell: ({ row }) => (row.original.event.seen_before === 0 ? "Once" : plural(row.original.event.seen_before + 1, "time")),
+    meta: { width: "6rem", align: "right" },
+  },
+  {
+    id: "severity",
+    header: "Severity",
+    accessorFn: (i) => SEVERITY_RANK[i.event.severity],
+    cell: ({ row }) => <SeverityBadge severity={row.original.event.severity} />,
+    meta: { width: "7rem", align: "right" },
+  },
+];
+
+const OPEN_ROW_HEIGHT = 56;
+
+/**
+ * The one sentence the eye lands on, then the entries to review themselves, or
+ * the calm status line. The count is the open items: the number on the rail,
+ * the tray and in notifications.
+ */
+function ResultLine({
+  items,
+  status,
+  now,
+  onOpen,
+}: {
+  items: OpenItem[];
+  status: ProtectionStatus;
+  now: number;
+  onOpen: (item: OpenItem) => void;
+}) {
   const scan = status.last_scan;
   const incomplete = scan && reportStatus(scan) === "Incomplete" ? scan : null;
-  // The eye lands on the newest High entry when there is one, else the newest to review.
-  const high = toReview.filter((e) => e.severity === "high");
-  const first = high[0] ?? toReview[0];
+  const high = items.filter((i) => i.event.severity === "high").length;
   return (
     <>
-      {first && (
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-          <p className="m-0 text-body font-semibold text-ink">
-            Findings to review: {plural(toReview.length, "entry")} from the {rangeLabel.toLowerCase()}
-            {high.length > 0 && `, ${high.length === toReview.length ? (high.length === 1 ? "rated" : "all rated") : `${String(high.length)} rated`} High`}.
-          </p>
-          <ActionButton onClick={() => open({ title: first.summary, content: <EventPanel event={first} /> })}>
-            {high.length > 0 ? "Open the latest High entry" : "Open the latest"}
-          </ActionButton>
-        </div>
+      {items.length > 0 && (
+        <section aria-labelledby="to-review" className="flex flex-col gap-3">
+          <h2 id="to-review" className="m-0 text-body font-semibold text-ink">
+            Findings to review: {plural(items.length, "entry")}
+            {high > 0 && `, ${high === items.length ? (high === 1 ? "rated" : "all rated") : `${String(high)} rated`} High`}.
+          </h2>
+          <DataTable
+            label="Entries to review"
+            columns={openColumns(now)}
+            data={items}
+            getRowId={(i) => `${i.event.source}\0${i.event.key}`}
+            onOpen={onOpen}
+            rowHeight={OPEN_ROW_HEIGHT}
+            height={Math.min(360, 34 + items.length * OPEN_ROW_HEIGHT)}
+          />
+        </section>
       )}
       {incomplete && (
         <IncompleteNotice
@@ -145,22 +204,20 @@ function ResultLine({ events, status, rangeLabel, now }: { events: Event[]; stat
           errors={incomplete.errors}
         />
       )}
-      {!first && !incomplete && scan && (
+      {items.length === 0 && !incomplete && scan && (
         <StatusLine ranAt={scan.created} signaturesUpdated={status.signatures?.updated} now={now} />
       )}
     </>
   );
 }
 
-/** "Since last look": first sightings and findings since Activity was marked as seen. */
-function sinceLastLook(unread: Unread | undefined) {
-  if (!unread) return { value: undefined, detail: undefined };
-  const { first_seen: fresh, to_review: review } = unread;
-  if (fresh + review === 0) return { value: "Nothing new", detail: "Everything in Activity has been seen." };
-  return {
-    value: fresh > 0 ? plural(fresh, "first sighting") : plural(review, "finding"),
-    detail: review > 0 ? `${plural(review, "entry")} to review since you last looked` : "New since you last marked Activity as seen.",
-  };
+/** The last scan's flagged files that are not in quarantine yet. */
+function useFlaggedFiles(scan: Report | null): number | null {
+  const items = useScanItems(scan?.id ?? null);
+  const quarantine = useQuarantined();
+  if (!scan) return null;
+  if (!items.data) return scan.findings.filter((f) => f.severity !== "info").length;
+  return items.data.filter((item) => item.detected && !heldIn(quarantine.data, item)).length;
 }
 
 /** A result older than a day is shown as such; past a week it no longer counts. */
@@ -280,11 +337,11 @@ function hardeningDetail(h: HardeningSummary, skipped: number, when: string): st
 
 export function OverviewPage() {
   const status = useStatus();
-  const unread = useUnread();
+  const openItems = useOpenItems();
   const doctor = useCheck();
   const open = useDrilldown((s) => s.open);
   const toast = useToasts((s) => s.push);
-  const { range, setRange, openUnread, openProtect } = useShell();
+  const { range, setRange, openProtect } = useShell();
   const now = nowSeconds();
 
   const overviewRange: Range = range === "7d" ? "7d" : "24h";
@@ -301,11 +358,15 @@ export function OverviewPage() {
   const updates = updatesTile(lastUpdates, now);
   const scanStatus = scan ? reportStatus(scan) : null;
   const scanSeverity = scan ? reportSeverity(scan) : null;
+  const flagged = useFlaggedFiles(scan);
   const inRange = (events.data ?? []).filter((e) => e.at >= since);
   const byId = new Map(inRange.map((e) => [String(e.id), e]));
+  const openKeys = new Set((openItems.data ?? []).map((i) => `${i.event.source}\0${i.event.key}`));
   // The store's counts carry repeats from before the range, so folding needs only the range.
-  const entries = fold(inRange.map(eventOccurrence));
-  const look = sinceLastLook(unread.data);
+  const entries = fold(inRange.map(eventOccurrence)).map((e) => {
+    const event = byId.get(e.id);
+    return { ...e, open: event !== undefined && openKeys.has(`${event.source}\0${event.key}`) };
+  });
   const hardening = useHardening();
   const harden = hardening.data ? hardeningSummary(hardening.data) : null;
   const hardenSkipped = hardening.data?.report.coverage.skipped.length ?? 0;
@@ -315,6 +376,19 @@ export function OverviewPage() {
   const openHardening = () => {
     openProtect("hardening");
     focusPage();
+  };
+  // Where an entry to review is decided: its Protect view, at the thing itself.
+  const decideAt = (place: DecisionPlace, key: string) => {
+    openProtect(place, key);
+    focusPage();
+  };
+  const openItem = (item: OpenItem) => {
+    const place = placeOf(item);
+    if (place && (item.decide === "mark_known" || item.decide === "approve" || item.decide === "leave_as_is")) {
+      decideAt(place, detailKey(item));
+    } else {
+      open({ title: item.event.summary, content: <EventPanel event={item.event} onDecide={decideAt} /> });
+    }
   };
 
   const runCheckup = () =>
@@ -361,23 +435,12 @@ export function OverviewPage() {
           />
         )}
         {doctor.isError && <IncompleteNotice title="The checkup did not finish" errors={[doctor.error.message]} />}
-        {data && events.data && <ResultLine events={inRange} status={data} rangeLabel={rangeLabel} now={now} />}
+        {data && openItems.data && <ResultLine items={openItems.data} status={data} now={now} onOpen={openItem} />}
+        {openItems.isError && !disconnected && (
+          <IncompleteNotice title="Entries to review could not be listed" errors={[openItems.error.message]} />
+        )}
 
-        <section aria-label="Status" className="grid grid-cols-3 gap-3 xl:grid-cols-5">
-          <StatusTile
-            label="Since last look"
-            state={!ready ? tileState : unread.isPending ? "loading" : unread.isError ? "incomplete" : look.value === "Nothing new" ? "empty" : "ready"}
-            value={look.value}
-            detail={look.detail}
-            onOpen={
-              unread.data && look.value !== "Nothing new"
-                ? () => {
-                    openUnread();
-                    focusPage();
-                  }
-                : undefined
-            }
-          />
+        <section aria-label="Status" className="grid grid-cols-2 gap-3 xl:grid-cols-4">
           <StatusTile
             label="Bigman's tools"
             state={tileState}
@@ -392,7 +455,9 @@ export function OverviewPage() {
               !scan
                 ? "No scans yet"
                 : scanStatus === "Findings to review"
-                  ? plural(scan.findings.length, "finding")
+                  ? flagged
+                    ? `${plural(flagged, "file")} to review`
+                    : "In quarantine"
                   : scanStatus === "Incomplete"
                     ? "Incomplete"
                     : "No findings"
@@ -406,7 +471,8 @@ export function OverviewPage() {
                     ? `${plural(scan.coverage.skipped.length + scan.errors.length, "item")} not checked · ${ago(scan.created, now)}`
                     : `${scan.subject} · ${ago(scan.created, now)}`
             }
-            severity={scanSeverity === "info" ? null : scanSeverity}
+            // Files already in quarantine no longer need review.
+            severity={scanSeverity === "info" || !flagged ? null : scanSeverity}
             onOpen={scan ? () => open({ title: "Last scan", content: <ReportById id={scan.id} /> }) : undefined}
           />
           <StatusTile
@@ -469,7 +535,7 @@ export function OverviewPage() {
               height={560}
               onOpen={(entry) => {
                 const event = byId.get(entry.id);
-                if (event) open({ title: entry.summary, content: <EventPanel event={event} /> });
+                if (event) open({ title: entry.summary, content: <EventPanel event={event} onDecide={decideAt} /> });
               }}
               empty={
                 <>

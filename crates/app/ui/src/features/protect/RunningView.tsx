@@ -28,6 +28,7 @@ import {
 } from "@/design";
 import { useCheck, useHistory, usePrograms, useReport, useRunningItems, type Report, type RunningItem } from "@/ipc";
 import { StopWatch, useStopProgram } from "./StopWatch";
+import { useRequestedDetail } from "./store";
 
 export const RUNNING = "Running system";
 
@@ -290,6 +291,10 @@ export function RunningView() {
   const items = useRunningItems(report?.id ?? null);
   const full = useReport(report?.id ?? null).data;
   const open = useDrilldown((s) => s.open);
+  // An entry to review from Overview or Activity opens its row here.
+  useRequestedDetail("running", items.data !== undefined, (key) =>
+    open({ title: items.data?.find((i) => i.key === key)?.title ?? "Running system", content: <RunningDetail itemKey={key} /> }),
+  );
   const [query, setQuery] = useState("");
   const heading = useRef<HTMLHeadingElement>(null);
   const progress = useRef<HTMLDivElement>(null);
