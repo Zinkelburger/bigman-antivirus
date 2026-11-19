@@ -1026,7 +1026,15 @@ fn elf_sections(file: &mut File, wanted: &[&str]) -> Result<Vec<(String, Vec<u8>
             le16(&ident, 0x32),
         )
     };
-    if count == 0 || count > 4096 || strndx >= count || entsize < if wide { 64 } else { 40 } {
+    let len = file.metadata()?.len();
+    if count == 0
+        || count > 4096
+        || strndx >= count
+        || entsize < if wide { 64 } else { 40 }
+        || shoff
+            .checked_add(entsize * count)
+            .is_none_or(|end| end > len)
+    {
         bail!("The AppImage's section table is damaged");
     }
     let mut table = vec![0u8; (entsize * count) as usize];
@@ -1056,7 +1064,9 @@ fn elf_sections(file: &mut File, wanted: &[&str]) -> Result<Vec<(String, Vec<u8>
             .and_then(|n| n.split(|b| *b == 0).next())
             .map(|n| String::from_utf8_lossy(n).into_owned())
             .unwrap_or_default();
-        if wanted.contains(&name.as_str()) {
+        // The first section of each name only: sections can share one region,
+        // and each copy would be read and held again.
+        if wanted.contains(&name.as_str()) && !out.iter().any(|(n, _)| *n == name) {
             out.push((name, read(offset, size)?));
         }
     }
@@ -1497,6 +1507,69 @@ mod tests {
         f[0x3c..0x3e].copy_from_slice(&1u16.to_le_bytes());
         f[0x3e..0x40].copy_from_slice(&0xffffu16.to_le_bytes());
         f.extend([0u8; 64]);
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("Tool.AppImage");
+        std::fs::write(&path, f).unwrap();
+        let e = appimage(&path).unwrap_err();
+        assert!(format!("{e:#}").contains("damaged"), "{e:#}");
+    }
+
+    #[test]
+    fn appimage_sections_at_one_offset_are_read_once() {
+        // P2-13: 4,096 sections naming .upd_info at one 1 MiB region were each read
+        // and held, about 4 GiB.
+        crate::testing::bounded(
+            crate::test_name!("appimage_sections_at_one_offset_are_read_once"),
+            16 << 20,
+            60,
+            || {
+                let names = b"\0.upd_info\0";
+                let mut f = vec![0u8; 64];
+                f[..4].copy_from_slice(b"\x7fELF");
+                f[4] = 2;
+                f[5] = 1;
+                f[8..11].copy_from_slice(b"AI\x02");
+                let names_at = f.len() as u64;
+                f.extend_from_slice(names);
+                let data_at = f.len() as u64;
+                f.extend(vec![b'u'; 1 << 20]);
+                let shoff = f.len() as u64;
+                let count = 4096u16;
+                f[0x28..0x30].copy_from_slice(&shoff.to_le_bytes());
+                f[0x3a..0x3c].copy_from_slice(&64u16.to_le_bytes());
+                f[0x3c..0x3e].copy_from_slice(&count.to_le_bytes());
+                f[0x3e..0x40].copy_from_slice(&0u16.to_le_bytes());
+                for i in 0..count {
+                    let mut s = vec![0u8; 64];
+                    let (name, offset, size) = if i == 0 {
+                        (0u32, names_at, names.len() as u64)
+                    } else {
+                        (1, data_at, 1 << 20)
+                    };
+                    s[..4].copy_from_slice(&name.to_le_bytes());
+                    s[0x18..0x20].copy_from_slice(&offset.to_le_bytes());
+                    s[0x20..0x28].copy_from_slice(&size.to_le_bytes());
+                    f.extend(s);
+                }
+                let d = tempfile::tempdir().unwrap();
+                let path = d.path().join("Tool.AppImage");
+                std::fs::write(&path, f).unwrap();
+                let r = appimage(&path).unwrap();
+                assert!(rules(&r).contains(&"appimage.update-url"));
+            },
+        );
+    }
+
+    #[test]
+    fn an_appimage_section_table_past_the_end_is_damage_without_allocating() {
+        let mut f = vec![0u8; 64];
+        f[..4].copy_from_slice(b"\x7fELF");
+        f[4] = 2;
+        f[5] = 1;
+        f[8..11].copy_from_slice(b"AI\x02");
+        f[0x28..0x30].copy_from_slice(&64u64.to_le_bytes());
+        f[0x3a..0x3c].copy_from_slice(&0xffffu16.to_le_bytes());
+        f[0x3c..0x3e].copy_from_slice(&4096u16.to_le_bytes());
         let d = tempfile::tempdir().unwrap();
         let path = d.path().join("Tool.AppImage");
         std::fs::write(&path, f).unwrap();
