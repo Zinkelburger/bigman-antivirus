@@ -8761,6 +8761,19 @@
    ],
    "file": "docs/references/pages/support.mozilla.org/en-us-kb-use-primary-password-protect-stored-logins-27dce50e.md"
   },
+  "https://systemd.io/JOURNAL_NATIVE_PROTOCOL/": {
+   "file": "docs/references/pages/systemd.io/journal-native-protocol-078a2143.md",
+   "cited_in": [
+    "docs/export.md"
+   ],
+   "wayback": "https://web.archive.org/web/20260810201644/https://systemd.io/JOURNAL_NATIVE_PROTOCOL/",
+   "title": "Native Journal Protocol",
+   "captured": "2026-11-19T19:13:32Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "16be98ef156895e585e10a26ccc146ed22b9d0b40418e36ceee176739a6f0605"
+  },
   "https://tailscale.com/kb/1223/funnel": {
    "title": "Tailscale Funnel · Tailscale Docs",
    "site": "Tailscale",
@@ -10494,6 +10507,19 @@
     "docs/threats/08-desktop-and-sandboxing.md"
    ],
    "file": "docs/references/pages/freedesktop.org/software-systemd-man-latest-loginctl-html-0e67255c.md"
+  },
+  "https://www.freedesktop.org/software/systemd/man/latest/machine-id.html": {
+   "file": "docs/references/pages/freedesktop.org/software-systemd-man-latest-machine-id-html-88e580bf.md",
+   "cited_in": [
+    "docs/export.md"
+   ],
+   "wayback": "https://web.archive.org/web/20261020103057/https://www.freedesktop.org/software/systemd/man/latest/machine-id.html",
+   "title": "machine-id",
+   "captured": "2026-11-19T19:13:33Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "5949be67fe8cddc25f3c97ea3a709804c0f5556eba7bf7c23eeff870a17d1703"
   },
   "https://www.freedesktop.org/software/systemd/man/latest/pam_systemd.html": {
    "file": "docs/references/pages/freedesktop.org/software-systemd-man-latest-pam-systemd-html-306683cc.md",
@@ -12322,6 +12348,7 @@
   "https://access.redhat.com/hydra/rest/securitydata/cve.json?after=YYYY-MM-DD": "bulk data file",
   "https://api.first.org/data/v1/epss?cve=CVE-1,CVE-2": "API or data endpoint",
   "https://epss.empiricalsecurity.com/epss_scores-current.csv.gz": "bulk data file",
+  "https://github.com/Zinkelburger/bigman-antivirus/releases/latest": "this project's own page",
   "https://github.com/cisagov/kev-data/commits/develop.atom": "bulk data file",
   "https://github.com/firewalld/firewalld/blob/main/config/zones/FedoraWorkstation.xml": "bulk data file",
   "https://github.com/github/advisory-database/commits/main.atom": "bulk data file",

@@ -12,6 +12,7 @@ use std::{path::Path, sync::Mutex};
 const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0001_initial.sql"),
     include_str!("migrations/0002_traffic.sql"),
+    include_str!("migrations/0003_export.sql"),
 ];
 
 /// How many program, address and port combinations a traffic report lists.
@@ -206,6 +207,87 @@ impl Db {
             event_from_row,
         )?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Events numbered after `after`, oldest first: what an export sink has not
+    /// had yet. Ids only grow, and every observation including a repeat is a row.
+    pub fn events_after(&self, after: i64, limit: u32) -> Result<Vec<Event>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT id, at, source, key, rule, severity, summary, evidence, seen_before, first_at, link
+             FROM events WHERE id > ?1 ORDER BY id LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![after, limit.max(1) as i64], event_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The newest event's id, if there is any event.
+    pub fn last_event_id(&self) -> Result<Option<i64>> {
+        Ok(self
+            .lock()
+            .query_row("SELECT max(id) FROM events", [], |r| r.get(0))?)
+    }
+
+    /// How many events are numbered after `after`.
+    pub fn count_events_after(&self, after: i64) -> Result<u64> {
+        Ok(self
+            .lock()
+            .query_row("SELECT count(*) FROM events WHERE id > ?1", [after], |r| {
+                r.get::<_, i64>(0)
+            })? as u64)
+    }
+
+    /// Queues one export record. `line` gets the row id, which the record's own
+    /// id is built from, and returns the JSON line to keep.
+    pub fn queue_export(&self, at: u64, line: impl FnOnce(i64) -> String) -> Result<i64> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "INSERT INTO export_outbox (at, line) VALUES (?1, '')",
+            [at as i64],
+        )?;
+        let id = tx.last_insert_rowid();
+        tx.execute(
+            "UPDATE export_outbox SET line = ?1 WHERE id = ?2",
+            params![line(id), id],
+        )?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// Queued export records numbered after `after`, oldest first.
+    pub fn export_after(&self, after: i64, limit: u32) -> Result<Vec<(i64, String)>> {
+        let conn = self.lock();
+        let mut stmt =
+            conn.prepare("SELECT id, line FROM export_outbox WHERE id > ?1 ORDER BY id LIMIT ?2")?;
+        let rows = stmt.query_map(params![after, limit.max(1) as i64], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The highest export record number ever given out, even if since removed.
+    pub fn last_export_id(&self) -> Result<i64> {
+        Ok(self
+            .lock()
+            .query_row(
+                "SELECT seq FROM sqlite_sequence WHERE name = 'export_outbox'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(0))
+    }
+
+    /// Drops queued records every sink has had (through `through`), and any
+    /// older than `before`, so a sink that stays broken cannot grow the queue
+    /// without bound.
+    pub fn prune_export(&self, through: i64, before: u64) -> Result<()> {
+        self.lock().execute(
+            "DELETE FROM export_outbox WHERE id <= ?1 OR at < ?2",
+            params![through, before as i64],
+        )?;
+        Ok(())
     }
 
     /// What arrived since the user last marked everything as seen.
@@ -512,6 +594,12 @@ impl Db {
             .optional()?)
     }
 
+    pub fn delete_setting(&self, key: &str) -> Result<()> {
+        self.lock()
+            .execute("DELETE FROM settings WHERE key = ?1", [key])?;
+        Ok(())
+    }
+
     pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
         self.lock().execute(
             "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -706,6 +794,45 @@ mod tests {
         );
         db.downsample(start + 40 * 86_400).unwrap();
         assert_eq!(count(&db), 0, "traffic older than thirty days is dropped");
+    }
+
+    #[test]
+    fn export_reads_events_in_id_order_and_queues_records() {
+        let d = tempfile::tempdir().unwrap();
+        let db = Db::open(&d.path().join("events.sqlite")).unwrap();
+        assert_eq!(db.last_event_id().unwrap(), None);
+        // Recorded out of time order: ids, not times, decide what was exported.
+        for (key, at) in [("a", 300), ("b", 100), ("a", 200)] {
+            db.record(&observation(key, at)).unwrap();
+        }
+        let after = db.events_after(1, 10).unwrap();
+        assert_eq!(
+            after.iter().map(|e| (e.id, e.at)).collect::<Vec<_>>(),
+            [(2, 100), (3, 200)]
+        );
+        assert_eq!(after[1].seen_before, 1, "a repeat is its own row");
+        assert_eq!(db.last_event_id().unwrap(), Some(3));
+        assert_eq!(db.count_events_after(1).unwrap(), 2);
+
+        assert_eq!(db.last_export_id().unwrap(), 0);
+        let first = db.queue_export(50, |id| format!("record {id}")).unwrap();
+        let second = db.queue_export(60, |id| format!("record {id}")).unwrap();
+        assert_eq!(
+            db.export_after(0, 10).unwrap(),
+            [
+                (first, "record 1".to_string()),
+                (second, "record 2".to_string())
+            ]
+        );
+        db.prune_export(first, 0).unwrap();
+        assert_eq!(db.export_after(0, 10).unwrap().len(), 1);
+        db.prune_export(0, 61).unwrap();
+        assert!(db.export_after(0, 10).unwrap().is_empty());
+        assert_eq!(
+            db.last_export_id().unwrap(),
+            second,
+            "numbers are never reused"
+        );
     }
 
     #[test]

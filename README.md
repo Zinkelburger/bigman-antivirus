@@ -90,15 +90,18 @@ Commands return **0** when there is nothing to review, **1** when there are find
 
 Reports stay in `~/.local/share/bigman` (mode 0700) and leave the computer only when you export one. They can contain local paths, file hashes and the source of scripts you inspected. Secrets in that evidence are replaced by a marker that keeps their prefix and length, such as `NPM_TOKEN=npm_[redacted 40 chars]`: tokens in well-known formats (GitHub, GitLab, npm, PyPI, Slack, Stripe, AWS access keys and the secret after one, JWTs), passwords and signed parameters in URLs, credential headers, private keys, and `NAME=value` where the name says secret, token, password or key. This works from those formats and names, so a secret in any other shape stays as written; the saved copy of an inspected script is kept exactly as downloaded, in the same private folder, so its hash still matches. Bigman sends no telemetry. The network is used by the daily security-update check, which you can turn off, and by checks you start that say so, such as fetching an installer from an HTTPS address. Bigman's private files protect against other users on the computer, not against malware already running as you.
 
+For organizations, **event export** (off by default) writes each Activity entry, a heartbeat and records of starts, stops and settings changes as JSON to the system journal or a file, for a log collector such as a Wazuh agent to forward. Bigman writes them on this computer and sends nothing over the network itself. Turning it on shows a real record first; records can contain paths, hashes and matched script lines, and `--evidence none` leaves the evidence out. See [docs/export.md](docs/export.md).
+
 ## More
 
 - [docs/features.md](docs/features.md): every workflow, what it does and the boundary it promises
 - [docs/cli.md](docs/cli.md): command reference, quarantine, the rehearsal sandbox, limits and optional tools
 - [docs/canaries.md](docs/canaries.md): decoy files and the monitor
+- [docs/export.md](docs/export.md): event export for an organization's log collector: the record schema, the journald and file sinks, delivery and limits
 - [docs/browser-extension.md](docs/browser-extension.md): building and connecting the extension
 - [docs/development.md](docs/development.md): crates, state, tests and building the desktop app
 - [docs/releasing.md](docs/releasing.md): tagging a release and what the packages contain
 - [docs/threats](docs/threats/README.md): the threats Bigman addresses and how
 - [SECURITY.md](SECURITY.md): reporting a vulnerability
 
-Not implemented: telling which program read a file across the whole system, blocking files as they are opened, cleaning up after an incident, Windows and macOS, and monitoring many computers.
+Not implemented: telling which program read a file across the whole system, blocking files as they are opened, cleaning up after an incident, Windows and macOS, and a console or server for monitoring many computers (event export hands records to a log collector the organization already runs; settings an administrator can lock are not implemented yet).

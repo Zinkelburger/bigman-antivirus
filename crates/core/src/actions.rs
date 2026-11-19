@@ -149,6 +149,12 @@ pub enum Action {
         id: String,
         keep: bool,
     },
+    /// Replace the export settings: where Bigman's records go and what they
+    /// carry. bigmand previews and applies it, since it keeps the settings and
+    /// builds the sample record from the timeline.
+    Export {
+        settings: crate::export::ExportSettings,
+    },
 }
 
 /// What an action will do, shown before anything happens.
@@ -191,6 +197,10 @@ pub struct ActionOutcome {
     /// The action that reverses this one, offered as Undo in the result.
     pub undo: Option<Action>,
 }
+
+/// For actions on settings that bigmand keeps in its event store.
+const DAEMON_ONLY: &str =
+    "This change is made by bigmand; ask it through the app or `bigman export set`.";
 
 fn plan(
     title: &str,
@@ -370,6 +380,7 @@ fn paths(list: &[PathBuf]) -> String {
 
 pub fn preview(action: &Action, store: &Store) -> Result<ActionPlan> {
     Ok(match action {
+        Action::Export { .. } => bail!(DAEMON_ONLY),
         Action::ReceiptHook { remove } => {
             let (manager, path, content, command) = hooks::plan(*remove)?;
             let command = crate::privileged::display(&command);
@@ -830,6 +841,7 @@ pub fn preview(action: &Action, store: &Store) -> Result<ActionPlan> {
 
 pub fn apply(action: &Action, store: &Store, stop: &Cancel) -> Result<ActionOutcome> {
     Ok(match action {
+        Action::Export { .. } => bail!(DAEMON_ONLY),
         Action::Harden { id } => undoable(
             message(hardening::apply(store, id, stop)?),
             Action::UndoHardening { id: id.clone() },

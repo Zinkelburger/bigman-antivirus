@@ -8,6 +8,7 @@ import {
   type CanaryResponses,
   type DesktopShell,
   type Event,
+  type ExportSettings,
   type Live,
   type NotificationSettings,
   type Preferences,
@@ -27,6 +28,7 @@ import {
 } from "@/ipc";
 import rules from "@/ipc/generated/rules.json";
 import { checkup, history, NOW, report, scanWithFinding, statusScenarios } from "./fixtures";
+import { exportDone, exportPlan, exportSources, exportStatus, seedExport } from "./export";
 import { MockHardening } from "./hardening";
 import { runningReport, seedPrograms, seedRunning, stopWatchReport } from "./running";
 import { seedSkills, skillsReport } from "./skills";
@@ -72,6 +74,9 @@ class MockDaemon {
   subscribers = new Set<(live: Live) => void>();
   hook = false;
   preferences: Preferences = { check_updates: true, watch_downloads: true, watch_projects: true };
+  exportSettings: ExportSettings;
+  /** The journal sink cannot write (the "incomplete" scenario) until export is changed. */
+  exportFailing: boolean;
   hardening: MockHardening;
   skills: SkillItem[] = seedSkills();
   skillItems = new Map<string, SkillItem[]>();
@@ -89,6 +94,8 @@ class MockDaemon {
     readonly speed = 1,
   ) {
     this.hardening = new MockHardening(scenario);
+    this.exportSettings = seedExport(scenario);
+    this.exportFailing = scenario === "incomplete";
     this.runningRows = seedRunning(scenario);
     this.monitor = (statusScenarios[scenario] ?? statusScenarios.findings)?.monitor != null && scenario !== "empty";
     this.reports = scenario === "empty" ? [] : history(scenario);
@@ -175,6 +182,7 @@ class MockDaemon {
   plan(action: Action): ActionPlan {
     const plan = (title: string, verb: string, summary: string, details: string, undo: string | null = null, careful = false): ActionPlan => ({ title, verb, summary, details, undo, careful, facts: [], note: null, details_label: null });
     switch (action.kind) {
+      case "export": return exportPlan(this.exportSettings, action.settings);
       case "receipt_hook": return action.remove
         ? plan("Stop previewing package changes", "Remove the hook", "Delete /etc/dnf/libdnf5-plugins/actions.d/bigman-preview.actions. dnf stops asking Bigman before a transaction; receipts afterwards continue.", "pkexec /bin/sh -c \"rm -f '/etc/dnf/libdnf5-plugins/actions.d/bigman-preview.actions'\"", "Turn the preview on again from Setup.")
         : plan("Preview package changes before they happen", "Install the hook", "Add a hook so dnf shows each transaction's receipt in Bigman first, with Continue and Abort. It continues on its own after a minute, so unattended upgrades never wait, and it continues whenever Bigman is not running or cannot read a package. Administrator approval is asked for by polkit.", "/etc/dnf/libdnf5-plugins/actions.d/bigman-preview.actions\n\n# Bigman install-receipt preview (opt-in from Bigman's Setup). Delete this file to turn it off.\npre_transaction:*:in::/usr/bin/bigman receipt --stage ${pkg.full_nevra} ${pkg.repo_id} ${pkg.location} ${pkg.action}\npre_transaction:::raise_error=1:/usr/bin/bigman receipt --preview --manager dnf", "Undo removes the hook file again.");
@@ -286,6 +294,12 @@ class MockDaemon {
   apply(action: Action): ActionOutcome {
     const done = (message: string, report: Report | null = null, undo: Action | null = null): ActionOutcome => ({ message, report, undo });
     switch (action.kind) {
+      case "export": {
+        const old = this.exportSettings;
+        this.exportSettings = action.settings;
+        this.exportFailing = false;
+        return exportDone(old, action.settings);
+      }
       case "harden":
       case "undo_hardening":
       case "keep_setting": return this.hardening.apply(action);
@@ -523,7 +537,13 @@ class MockDaemon {
         const snapshot = networkSnapshot(this.scenario);
         return { type: "network", value: this.scenario === "empty" ? { ...snapshot, connections: [], listeners: [] } : snapshot };
       }
-      case "sources": return { type: "sources", value: sourceStatuses(this.scenario, this.preferences) };
+      case "sources": return { type: "sources", value: [...sourceStatuses(this.scenario, this.preferences), ...exportSources(this.exportSettings, this.exportFailing)] };
+      case "export": return { type: "export", value: exportStatus(this.exportSettings, this.exportFailing) };
+      case "export_test": {
+        const status = exportStatus(this.exportSettings, this.exportFailing);
+        if (status.sinks.length === 0) return { type: "error", value: { message: "Nothing is being sent. Turn on the system journal or a file first: bigman export set --journald on" } };
+        return { type: "export_test", value: status.sinks.map((k) => ({ name: k.name, target: k.target, ok: k.ok, detail: k.ok ? `94499280517b513105d49e38497f0a6d:1000:9f3c2a7d51e04b86:test:${String(Date.now())}` : (k.last_error ?? "") })) };
+      }
       case "notifications": return { type: "notifications", value: this.notifications };
       case "preferences": return { type: "preferences", value: this.preferences };
       case "set_preferences": this.preferences = request.preferences; return { type: "preferences", value: this.preferences };

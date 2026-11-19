@@ -29,9 +29,11 @@ import {
   useNotifications,
   useOpenTool,
   useSetNotifications,
+  useExport,
   useSources,
   useStatus,
   useToolGroups,
+  type ExportSettings,
   type NotificationSettings,
 } from "@/ipc";
 
@@ -145,6 +147,68 @@ function Notifications({ disabled }: { disabled: boolean }) {
   );
 }
 
+const SENT: Record<ExportSettings["min_severity"], string> = {
+  info: "every Activity entry",
+  review: "each Activity entry rated Review or High",
+  high: "each Activity entry rated High",
+};
+
+function every(seconds: number): string {
+  if (seconds % 3_600 === 0) return seconds === 3_600 ? "every hour" : `every ${String(seconds / 3_600)} hours`;
+  if (seconds % 60 === 0) return seconds === 60 ? "every minute" : `every ${String(seconds / 60)} minutes`;
+  return `every ${String(seconds)} seconds`;
+}
+
+/** Whether anything goes to a log collector, where, and the previewed way to change it. */
+function Export({ disabled }: { disabled: boolean }) {
+  const state = useExport();
+  const now = nowSeconds();
+  if (disabled) return <p className="m-0 text-small text-ink-muted">Shown once background checks are running.</p>;
+  if (state.isPending) return <Skeleton shape="rows" count={2} />;
+  if (state.isError) return <IncompleteNotice title="Sending settings could not be loaded" errors={[state.error.message]} />;
+  const { settings, sinks, default_file } = state.data;
+  const on = sinks.length > 0;
+  const places = [settings.journald ? "the system journal" : null, settings.file].filter((p): p is string => p !== null).join(" and ");
+  return (
+    <div className="flex flex-col gap-3">
+      <p className="m-0 max-w-[56ch] text-ink">
+        {on
+          ? `On: ${SENT[settings.min_severity]}${settings.evidence === "none" ? " without its evidence" : ""}, and a heartbeat ${every(settings.heartbeat_secs)}, go to ${places}.`
+          : "Off: Bigman sends nothing off this computer."}
+      </p>
+      {on && (
+        <ul className="m-0 flex list-none flex-col gap-2 p-0">
+          {sinks.map((sink) => (
+            <li key={sink.name} className="flex min-w-0 flex-col">
+              <span>
+                <span className="font-semibold text-ink">{sink.name === "journald" ? "System journal" : "File"}</span>
+                <span className="text-ink-muted">
+                  {" · "}
+                  {sink.ok ? (sink.last_sent === null ? "starting" : `last record ${ago(sink.last_sent, now)}`) : "not sending; records wait and are retried"}
+                </span>
+              </span>
+              <span className="break-all font-mono text-small text-ink-muted">{sink.target}</span>
+              {!sink.ok && sink.last_error && <span className="max-w-[56ch] text-small text-ink-muted">{sink.last_error}</span>}
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="flex flex-wrap gap-2">
+        {!settings.journald && (
+          <ActionDialog
+            action={{ kind: "export", settings: { ...settings, journald: true } }}
+            label={on ? "Also send to the system journal…" : "Send to the system journal…"}
+          />
+        )}
+        {settings.file === null && (
+          <ActionDialog action={{ kind: "export", settings: { ...settings, file: default_file } }} label={on ? "Also write a file…" : "Write to a file…"} variant="quiet" />
+        )}
+        {on && <ActionDialog action={{ kind: "export", settings: { ...settings, journald: false, file: null } }} label="Turn off…" variant="quiet" />}
+      </div>
+    </div>
+  );
+}
+
 function Sources({ disabled }: { disabled: boolean }) {
   const sources = useSources();
   const now = nowSeconds();
@@ -164,8 +228,12 @@ function Sources({ disabled }: { disabled: boolean }) {
                 : source.ok
                 ? source.last_run === null
                   ? "starting"
-                  : `${source.name === "updates" ? "checked" : "read"} ${ago(source.last_run, now)}`
-                : `not collected (${SKIP_REASON[source.why ?? "failed"].toLowerCase()})`}
+                  : source.name.startsWith("export_")
+                    ? `last record ${ago(source.last_run, now)}`
+                    : `${source.name === "updates" ? "checked" : "read"} ${ago(source.last_run, now)}`
+                : source.name.startsWith("export_")
+                  ? "not sending; records wait and are retried"
+                  : `not collected (${SKIP_REASON[source.why ?? "failed"].toLowerCase()})`}
             </span>
           </span>
           {!source.ok && source.detail && <span className="max-w-[56ch] text-small text-ink-muted">{source.detail}</span>}
@@ -328,11 +396,21 @@ export function SetupPage() {
 
           <Item title="What is collected" done={null}>
             <p className="m-0 max-w-[56ch] text-ink-muted">
-              Each source reads as you, without administrator access, and sends nothing. Only security updates use the
-              network, to download public data. A source that cannot read says so here and in Activity rather than
-              reporting nothing.
+              Each source reads as you, without administrator access. Only security updates use the network, to
+              download public data. A source that cannot read says so here and in Activity rather than reporting
+              nothing, and so does sending records to a log collector when it is on.
             </p>
             <Sources disabled={down} />
+          </Item>
+
+          <Item title="Sending records to a log collector" done={null}>
+            <p className="m-0 max-w-[56ch] text-ink-muted">
+              For organizations whose log collector, such as a Wazuh agent, gathers security events. Bigman writes each
+              record on this computer, to the system journal or a file, and the collector forwards it. You see a real
+              record before anything starts. To leave out evidence or lower-severity entries, use{" "}
+              <span className="font-mono">bigman export set</span>.
+            </p>
+            <Export disabled={down} />
           </Item>
 
           <Item title="Notifications" done={null}>
@@ -372,7 +450,8 @@ export function SetupPage() {
             <p className="m-0 max-w-[56ch] text-ink-muted">
               Reports stay on this computer in a private folder (mode 0700) and leave it only when you export one.
               A report can contain local paths, file hashes and the source of scripts you inspected. Bigman sends no
-              telemetry. It downloads public data for the daily security-update check (turn it off under Checks that
+              telemetry. If you turn on sending records to a log collector, each Activity entry is also written to the
+              system journal or a file for that collector. It downloads public data for the daily security-update check (turn it off under Checks that
               run on their own) and ClamAV signatures (when you update them, and daily with background services). Checks
               you start use the network only when they say so, such as fetching an installer from an HTTPS address.
             </p>

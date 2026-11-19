@@ -88,3 +88,41 @@ describe("Setup receipt preview", () => {
     expect(await screen.findByRole("button", { name: "Turn off…" })).toBeInTheDocument();
   });
 });
+
+describe("Setup sending records", () => {
+  it("says nothing is sent until you turn it on, and previews a real record first", async () => {
+    const { user } = renderWithDaemon(<SetupPage />);
+    expect(await screen.findByText("Off: Bigman sends nothing off this computer.")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Send to the system journal…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Send Bigman's records to a log collector" });
+    expect(await within(dialog).findByText(/"schema": "bigman.event\/1"/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/SYSLOG_IDENTIFIER=bigman/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/earlier Activity is not sent/)).toBeInTheDocument();
+    expect(screen.getByText("Off: Bigman sends nothing off this computer.")).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Start sending" }));
+    expect(await within(dialog).findByText(/Sending to the system journal\./)).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Close" }));
+    expect(
+      await screen.findByText("On: every Activity entry, and a heartbeat every 5 minutes, go to the system journal."),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Also write a file…" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Turn off…" })).toBeInTheDocument();
+  });
+
+  it("shows a sink that cannot write as not sending, with its error, beside the sources", async () => {
+    renderWithDaemon(<SetupPage />, "incomplete");
+    // Once under the export section and once among the sources, each with the error verbatim.
+    expect(await screen.findAllByText(/not sending; records wait and are retried/)).toHaveLength(2);
+    expect(screen.getAllByText(/Cannot write to the journal at \/run\/systemd\/journal\/socket/)).toHaveLength(2);
+    const row = screen.getByText("Sending records to the system journal").closest("li");
+    if (!row) throw new Error("export source missing");
+    expect(within(row).getByText(/not sending/)).toBeInTheDocument();
+  });
+
+  it("previews turning off with the destinations it stops", async () => {
+    const { user } = renderWithDaemon(<SetupPage />, "incomplete");
+    await user.click(await screen.findByRole("button", { name: "Turn off…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Stop sending Bigman's records" });
+    expect(await within(dialog).findByText(/stops writing records to the system journal/)).toBeInTheDocument();
+  });
+});

@@ -32,6 +32,11 @@ JSON_FILES = {
 }
 
 
+# The export sample records carry the version too ("version":"X.Y.Z" on each line).
+SAMPLES = 'tests/golden/export-sample.jsonl'
+SAMPLE_VERSION = re.compile(r'("version":")([^"]*)(")')
+
+
 def lock_entry(name: str) -> re.Pattern[str]:
     return re.compile(r'(\[\[package\]\]\nname = "' + re.escape(name) + r'"\nversion = ")([^"]+)(")')
 
@@ -61,6 +66,9 @@ def found() -> list[tuple[str, str | None]]:
             # this on Ubuntu 22.04 (Python 3.10).
             dotted = '.'.join(k or '""' for k in path)
             out.append((f'{rel} {dotted}', value))
+    for i, line in enumerate((ROOT / SAMPLES).read_text().splitlines(), 1):
+        m = SAMPLE_VERSION.search(line)
+        out.append((f'{SAMPLES} line {i}', m.group(2) if m else None))
     return out
 
 
@@ -101,6 +109,8 @@ def set_version(new: str) -> int:
         if n != len(paths):
             sys.exit(f'{rel}: found {n} version entries, expected {len(paths)}')
         path_.write_text(text)
+    samples = ROOT / SAMPLES
+    samples.write_text(SAMPLE_VERSION.sub(lambda m: m.group(1) + new + m.group(3), samples.read_text()))
     return check(None)
 
 
