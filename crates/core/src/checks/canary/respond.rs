@@ -403,7 +403,12 @@ const LOG_OUT: &str = "Log out every session";
 
 /// When this decoy last logged you out, if that was within the hold.
 pub fn logged_out_recently(store: &Store, id: &str) -> Option<u64> {
-    let since = now().saturating_sub(LOG_OUT_HOLD);
+    logged_out_since(store, id, now())
+}
+
+/// `logged_out_recently` as of `now`.
+fn logged_out_since(store: &Store, id: &str, now: u64) -> Option<u64> {
+    let since = now.saturating_sub(LOG_OUT_HOLD);
     log(store, id)
         .ok()?
         .into_iter()
@@ -905,18 +910,25 @@ mod tests {
                 detail: String::new(),
             }],
         };
-        assert_eq!(logged_out_recently(&store, &id), None);
-        record(
-            &store,
-            &id,
-            &access(now() - LOG_OUT_HOLD - 60, LOG_OUT, true),
-        )
-        .unwrap();
-        record(&store, &id, &access(now() - 30, "Lock the screen", true)).unwrap();
-        record(&store, &id, &access(now() - 20, LOG_OUT, false)).unwrap();
-        assert_eq!(logged_out_recently(&store, &id), None);
-        record(&store, &id, &access(now() - 10, LOG_OUT, true)).unwrap();
-        assert_eq!(logged_out_recently(&store, &id), Some(now() - 10));
+        // One clock for the whole test: read again, now() can cross a second.
+        let t = now();
+        assert_eq!(logged_out_since(&store, &id, t), None);
+        record(&store, &id, &access(t - LOG_OUT_HOLD - 60, LOG_OUT, true)).unwrap();
+        record(&store, &id, &access(t - 30, "Lock the screen", true)).unwrap();
+        record(&store, &id, &access(t - 20, LOG_OUT, false)).unwrap();
+        assert_eq!(logged_out_since(&store, &id, t), None);
+        record(&store, &id, &access(t - 10, LOG_OUT, true)).unwrap();
+        assert_eq!(logged_out_since(&store, &id, t), Some(t - 10));
+        assert_eq!(
+            logged_out_since(&store, &id, t + LOG_OUT_HOLD - 10),
+            Some(t - 10)
+        );
+        assert_eq!(
+            logged_out_since(&store, &id, t + LOG_OUT_HOLD - 9),
+            None,
+            "the hold has passed"
+        );
+        assert!(logged_out_recently(&store, &id).is_some());
     }
 
     fn reader(name: &str, exe: &str) -> Reader {
