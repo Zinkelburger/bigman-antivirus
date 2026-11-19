@@ -6,7 +6,7 @@ use bigman_core::{
     sources,
     store::Store,
 };
-use bigman_daemon::{server, timeline, Daemon};
+use bigman_daemon::{export, server, timeline, Daemon};
 use clap::Parser;
 use std::{path::PathBuf, sync::Arc};
 
@@ -41,8 +41,15 @@ fn run() -> Result<()> {
     })?;
     let daemon = Arc::new(Daemon::new(store)?);
     let stop = daemon.stop.clone();
-    let signal = stop.clone();
-    ctrlc::set_handler(move || signal.store(true, std::sync::atomic::Ordering::Relaxed))?;
+    let (signal, signalled) = (stop.clone(), daemon.clone());
+    ctrlc::set_handler(move || {
+        signalled
+            .stop_reason
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get_or_insert("signal");
+        signal.store(true, std::sync::atomic::Ordering::Relaxed)
+    })?;
     if let Err(e) = setup::adopt_monitor_service(&daemon.store, &stop) {
         eprintln!("bigmand: {}", model::clean(&format!("{e:#}")));
     }
@@ -54,6 +61,8 @@ fn run() -> Result<()> {
     );
     let (store, halt) = (daemon.store.clone(), stop.clone());
     collectors.push(std::thread::spawn(move || canary::supervise(&store, &halt)));
+    daemon.exporter.started(&daemon.timeline, daemon.started);
+    collectors.push(export::start(&daemon, &stop));
     eprintln!("bigmand: listening on {}", socket.path.display());
     let served = server::serve(&socket, daemon.clone(), &stop);
     // Removing the socket first tells clients at once that the daemon is gone,
@@ -63,6 +72,18 @@ fn run() -> Result<()> {
     for thread in collectors {
         let _ = thread.join();
     }
+    // The stop is itself a record, and the sinks get one last chance at what is left.
+    let reason = match &served {
+        Err(_) => "error",
+        Ok(()) => daemon
+            .stop_reason
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .unwrap_or("signal"),
+    };
+    daemon
+        .exporter
+        .stopped(&daemon.timeline, daemon.started, reason);
     // Lets the next start tell a normal stop from a crash or kill (monitor.gap).
     let _ = daemon
         .timeline

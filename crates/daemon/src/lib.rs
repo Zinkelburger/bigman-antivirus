@@ -1,5 +1,6 @@
 //! bigmand: the per-user collector daemon. It owns the store and runs every check;
 //! the CLI, desktop app and native host talk to it over a private Unix socket.
+pub mod export;
 pub mod server;
 pub mod timeline;
 
@@ -9,13 +10,16 @@ use bigman_core::{
         canary, changes, doctor, hardening, inspect, integrations, packages, pdf, route, scan,
         setup,
     },
+    export::{self as records, ExportSettings, Record},
     ipc::{DaemonHealth, ErrorBody, ProtectionStatus, Request, Response},
     model::{now, Report, SampleSeries},
+    notify::NotificationSettings,
     platform::{linux::ProcSockets, ProcessSockets},
     runner::Cancel,
-    sources::network_snapshot,
+    sources::{network_snapshot, Preferences},
     store::{db::EventQuery, Store},
 };
+use std::sync::Mutex;
 use timeline::Timeline;
 
 /// Shared daemon state handed to every connection.
@@ -27,6 +31,18 @@ pub struct Daemon {
     pub started: u64,
     /// Set to stop serving and collecting: by a signal, or by `Request::Shutdown`.
     pub stop: Cancel,
+    /// Why `stop` was set: "request" for `Request::Shutdown`; a signal otherwise.
+    pub stop_reason: Mutex<Option<&'static str>>,
+    pub exporter: export::Exporter,
+    /// Settings changes one at a time, so each is recorded against the last.
+    settings: Mutex<()>,
+}
+
+/// A replacement for one group of settings, applied by `Daemon::change_settings`.
+pub enum Setting {
+    Preferences(Preferences),
+    Notifications(NotificationSettings),
+    Export(ExportSettings),
 }
 
 pub fn error(message: impl ToString) -> Response {
@@ -45,12 +61,114 @@ fn report(result: anyhow::Result<Report>) -> Response {
 impl Daemon {
     /// Opens the timeline store. Collection starts separately, with `timeline::start`.
     pub fn new(store: Store) -> anyhow::Result<Self> {
+        let timeline = Timeline::open(&store)?;
         Ok(Self {
-            timeline: Timeline::open(&store)?,
+            exporter: export::Exporter::new(&timeline.db)?,
+            timeline,
             sockets: Box::new(ProcSockets),
             store,
             started: now(),
             stop: bigman_core::runner::cancel(),
+            stop_reason: Mutex::default(),
+            settings: Mutex::default(),
+        })
+    }
+
+    /// Settings no request may change. Empty until the policy file
+    /// (/etc/bigman/policy.toml) is read; names are `export::Change::setting`s.
+    fn locked(&self) -> Vec<String> {
+        vec![]
+    }
+
+    /// The one path every settings change takes: refused if locked, recorded
+    /// for the export as settings_changed, then saved and applied.
+    pub fn change_settings(&self, new: Setting) -> anyhow::Result<()> {
+        let _one = self.settings.lock().unwrap_or_else(|p| p.into_inner());
+        let db = &self.timeline.db;
+        let old_export = ExportSettings::load(db);
+        let (changes, new_export) = match &new {
+            Setting::Preferences(p) => (
+                records::changes(records::CHECKS, &Preferences::load(db), p),
+                old_export.clone(),
+            ),
+            Setting::Notifications(n) => (
+                records::changes(records::NOTIFICATIONS, &self.timeline.notifications(), n),
+                old_export.clone(),
+            ),
+            Setting::Export(e) => {
+                e.validate()?;
+                (records::changes(records::EXPORT, &old_export, e), e.clone())
+            }
+        };
+        records::refuse_locked(&changes, &self.locked())?;
+        self.exporter
+            .change(&self.timeline, &old_export, &new_export, &changes, || {
+                match &new {
+                    Setting::Preferences(p) => {
+                        db.set_setting(Preferences::KEY, &serde_json::to_string(p)?)?;
+                        self.timeline.apply_preferences(p);
+                    }
+                    Setting::Notifications(n) => self.timeline.set_notifications(n)?,
+                    Setting::Export(e) => {
+                        db.set_setting(ExportSettings::KEY, &serde_json::to_string(e)?)?
+                    }
+                }
+                Ok(())
+            })
+    }
+
+    /// A real record as `settings` would send it: the newest entry it lets
+    /// through, or a heartbeat when there is none.
+    fn export_sample(&self, settings: &ExportSettings) -> Record {
+        let newest = self
+            .timeline
+            .db
+            .events(&EventQuery {
+                since: 0,
+                until: None,
+                sources: vec![],
+                limit: 500,
+            })
+            .unwrap_or_default()
+            .into_iter()
+            .find(|e| settings.sends(e.severity));
+        match newest {
+            Some(e) => Record::event(&e, &self.exporter.identity, settings.evidence),
+            None => self
+                .exporter
+                .heartbeat(&self.timeline, settings, now(), self.started),
+        }
+    }
+
+    fn export_plan(&self, new: &ExportSettings) -> anyhow::Result<actions::ActionPlan> {
+        let current = ExportSettings::load(&self.timeline.db);
+        records::refuse_locked(
+            &records::changes(records::EXPORT, &current, new),
+            &self.locked(),
+        )?;
+        records::plan(&current, new, Some(&self.export_sample(new)))
+    }
+
+    fn apply_export(&self, new: &ExportSettings) -> anyhow::Result<actions::ActionOutcome> {
+        let old = ExportSettings::load(&self.timeline.db);
+        self.change_settings(Setting::Export(new.clone()))?;
+        let message = if !new.enabled() {
+            format!(
+                "Bigman no longer sends records. A last record saying so went to {}.",
+                records::destinations(&old)
+            )
+        } else if !old.enabled() {
+            format!(
+                "Sending to {}. A heartbeat goes out now; bigman export status shows whether records arrive.",
+                records::destinations(new)
+            )
+        } else {
+            format!("Saved. Sending to {}.", records::destinations(new))
+        };
+        Ok(actions::ActionOutcome {
+            message,
+            report: None,
+            undo: Some(actions::Action::Export { settings: old }),
         })
     }
 
@@ -67,6 +185,10 @@ impl Daemon {
                     state_dir: store.root.clone(),
                 }),
                 Request::Shutdown => {
+                    self.stop_reason
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .get_or_insert("request");
                     self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
                     Response::Done(Box::new(actions::ActionOutcome {
                         message: "Background checks stopped.".into(),
@@ -240,19 +362,26 @@ impl Daemon {
                     bigman_core::sources::Preferences::load(&self.timeline.db),
                 ),
                 Request::SetPreferences { preferences } => {
-                    self.timeline.db.set_setting(
-                        bigman_core::sources::Preferences::KEY,
-                        &serde_json::to_string(&preferences)?,
-                    )?;
-                    self.timeline.apply_preferences(&preferences);
+                    self.change_settings(Setting::Preferences(preferences.clone()))?;
                     Response::Preferences(preferences)
                 }
                 Request::SetNotifications { settings } => {
-                    self.timeline.set_notifications(&settings)?;
+                    self.change_settings(Setting::Notifications(settings.clone()))?;
                     Response::Notifications(settings)
                 }
+                Request::Export => {
+                    Response::Export(Box::new(self.exporter.status(&self.timeline)?))
+                }
+                Request::ExportTest => Response::ExportTest(self.exporter.test(&self.timeline)?),
                 // Served by the connection loop, which streams it.
                 Request::Subscribe { .. } => error("Subscribe needs a connection of its own"),
+                // Export settings live in the event store, which only the daemon has.
+                Request::Preview {
+                    action: actions::Action::Export { settings },
+                } => Response::Plan(Box::new(self.export_plan(&settings)?)),
+                Request::Apply {
+                    action: actions::Action::Export { settings },
+                } => Response::Done(Box::new(self.apply_export(&settings)?)),
                 Request::Preview { action } => {
                     Response::Plan(Box::new(actions::preview(&action, store)?))
                 }

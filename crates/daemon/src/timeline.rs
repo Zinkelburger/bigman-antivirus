@@ -222,6 +222,16 @@ impl Timeline {
         );
     }
 
+    /// Sets or removes a status that is not a source's own run, such as an
+    /// export sink's.
+    pub fn set_extra_status(&self, name: &'static str, status: Option<SourceStatus>) {
+        let mut statuses = self.statuses.lock().unwrap();
+        match status {
+            Some(s) => statuses.insert(name, s),
+            None => statuses.remove(name),
+        };
+    }
+
     /// Shows a change of Preferences in Setup at once, before each source's next run.
     pub fn apply_preferences(&self, preferences: &Preferences) {
         for status in self.statuses.lock().unwrap().values_mut() {
