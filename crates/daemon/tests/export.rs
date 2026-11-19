@@ -162,7 +162,7 @@ fn turning_the_file_sink_on_starts_from_now_and_records_the_change() {
     assert_eq!(heartbeat.interval_secs, Some(300));
     assert_eq!(heartbeat.managed, Some(false));
     assert!(heartbeat.policy_sha256.is_none());
-    assert_eq!(heartbeat.checks.as_ref().unwrap()["watch_downloads"], true);
+    assert!(heartbeat.checks.as_ref().unwrap()["watch_downloads"]);
 
     // Positions persist: a second daemon on the same store sends only what is new.
     drop(daemon);
@@ -389,8 +389,7 @@ fn a_failing_journal_keeps_its_place_shows_as_a_gap_and_catches_up() {
     pass(&daemon);
     let beat = read(&file)
         .into_iter()
-        .filter(|r| r.kind == Kind::Heartbeat)
-        .last()
+        .rfind(|r| r.kind == Kind::Heartbeat)
         .unwrap();
     let sources = beat.sources.unwrap();
     let away = sources
