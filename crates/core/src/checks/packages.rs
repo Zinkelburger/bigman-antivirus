@@ -30,6 +30,11 @@ const NPM_TEXT: archive::Want = archive::Want {
     max: MAX_INPUT,
 };
 
+/// Entries the search for package.json files looks at in one project.
+const MAX_WALK: usize = 50_000;
+/// Script files that package.json scripts name, read across one project.
+const MAX_SCRIPT_BYTES: u64 = 64 * 1024 * 1024;
+
 /// The package-script inventory, not yet saved.
 pub fn inventory(path: &Path) -> Result<Report> {
     let mut r = Report::new("Package script inventory", path.display());
@@ -96,6 +101,7 @@ pub fn inventory(path: &Path) -> Result<Report> {
         let root = fs::canonicalize(path)?;
         let mut identity = vec![];
         let mut count = 0;
+        let mut walked = 0usize;
         let mut paths: Vec<PathBuf> = if root.is_file() {
             vec![root.clone()]
         } else {
@@ -106,7 +112,8 @@ pub fn inventory(path: &Path) -> Result<Report> {
                 .filter_entry(|e| {
                     !matches!(e.file_name().to_str(), Some(".git" | "target" | ".venv"))
                 })
-                .take(50000)
+                .take(MAX_WALK)
+                .inspect(|_| walked += 1)
                 .filter_map(|e| match e {
                     Ok(e) if e.file_type().is_file() && e.file_name() == "package.json" => {
                         Some(e.into_path())
@@ -120,8 +127,21 @@ pub fn inventory(path: &Path) -> Result<Report> {
                 .collect()
         };
         paths.sort();
+        let single = root.is_file();
+        // Scripts the manifests name, each read once, within one total.
+        let mut scripts_read = std::collections::BTreeSet::new();
+        let mut script_budget = crate::limits::Budget::new(MAX_SCRIPT_BYTES);
         for p in paths.iter().take(2000) {
-            let b = read_file(p, MAX_INPUT)?;
+            // One unreadable or malformed manifest in a project is named and the
+            // rest are still read; a single file given on its own is the error.
+            let b = match read_file(p, MAX_INPUT) {
+                Ok(b) => b,
+                Err(e) if !single => {
+                    r.errors.push(format!("{e:#}"));
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
             // Paths relative to the project, so the same project hashes the same
             // wherever it is checked out. A single file contributes its name.
             let name = match p.strip_prefix(&root) {
@@ -130,7 +150,13 @@ pub fn inventory(path: &Path) -> Result<Report> {
             };
             identity.extend_from_slice(name.as_encoded_bytes());
             identity.extend_from_slice(&b);
-            manifest(&mut r, p, &b)?;
+            if let Err(e) = manifest(&mut r, p, &b) {
+                if single {
+                    return Err(e);
+                }
+                r.errors.push(format!("{e:#}"));
+                continue;
+            }
             count += 1;
             let value: serde_json::Value = serde_json::from_slice(&b)?;
             let gyp = p.with_file_name("binding.gyp");
@@ -147,8 +173,12 @@ pub fn inventory(path: &Path) -> Result<Report> {
                     }) {
                         let candidate = p.parent().unwrap().join(token.trim_matches(['\'', '"']));
                         if let Ok(c) = fs::canonicalize(candidate) {
-                            if c.starts_with(p.parent().unwrap()) {
+                            if c.starts_with(p.parent().unwrap()) && scripts_read.insert(c.clone())
+                            {
                                 if let Ok(bytes) = read_file(&c, MAX_INPUT) {
+                                    if !script_budget.take(bytes.len() as u64) {
+                                        continue;
+                                    }
                                     identity.extend_from_slice(&bytes);
                                     source_findings(&mut r, &c, &bytes);
                                 }
@@ -160,6 +190,23 @@ pub fn inventory(path: &Path) -> Result<Report> {
         }
         if paths.len() > 2000 {
             r.errors.push("Package manifest limit reached".into());
+        }
+        if walked >= MAX_WALK {
+            r.coverage.skip(
+                "Folders past the first 50,000 entries",
+                SkipReason::LimitReached,
+                "package.json files further into the project were not looked for.",
+            );
+        }
+        if script_budget.exhausted() {
+            r.coverage.skip(
+                "Later package scripts",
+                SkipReason::LimitReached,
+                format!(
+                    "Scripts named by package.json were read up to {} in total.",
+                    crate::limits::size(MAX_SCRIPT_BYTES)
+                ),
+            );
         }
         if count == 0 {
             r.errors.push("No package.json files found. Provide a project, installed dependency tree, or npm .tgz archive.".into());
