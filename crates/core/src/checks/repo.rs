@@ -779,6 +779,9 @@ struct Collector {
     /// Configuration files read, charged with their bytes, and those left out.
     config_budget: crate::limits::Budget,
     configs_skipped: usize,
+    /// Folders and files the walks could not open (permission denied and the
+    /// like), which leave the result incomplete.
+    walk_errors: Vec<String>,
 }
 
 impl Collector {
@@ -904,12 +907,13 @@ impl Collector {
             );
             return;
         }
+        let mut errors = vec![];
         let entries = walkdir::WalkDir::new(&dir)
             .min_depth(1)
             .max_depth(4)
             .sort_by_file_name()
             .into_iter()
-            .flatten()
+            .filter_map(|e| e.map_err(|e| errors.push(e.to_string())).ok())
             .filter(|e| !e.file_type().is_dir());
         for (n, e) in entries.enumerate() {
             if n == MAX_CONFIG_FILES {
@@ -927,6 +931,7 @@ impl Collector {
                 self.add_source(r, rel, want);
             }
         }
+        self.walk_errors.extend(errors);
     }
 }
 
@@ -961,10 +966,11 @@ pub fn repo_check(dir: &Path) -> Result<Report> {
         sources_skipped: 0,
         config_budget: crate::limits::Budget::new(MAX_CONFIG_BYTES),
         configs_skipped: 0,
+        walk_errors: vec![],
     };
     // First what tools read at the root, which no number of other files can push out.
     let mut root: Vec<String> = std::fs::read_dir(&c.root)?
-        .flatten()
+        .filter_map(|e| e.map_err(|e| c.walk_errors.push(e.to_string())).ok())
         .take(MAX_FILES + 1)
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
@@ -1006,7 +1012,8 @@ pub fn repo_check(dir: &Path) -> Result<Report> {
                     || (e.depth() == 1 && CONFIG_DIRS.contains(&name.as_ref()))))
         });
     let mut seen = 0;
-    for e in walker.flatten() {
+    let mut errors = vec![];
+    for e in walker.filter_map(|e| e.map_err(|e| errors.push(e.to_string())).ok()) {
         if e.file_type().is_dir() || e.depth() < 2 {
             continue;
         }
@@ -1032,6 +1039,19 @@ pub fn repo_check(dir: &Path) -> Result<Report> {
         } else if let Some(want) = source::wanted(&rel) {
             c.add_source(&mut r, rel, want);
         }
+    }
+    c.walk_errors.extend(errors);
+    if !c.walk_errors.is_empty() {
+        let mut shown = crate::checks::archive::Group::default();
+        c.walk_errors.iter().for_each(|e| shown.push(e.clone()));
+        r.coverage.skip(
+            format!(
+                "{} folders or files that could not be opened",
+                c.walk_errors.len()
+            ),
+            crate::model::SkipReason::Unreadable,
+            shown.evidence(),
+        );
     }
     if c.configs_skipped > 0 {
         r.coverage.skip(
@@ -1067,6 +1087,30 @@ pub fn repo_check(dir: &Path) -> Result<Report> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folders_that_cannot_be_opened_leave_the_check_incomplete() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let locked = d.path().join("src/private");
+        std::fs::create_dir_all(&locked).unwrap();
+        std::fs::create_dir_all(d.path().join(".vscode/locked")).unwrap();
+        for dir in [&locked, &d.path().join(".vscode/locked")] {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+        }
+        let r = repo_check(d.path());
+        for dir in [&locked, &d.path().join(".vscode/locked")] {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let r = r.unwrap();
+        let s = r
+            .coverage
+            .skipped
+            .iter()
+            .find(|s| s.what == "2 folders or files that could not be opened")
+            .unwrap_or_else(|| panic!("{:?}", r.coverage.skipped));
+        assert!(s.detail.contains("private"), "{}", s.detail);
+    }
 
     #[test]
     fn many_findings_in_one_file_take_linear_time() {

@@ -1430,7 +1430,18 @@ fn read_tree(root: &Path) -> (Vec<Read>, Vec<String>) {
             !(e.file_type().is_dir()
                 && SKIP_DIRS.contains(&e.file_name().to_string_lossy().as_ref()))
         });
-    for e in walker.flatten() {
+    for e in walker {
+        let e = match e {
+            Ok(e) => e,
+            Err(err) => {
+                let at = err
+                    .path()
+                    .map(|p| p.strip_prefix(&base_dir).unwrap_or(p).display().to_string())
+                    .unwrap_or_default();
+                skipped.push(format!("{at}: cannot be opened: {err}"));
+                continue;
+            }
+        };
         let rel = e
             .path()
             .strip_prefix(&base_dir)
@@ -2839,6 +2850,36 @@ mod tests {
                 assert!(r.is_incomplete(), "{:?}", r.coverage);
                 assert!(crate::testing::cpu_time() - start < std::time::Duration::from_secs(40));
             },
+        );
+    }
+
+    #[test]
+    fn a_skill_folder_that_cannot_be_opened_is_incomplete() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let skill = d.path().join("helper");
+        std::fs::create_dir_all(skill.join("scripts")).unwrap();
+        std::fs::write(skill.join("SKILL.md"), "---\nname: helper\n---\nHello.\n").unwrap();
+        std::fs::set_permissions(
+            skill.join("scripts"),
+            std::fs::Permissions::from_mode(0o000),
+        )
+        .unwrap();
+        let r = check(&skill);
+        std::fs::set_permissions(
+            skill.join("scripts"),
+            std::fs::Permissions::from_mode(0o700),
+        )
+        .unwrap();
+        let r = r.unwrap();
+        assert!(r.is_incomplete(), "{:?}", r.coverage);
+        assert!(
+            r.coverage
+                .skipped
+                .iter()
+                .any(|s| s.what.starts_with("scripts: cannot be opened")),
+            "{:?}",
+            r.coverage.skipped
         );
     }
 
