@@ -19,8 +19,9 @@
   margin. If the policy file sets heartbeat_secs = 900, for example, use
   interval 20m and max-age 2000.
 
-  For the file sink instead of journald, add "sink file" to the command:
-    <command>/usr/local/libexec/bigman-wazuh/bigman-heartbeat-check --sink file --max-age 960</command>
+  For the file sink instead of journald, give the script the option that
+  sets the sink to "file"; the README shows the command line. (XML comments
+  cannot contain two hyphens in a row, so it is not repeated here.)
 
   In a centralized agent.conf (agent groups), Wazuh refuses commands unless
   each agent has wazuh_command.remote_commands=1 in

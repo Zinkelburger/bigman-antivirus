@@ -6,7 +6,7 @@
   (owner wazuh:wazuh, mode 0660), next to rules/bigman_rules.xml.
 
   Why this file exists
-  --------------------
+  ====================
   It is needed only for the journald path. The Wazuh agent turns each journal
   entry into a syslog-style line, "<time> <host> bigman[<pid>]: <MESSAGE>".
   The manager's pre-decoder then sets program_name to "bigman", and from that

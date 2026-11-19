@@ -7,7 +7,7 @@
   integrations/wazuh/README.md for the agent side.
 
   What these rules read
-  ---------------------
+  =====================
   Bigman writes one JSON object per record, everything under a top-level
   "bigman" key (schema bigman.event/1). Wazuh's JSON decoder flattens nested
   keys with dots, so the record's severity is the field bigman.severity, its
@@ -27,7 +27,7 @@
   never what it means.
 
   Rule IDs
-  --------
+  ========
   This pack uses 117300-117399 only, inside the range Wazuh leaves to local
   rules (100000-120000; Wazuh 4.14.10 ships no rule there apart from the
   example 100001 in local_rules.xml). If any of these IDs is already taken in
@@ -42,7 +42,7 @@
   117370-117379  the missing-heartbeat check (agent/bigman-heartbeat-check)
 
   Levels
-  ------
+  ======
   Bigman severity    seen before    Wazuh level
   info (level 1)     either          3
   review (level 2)   yes             5

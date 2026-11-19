@@ -32,7 +32,7 @@ Bigman can write its records to the systemd journal, to a file in the user's hom
 | Bigman export setting | `journald = true` | `file = "/home/%u/.local/state/bigman/export/events.jsonl"` |
 | Who can change a record once written | nobody except root | the user, freely |
 | Can the Wazuh agent tell a record came from Bigman's daemon? | yes: journald records the sending program's path itself (`_EXE`), and the agent keeps only entries from `/usr/bin/bigmand` | no |
-| Records written while the Wazuh agent is stopped | collected when it starts again | collected when it starts again |
+| Records written while the Wazuh agent is stopped | collected when it starts again (tested) | collected when it starts again (tested) |
 | Records already in an export file when the agent first finds it (up to about a minute after the file appears) | not applicable | **skipped** (see Limits) |
 | Wazuh agent version | journald support since 4.9, journal rotation detection since 4.12 (both from Wazuh's changelog); tested on 4.14.10 | tested on 4.14.10, which refuses to follow a symlink at the export path to someone else's file |
 
@@ -94,7 +94,13 @@ A collision is easy to miss: Wazuh 4.14 keeps only the first rule it loads with 
    install -o root -g root -m 0755 -D bigman-heartbeat-check /usr/local/libexec/bigman-wazuh/bigman-heartbeat-check
    ```
 
-   and append `agent/bigman-heartbeat-check.xml` to `ossec.conf`. It needs `python3` (3.6 or later), which desktop distributions ship. Pushing the `<wodle name="command">` block through a centralized `agent.conf` only works on agents that have `wazuh_command.remote_commands=1` in `/var/ossec/etc/local_internal_options.conf`; Wazuh refuses remote commands otherwise.
+   and append `agent/bigman-heartbeat-check.xml` to `ossec.conf`. With the file sink, change its `<command>` to
+
+   ```xml
+   <command>/usr/local/libexec/bigman-wazuh/bigman-heartbeat-check --sink file --max-age 960</command>
+   ```
+
+   The script needs `python3` (3.6 or later), which desktop distributions ship. Pushing the `<wodle name="command">` block through a centralized `agent.conf` only works on agents that have `wazuh_command.remote_commands=1` in `/var/ossec/etc/local_internal_options.conf`; Wazuh refuses remote commands otherwise.
 
 ### If the agent already collects from journald
 
@@ -220,9 +226,10 @@ At the default interval that is 288 alerts a day per logged-in user.
 3. starts a test agent: the official `wazuh-agent:4.14.10` image plus systemd-journald, so the container has its own journal, and three users (`test/agent.Containerfile`);
 4. writes every record to that journal from a program at `/usr/bin/bigmand` running as a user, and a forged copy with identical fields from `/usr/bin/python3`;
 5. appends every record to a user's export file, renaming the file half way to rotate it, and covers a file that appears after the agent started and a symlink to a root-only file;
-6. runs the heartbeat check against both sinks;
-7. waits for the alerts and checks `alerts.json`: exactly one alert with the expected rule and level per record and sink, no alert for heartbeats (but each archived once), nothing from the forged record, the symlink or the skipped lines, and the expected heartbeat-check alerts;
-8. removes the containers and network it created, by exact name.
+6. writes one record to both sinks while the agent is stopped, and expects it once the agent is back;
+7. runs the heartbeat check against both sinks;
+8. waits for the alerts and checks `alerts.json`: exactly one alert with the expected rule and level per record and sink, no alert for heartbeats (but each archived once), nothing from the forged record, the symlink or the skipped lines, and the expected heartbeat-check alerts;
+9. removes the containers and network it created, by exact name.
 
 ```sh
 integrations/wazuh/test/run.py                          # the pack's samples
@@ -234,4 +241,4 @@ integrations/wazuh/test/run.py --keep                   # leave the containers u
 
 The test agent container gets `CAP_SYS_PTRACE`: without it the container's journald cannot read `/proc/<pid>/exe` of the sending process and leaves `_EXE` out, so the agent's filter drops everything. On a real computer journald runs as root and needs nothing.
 
-The first run pulls about 1.9 GB of images and builds the test agent image (a few minutes). After that a run takes about five minutes (4 min 43 s on the machine it was written on), most of it waiting for the manager to start and for the agent's 64-second file check. It is not part of the repository's default test gates.
+The first run pulls about 1.9 GB of images and builds the test agent image (a few minutes). After that a run takes five to six minutes (the last run took 5 min 58 s), most of it waiting for the manager to start, the agent to enroll and restart, and the agent's 64-second file check. It is not part of the repository's default test gates.

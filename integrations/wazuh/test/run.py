@@ -20,6 +20,8 @@ What is sent:
             that one must not arrive) followed by one appended later (which
             must); and a record behind a symlink from bob's export path to a
             root-only file (which the agent must refuse to read).
+  stopped   one more record to both sinks while the agent is stopped, which
+            must arrive once it starts again.
   check     agent/bigman-heartbeat-check runs every 30 seconds for both sinks:
             alice reported, so no alert; bob has a session but never reported
             on journald (rule 117371) and has a symlink instead of an export
@@ -36,7 +38,7 @@ by hand), and classify.py must agree with it.
 Needs: podman (rootless is fine), python3, network access the first time to
 pull docker.io/wazuh/wazuh-manager and wazuh-agent (about 1.9 GB) and to build
 the test agent image (dnf install systemd, a few minutes). Later runs take
-about four minutes. Not part of the default test gates.
+five to six minutes. Not part of the default test gates.
 """
 
 import argparse
@@ -443,6 +445,7 @@ def main(argv):
     secret = variant(first_event, "symlink-root-only", BOB)
     carol_early = variant(first_event, "new-file-early", CAROL)
     carol_late = variant(first_event, "new-file-late", CAROL)
+    while_stopped = variant(first_event, "while-agent-stopped")
     side_want = classify(first_event)
     check_heartbeat = {"bigman": {"schema": "bigman.event/1", "kind": "heartbeat",
                                   "id": "bigman-wazuh-test:heartbeat-for-check", "at": "2026-11-19T14:00:00Z",
@@ -489,7 +492,8 @@ def main(argv):
         pexec(lab.agent, "mkdir -p %s && chmod 0755 %s" % (WORK, WORK))
         files = {"records.jsonl": "\n".join(lines) + "\n", "forged.jsonl": dumps(forged) + "\n",
                  "heartbeat.jsonl": dumps(check_heartbeat) + "\n",
-                 "carol-early.jsonl": dumps(carol_early) + "\n", "carol-late.jsonl": dumps(carol_late) + "\n"}
+                 "carol-early.jsonl": dumps(carol_early) + "\n", "carol-late.jsonl": dumps(carol_late) + "\n",
+                 "while-stopped.jsonl": dumps(while_stopped) + "\n"}
         half = len(lines) // 2
         files["first-half.jsonl"] = "".join(l + "\n" for l in lines[:half])
         files["second-half.jsonl"] = "".join(l + "\n" for l in lines[half:])
@@ -497,6 +501,20 @@ def main(argv):
             pexec(lab.agent, "cat > %s/%s && chmod 0644 %s/%s" % (WORK, name, WORK, name), input=content)
         run(["podman", "cp", os.path.join(HERE, "send_journald.py"), lab.agent + ":" + WORK + "/send_journald.py"])
         pexec(lab.agent, "chmod 0644 %s/send_journald.py" % WORK)
+
+        # Written while the agent is stopped: both sinks must deliver it once
+        # the agent is back (only-future-events "no").
+        pexec(lab.agent, "/var/ossec/bin/wazuh-control stop >/dev/null 2>&1", check=False)
+        wait_for("the agent to stop",
+                 lambda: "wazuh-logcollector not running" in pexec(lab.agent, "/var/ossec/bin/wazuh-control status", check=False),
+                 timeout=60)
+        pexec(lab.agent, "/usr/bin/bigmand %s/send_journald.py %s/while-stopped.jsonl" % (WORK, WORK), user="alice")
+        pexec(lab.agent, "cat %s/while-stopped.jsonl >> %s/events.jsonl" % (WORK, a), user="alice")
+        mark = lab.agent_log_len()
+        pexec(lab.agent, "/var/ossec/bin/wazuh-control start >/dev/null 2>&1", check=False)
+        wait_for("the agent's log collector to come back",
+                 lambda: "Monitoring journal entries" in lab.agent_log(mark), timeout=180)
+        log("1 record written to both sinks while the agent was stopped, then the agent started again")
 
         sent_at = time.monotonic()
         # journald: the real path, then a forgery with identical fields from another program.
@@ -537,6 +555,8 @@ def main(argv):
         cl = carol_late["bigman"]["id"]
         want_alerts[("file", cl)] = side_want
         want_archived[("file", cl)] = 1
+        for sink in ("journald", "file"):
+            want_alerts[(sink, while_stopped["bigman"]["id"])] = side_want
         never = [("journald", forged["bigman"]["id"]), ("file", secret["bigman"]["id"]),
                  ("journald", secret["bigman"]["id"]), ("file", carol_early["bigman"]["id"])]
         want_checks = {("journald", "bob", "missing"): (117371, 9), ("file", "bob", "error"): (117372, 5)}
@@ -560,7 +580,7 @@ def main(argv):
         # Compare.
         print()
         print("%-58s %-16s %-16s %-16s" % ("record", "expected", "journald", "file"))
-        for rec in records + [carol_late]:
+        for rec in records + [while_stopped, carol_late]:
             rid = rec["bigman"]["id"]
             want = expect.get(rid, side_want)
             cells = []
@@ -602,7 +622,7 @@ def main(argv):
         for key, g in checks.items():
             if key not in want_checks:
                 failures.append("unexpected heartbeat check alert %s: %s" % (key, g))
-        compared = {(s, r["bigman"]["id"]) for r in records + [carol_late] for s in ("journald", "file")}
+        compared = {(s, r["bigman"]["id"]) for r in records + [while_stopped, carol_late] for s in ("journald", "file")}
         for key, g in got.items():
             if key not in compared and key not in never:
                 failures.append("unexpected alert for %s via %s: %s" % (key[1], key[0], g))
