@@ -5,15 +5,17 @@
 //! filter runs, and no editor opens it. The files the repo-check rules read are
 //! taken straight from git's object store.
 use crate::{
-    checks::{packages, repo, source},
+    checks::{archive, packages, repo, source},
+    limits::{self, Budget},
     model::{Report, SkipReason},
     runner::{self, Cancel},
     store::{Store, MAX_INPUT},
 };
 use anyhow::{bail, Context, Result};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
+    io::Read,
     path::{Component, Path, PathBuf},
     process::Command,
 };
@@ -23,8 +25,13 @@ use std::{
 const HOSTS: [&str; 4] = ["github.com", "gitlab.com", "codeberg.org", "bitbucket.org"];
 /// Blobs larger than this are not downloaded at all: no rule reads a file that big.
 const BLOB_LIMIT: &str = "blob:limit=2m";
-/// Bytes of file content read from the object store, in total.
-const MAX_READ: u64 = 256 * 1024 * 1024;
+/// Bytes of file content read from the object store, in total: as for a
+/// cloned folder, 64 MiB of source and 64 MiB of configuration.
+const MAX_READ: u64 = 128 * 1024 * 1024;
+/// The commit's file list (`ls-tree`) is read up to this size.
+const MAX_TREE: u64 = 64 * 1024 * 1024;
+/// Files added by following links, in total.
+const MAX_EXPANDED: usize = 20_000;
 /// Environment variables passed to git. Everything else, including your proxies,
 /// credentials and any GIT_* settings, is left out.
 const KEEP_ENV: [&str; 4] = ["PATH", "HOME", "SSL_CERT_FILE", "SSL_CERT_DIR"];
@@ -135,20 +142,81 @@ fn batch(raw: &[u8]) -> BTreeMap<String, Vec<u8>> {
     out
 }
 
-/// Reads the named objects in one git process.
+/// Object contents by id, and the ids left out for size.
+type Objects = (BTreeMap<String, Vec<u8>>, BTreeSet<String>);
+
+/// Reads the named objects in one git process: each only if it is a blob no
+/// larger than its limit, and all of them within `total` bytes. Sizes are
+/// asked for first (`--batch-check`), so git never writes more than was chosen,
+/// and its output is read no further than that. Returns the contents and the
+/// objects left out for size.
 fn read_objects(
     bare: &Path,
     scratch: &Path,
-    oids: &[&str],
+    wanted: &[(&str, u64)],
+    total: u64,
     stop: &Cancel,
-) -> Result<BTreeMap<String, Vec<u8>>> {
-    if oids.is_empty() {
-        return Ok(BTreeMap::new());
+) -> Result<Objects> {
+    if wanted.is_empty() {
+        return Ok((BTreeMap::new(), BTreeSet::new()));
+    }
+    let names = || {
+        let mut list = vec![];
+        for (oid, _) in wanted {
+            list.extend_from_slice(oid.as_bytes());
+            list.push(b'\n');
+        }
+        list
+    };
+    let sizes = scratch.join("sizes");
+    let o = runner::run_to_file(
+        git(Some(bare)).args(["cat-file", "--batch-check"]),
+        &names(),
+        fs::File::create(&sizes)?,
+        120,
+        stop,
+    )?;
+    if !o.ok() {
+        bail!(
+            "git could not read the repository's files: {}",
+            o.stderr.trim()
+        );
+    }
+    // One short line per object asked for.
+    let listed = limits::read_to_limit(
+        fs::File::open(&sizes)?,
+        wanted.len() as u64 * 128 + 4096,
+        "object list",
+    )?;
+    let mut size_of = BTreeMap::new();
+    for line in String::from_utf8_lossy(&listed).lines() {
+        let mut f = line.split(' ');
+        if let (Some(oid), Some("blob"), Some(size)) = (f.next(), f.next(), f.next()) {
+            if let Ok(size) = size.parse::<u64>() {
+                size_of.insert(oid.to_string(), size);
+            }
+        }
+    }
+    let mut budget = Budget::new(total);
+    let mut chosen = vec![];
+    let mut over = BTreeSet::new();
+    for (oid, max) in wanted {
+        match size_of.get(*oid) {
+            Some(size) if size <= max && budget.take(*size) => chosen.push(*oid),
+            Some(_) => {
+                over.insert(oid.to_string());
+            }
+            // Missing: left out by the clone's size filter.
+            None => {}
+        }
+    }
+    if chosen.is_empty() {
+        return Ok((BTreeMap::new(), over));
     }
     let out = scratch.join("objects");
     let o = runner::run_to_file(
         git(Some(bare)).args(["cat-file", "--batch"]),
-        format!("{}\n", oids.join("\n")).as_bytes(),
+        format!("{}\n", chosen.join("\n")).as_bytes(),
         fs::File::create(&out)?,
         120,
         stop,
@@ -159,7 +227,12 @@ fn read_objects(
             o.stderr.trim()
         );
     }
-    Ok(batch(&fs::read(&out)?))
+    let raw = limits::read_to_limit(
+        fs::File::open(&out)?,
+        budget.spent() + chosen.len() as u64 * 128 + 4096,
+        "repository's file contents",
+    )?;
+    Ok((batch(&raw), over))
 }
 
 /// A link's target, as a path inside the repository, if it stays inside.
@@ -182,6 +255,74 @@ fn resolve(link: &Path, target: &[u8]) -> Option<PathBuf> {
         }
     }
     Some(out)
+}
+
+/// What following the repository's links added, and what it left out.
+#[derive(Default)]
+struct Followed {
+    /// Links that point outside the repository.
+    outside: Vec<String>,
+    /// Links to the folder they are in or one above it, which would list that
+    /// folder inside itself.
+    loops: Vec<String>,
+    /// Files past `MAX_EXPANDED` that links would have added.
+    dropped: usize,
+}
+
+/// The repository's files, plus each link inside it followed one level: a
+/// link to a file is that file again, a link to a folder every file under it,
+/// up to `MAX_EXPANDED` added files in all. Files are looked up in path order,
+/// so each link costs the files it adds, not a pass over the whole tree.
+fn expand<'a>(
+    entries: &'a [Blob],
+    links: &[&Blob],
+    link_targets: &BTreeMap<String, Vec<u8>>,
+) -> (Vec<(PathBuf, &'a str)>, Followed) {
+    let by_path: BTreeMap<&Path, &str> = entries
+        .iter()
+        .filter(|e| e.mode.starts_with("100"))
+        .map(|e| (e.path.as_path(), e.oid.as_str()))
+        .collect();
+    let mut files: Vec<(PathBuf, &str)> =
+        by_path.iter().map(|(p, o)| (p.to_path_buf(), *o)).collect();
+    let mut followed = Followed::default();
+    let mut added = 0;
+    for link in links {
+        let Some(to) = link_targets
+            .get(&link.oid)
+            .and_then(|t| resolve(&link.path, t))
+        else {
+            followed.outside.push(link.path.display().to_string());
+            continue;
+        };
+        if link.path.starts_with(&to) {
+            followed.loops.push(link.path.display().to_string());
+            continue;
+        }
+        for (path, oid) in by_path
+            .range::<Path, _>((
+                std::ops::Bound::Included(to.as_path()),
+                std::ops::Bound::Unbounded,
+            ))
+            .take_while(|(p, _)| p.starts_with(&to))
+        {
+            if added >= MAX_EXPANDED {
+                followed.dropped += 1;
+                continue;
+            }
+            added += 1;
+            let rest = path.strip_prefix(&to).unwrap_or(path);
+            files.push((
+                if rest.as_os_str().is_empty() {
+                    link.path.clone()
+                } else {
+                    link.path.join(rest)
+                },
+                oid,
+            ));
+        }
+    }
+    (files, followed)
 }
 
 /// How a file is read: in full (configuration, manifests, source) or only its head.
@@ -250,7 +391,21 @@ pub fn check(store: &Store, target: &str, stop: &Cancel) -> Result<Report> {
     if !o.ok() {
         bail!("git could not list the repository: {}", o.stderr.trim());
     }
-    let entries = tree(&fs::read(&listing)?);
+    let mut raw = vec![];
+    fs::File::open(&listing)?
+        .take(MAX_TREE + 1)
+        .read_to_end(&mut raw)?;
+    let tree_cut = raw.len() as u64 > MAX_TREE;
+    if tree_cut {
+        // Keep whole records only.
+        let end = raw[..MAX_TREE as usize]
+            .iter()
+            .rposition(|b| *b == 0)
+            .map_or(0, |i| i + 1);
+        raw.truncate(end);
+    }
+    let entries = tree(&raw);
+    drop(raw);
 
     let mut r = Report::new("Project inspection", target);
     r.coverage.push(format!(
@@ -258,44 +413,59 @@ pub fn check(store: &Store, target: &str, stop: &Cancel) -> Result<Report> {
     ));
     r.coverage.push("Reads the project's files as data: IDE tasks, devcontainers, git attributes, AI-tool settings, MCP servers, instruction files, CI workflows, package scripts, and its own source for code that runs fetched or decoded text on start. Lockfiles and Python and Rust build files are read only in a cloned folder.".into());
 
+    if tree_cut {
+        r.coverage.skip(
+            "Later files in the repository",
+            SkipReason::LimitReached,
+            format!(
+                "The commit's file list was read up to {}.",
+                limits::size(MAX_TREE)
+            ),
+        );
+    }
     // Links inside the repository are followed one level, the way an editor would.
     let links: Vec<&Blob> = entries.iter().filter(|e| e.mode == "120000").collect();
-    let link_targets = read_objects(
+    let (link_targets, _) = read_objects(
         &bare,
         scratch.path(),
-        &links.iter().map(|l| l.oid.as_str()).collect::<Vec<_>>(),
+        &links
+            .iter()
+            .map(|l| (l.oid.as_str(), 4096))
+            .collect::<Vec<_>>(),
+        MAX_READ,
         stop,
     )?;
-    let mut files: Vec<(PathBuf, &str)> = entries
-        .iter()
-        .filter(|e| e.mode.starts_with("100"))
-        .map(|e| (e.path.clone(), e.oid.as_str()))
-        .collect();
-    let mut outside = vec![];
-    for link in &links {
-        let Some(to) = link_targets
-            .get(&link.oid)
-            .and_then(|t| resolve(&link.path, t))
-        else {
-            outside.push(link.path.display().to_string());
-            continue;
-        };
-        for e in entries.iter().filter(|e| e.mode.starts_with("100")) {
-            if e.path == to {
-                files.push((link.path.clone(), &e.oid));
-            } else if let Ok(rest) = e.path.strip_prefix(&to) {
-                files.push((link.path.join(rest), &e.oid));
-            }
-        }
-    }
-    if !outside.is_empty() {
+    let (mut files, followed) = expand(&entries, &links, &link_targets);
+    let shown = |paths: &[String]| {
+        let mut g = archive::Group::default();
+        paths.iter().for_each(|p| g.push(p.clone()));
+        g.evidence().replace('\n', ", ")
+    };
+    if !followed.outside.is_empty() {
         r.coverage.skip(
-            format!("{} links", outside.len()),
+            format!("{} links", followed.outside.len()),
             SkipReason::NotApplicable,
             format!(
                 "Point outside the repository; not followed: {}",
-                outside.join(", ")
+                shown(&followed.outside)
             ),
+        );
+    }
+    if !followed.loops.is_empty() {
+        r.coverage.skip(
+            format!("{} links", followed.loops.len()),
+            SkipReason::NotApplicable,
+            format!(
+                "Point at their own folder or one above it; not followed: {}",
+                shown(&followed.loops)
+            ),
+        );
+    }
+    if followed.dropped > 0 {
+        r.coverage.skip(
+            format!("{} files reached through links", followed.dropped),
+            SkipReason::LimitReached,
+            format!("Links were followed to the first {MAX_EXPANDED} files."),
         );
     }
 
@@ -315,17 +485,31 @@ pub fn check(store: &Store, target: &str, stop: &Cancel) -> Result<Report> {
         }
         wanted.push((path, oid, w));
     }
-    let mut oids: Vec<&str> = wanted.iter().map(|(_, o, _)| *o).collect();
-    oids.sort_unstable();
-    oids.dedup();
-    let blobs = read_objects(&bare, scratch.path(), &oids, stop)?;
+    // Each object once, with the largest size any of its paths may be read at.
+    let mut limit_of: BTreeMap<&str, u64> = BTreeMap::new();
+    for (path, oid, w) in &wanted {
+        let limit = match w {
+            source::Want::Text if !repo::interesting(path) && !path.ends_with("package.json") => {
+                repo::MAX_SOURCE_FILE
+            }
+            _ => MAX_INPUT,
+        };
+        let e = limit_of.entry(oid).or_default();
+        *e = (*e).max(limit);
+    }
+    let oids: Vec<(&str, u64)> = limit_of.into_iter().collect();
+    let (blobs, too_large) = read_objects(&bare, scratch.path(), &oids, MAX_READ, stop)?;
 
     let (mut read, mut missing, mut over) = (0u64, 0, 0);
     let mut project = vec![];
     let mut manifests = 0;
     for (path, oid, w) in wanted {
         let Some(bytes) = blobs.get(oid) else {
-            missing += 1;
+            if too_large.contains(oid) {
+                over += 1;
+            } else {
+                missing += 1;
+            }
             continue;
         };
         let keep = match w {
@@ -360,7 +544,7 @@ pub fn check(store: &Store, target: &str, stop: &Cancel) -> Result<Report> {
         r.coverage.skip(
             format!("{} files", missing + over + skipped),
             SkipReason::LimitReached,
-            "Files over 2 MiB are not downloaded, and source files past the first 5,000 are not read",
+            format!("Files over 2 MiB are not downloaded, source files past the first 5,000 are not read, and files past {} in all are not read", limits::size(MAX_READ)),
         );
     }
     r.coverage.checked(format!("Commit {commit}"));
@@ -419,6 +603,101 @@ mod tests {
         assert_eq!(b["aaaa"], b"abc");
         assert_eq!(b["bbbb"], b"xy");
         assert!(!b.contains_key("dddd"));
+    }
+
+    fn blob(mode: &str, oid: &str, path: &str) -> Blob {
+        Blob {
+            mode: mode.into(),
+            oid: oid.into(),
+            path: PathBuf::from(path),
+        }
+    }
+
+    #[test]
+    fn links_to_the_root_do_not_copy_the_whole_tree() {
+        // P2-10: a link to `.` resolved to the root, so every file was listed again
+        // under each such link: links times files entries.
+        crate::testing::bounded(
+            crate::test_name!("links_to_the_root_do_not_copy_the_whole_tree"),
+            128 << 20,
+            120,
+            || {
+                let mut entries: Vec<Blob> = (0..20_000)
+                    .map(|i| blob("100644", "f", &format!("src/file{i}.js")))
+                    .collect();
+                entries.extend((0..5_000).map(|i| blob("120000", "dot", &format!("l{i}"))));
+                let links: Vec<&Blob> = entries.iter().filter(|e| e.mode == "120000").collect();
+                let targets = BTreeMap::from([("dot".to_string(), b".".to_vec())]);
+                let start = std::time::Instant::now();
+                let (files, followed) = expand(&entries, &links, &targets);
+                assert_eq!(followed.loops.len(), 5_000);
+                assert!(files.len() <= 20_000 + MAX_EXPANDED, "{}", files.len());
+                assert!(start.elapsed() < std::time::Duration::from_secs(20));
+            },
+        );
+    }
+
+    #[test]
+    fn links_to_folders_inside_are_still_followed() {
+        let entries = vec![
+            blob("100644", "t", "config/tasks.json"),
+            blob("100644", "r", "README.md"),
+            blob("120000", "l", ".vscode"),
+        ];
+        let links: Vec<&Blob> = entries.iter().filter(|e| e.mode == "120000").collect();
+        let targets = BTreeMap::from([("l".to_string(), b"config".to_vec())]);
+        let (files, followed) = expand(&entries, &links, &targets);
+        assert!(followed.outside.is_empty() && followed.loops.is_empty());
+        assert!(files
+            .iter()
+            .any(|(p, o)| p == Path::new(".vscode/tasks.json") && *o == "t"));
+        assert_eq!(files.len(), 3);
+    }
+
+    #[test]
+    fn object_reads_stop_at_their_total() {
+        // P2-10: `cat-file --batch` output was written and read whole, and the
+        // total was applied only after every blob was in memory.
+        if !runner::available("git") {
+            return;
+        }
+        crate::testing::bounded(
+            crate::test_name!("object_reads_stop_at_their_total"),
+            48 << 20,
+            120,
+            || {
+                let d = tempfile::tempdir().unwrap();
+                let bare = d.path().join("bare.git");
+                assert!(Command::new("git")
+                    .args(["init", "-q", "--bare"])
+                    .arg(&bare)
+                    .status()
+                    .unwrap()
+                    .success());
+                let mut oids = vec![];
+                for i in 0..40 {
+                    let mut body = format!("{i}\n").into_bytes();
+                    body.resize(1 << 20, b'x');
+                    let o = runner::run_with_input(
+                        git(Some(&bare)).args(["hash-object", "-w", "--stdin"]),
+                        &body,
+                        30,
+                        &runner::cancel(),
+                    )
+                    .unwrap();
+                    assert!(o.ok(), "{}", o.stderr);
+                    oids.push(o.stdout.trim().to_string());
+                }
+                let wanted: Vec<(&str, u64)> =
+                    oids.iter().map(|o| (o.as_str(), MAX_INPUT)).collect();
+                let (blobs, over) =
+                    read_objects(&bare, d.path(), &wanted, 8 << 20, &runner::cancel()).unwrap();
+                let read: usize = blobs.values().map(Vec::len).sum();
+                assert!(read <= 8 << 20, "{read}");
+                assert_eq!(blobs.len() + over.len(), 40);
+                assert!(fs::metadata(d.path().join("objects")).unwrap().len() <= 9 << 20);
+            },
+        );
     }
 
     #[test]
@@ -495,8 +774,11 @@ mod tests {
         .unwrap();
         assert!(o.ok(), "{}", o.stderr);
         let entries = tree(&fs::read(&listing[0]).unwrap());
-        let oids: Vec<&str> = entries.iter().map(|e| e.oid.as_str()).collect();
-        let blobs = read_objects(&bare, d.path(), &oids, &runner::cancel()).unwrap();
+        let oids: Vec<(&str, u64)> = entries
+            .iter()
+            .map(|e| (e.oid.as_str(), MAX_INPUT))
+            .collect();
+        let (blobs, _) = read_objects(&bare, d.path(), &oids, MAX_READ, &runner::cancel()).unwrap();
         assert_eq!(blobs.len(), 2);
         assert!(!bare.join("MUST_NOT_EXIST").exists() && !d.path().join("MUST_NOT_EXIST").exists());
     }
