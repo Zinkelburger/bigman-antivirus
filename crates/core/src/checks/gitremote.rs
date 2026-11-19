@@ -628,11 +628,11 @@ mod tests {
                 entries.extend((0..5_000).map(|i| blob("120000", "dot", &format!("l{i}"))));
                 let links: Vec<&Blob> = entries.iter().filter(|e| e.mode == "120000").collect();
                 let targets = BTreeMap::from([("dot".to_string(), b".".to_vec())]);
-                let start = std::time::Instant::now();
+                let start = crate::testing::cpu_time();
                 let (files, followed) = expand(&entries, &links, &targets);
                 assert_eq!(followed.loops.len(), 5_000);
                 assert!(files.len() <= 20_000 + MAX_EXPANDED, "{}", files.len());
-                assert!(start.elapsed() < std::time::Duration::from_secs(20));
+                assert!(crate::testing::cpu_time() - start < std::time::Duration::from_secs(20));
             },
         );
     }

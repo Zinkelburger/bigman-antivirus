@@ -802,6 +802,17 @@ impl Group {
     }
 }
 
+const FNV_START: u64 = 0xcbf2_9ce4_8422_2325;
+
+/// FNV-1a over `bytes`, continuing from `hash`.
+fn fnv(mut hash: u64, bytes: &[u8]) -> u64 {
+    for b in bytes {
+        hash ^= u64::from(*b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
 pub fn assess(r: &mut Report, listing: &Listing) {
     let mut traversal = Group::default();
     let mut absolute_names = Group::default();
@@ -809,7 +820,10 @@ pub fn assess(r: &mut Report, listing: &Listing) {
     let mut special = Group::default();
     let mut startup = Group::default();
     // Links already seen that leave the archive, by their normalised name.
-    let mut escaping_links = std::collections::HashSet::<String>::new();
+    // Keyed by an FNV-1a hash that a folder name can be extended into one
+    // part at a time, so checking every folder above an entry never rehashes
+    // the part already seen.
+    let mut escaping_links = std::collections::HashMap::<u64, Vec<String>>::new();
     let mut expanded: u64 = 0;
     for e in &listing.entries {
         if e.kind == Kind::File {
@@ -835,18 +849,35 @@ pub fn assess(r: &mut Report, listing: &Listing) {
                     "is a hard link to"
                 };
                 escapes.push(format!("{} {what} {}", e.name, e.target));
-                escaping_links.insert(parts(&e.name).collect::<Vec<_>>().join("/"));
+                let name = parts(&e.name).collect::<Vec<_>>().join("/");
+                escaping_links
+                    .entry(fnv(FNV_START, name.as_bytes()))
+                    .or_default()
+                    .push(name);
             }
         }
         // Each folder above the entry, shortest first, looked up rather than
-        // compared against every link, so a large archive stays linear.
+        // compared against every link, so a large archive stays linear, and
+        // built up one part at a time, so a name with thousands of parts costs
+        // its length, not its length squared.
         if !escaping_links.is_empty() {
             let names: Vec<&str> = parts(&e.name).collect();
-            if let Some(through) = (1..names.len())
-                .map(|n| names[..n].join("/"))
-                .find(|folder| escaping_links.contains(folder))
-            {
-                escapes.push(format!("{} is written through {through}", e.name));
+            let mut folder = String::new();
+            let mut hash = FNV_START;
+            for part in names.iter().take(names.len().saturating_sub(1)) {
+                if !folder.is_empty() {
+                    folder.push('/');
+                    hash = fnv(hash, b"/");
+                }
+                folder.push_str(part);
+                hash = fnv(hash, part.as_bytes());
+                if escaping_links
+                    .get(&hash)
+                    .is_some_and(|names| names.contains(&folder))
+                {
+                    escapes.push(format!("{} is written through {folder}", e.name));
+                    break;
+                }
             }
         }
         match e.kind {
@@ -1273,6 +1304,46 @@ pub(crate) mod tests {
         assert_eq!(l.entries[0].name, long);
         assert_eq!(l.entries[0].content.as_deref(), Some("hello"));
         assert_eq!(l.entries[1].target, format!("../{}", "t".repeat(200)));
+    }
+
+    #[test]
+    fn deep_names_under_an_escaping_link_take_linear_time() {
+        // Every folder above each entry was joined from scratch: a name of 10,000
+        // parts cost 10,000 joins of up to 20 KB, for each such entry.
+        crate::testing::bounded(
+            crate::test_name!("deep_names_under_an_escaping_link_take_linear_time"),
+            256 << 20,
+            30,
+            || {
+                let entry = |name: String, kind: Kind, target: &str| Entry {
+                    name,
+                    kind,
+                    target: target.into(),
+                    mode: 0o644,
+                    size: 0,
+                    content: None,
+                };
+                let mut entries = vec![entry("l".into(), Kind::Symlink, "/tmp")];
+                for i in 0..100 {
+                    entries.push(entry(format!("{}{i}", "a/".repeat(10_000)), Kind::File, ""));
+                }
+                entries.push(entry("l/x".into(), Kind::File, ""));
+                let listing = Listing {
+                    compressed: 1,
+                    entries,
+                    truncated: None,
+                    unread_text: None,
+                };
+                let mut r = Report::new("t", "t");
+                assess(&mut r, &listing);
+                let f = r
+                    .findings
+                    .iter()
+                    .find(|f| f.rule == "archive.link-escape")
+                    .unwrap();
+                assert!(f.evidence.contains("l/x is written through l"));
+            },
+        );
     }
 
     #[test]

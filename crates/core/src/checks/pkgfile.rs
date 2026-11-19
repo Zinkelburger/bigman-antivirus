@@ -1462,10 +1462,10 @@ mod tests {
             30,
             || {
                 let text = "a=(\n".repeat(250_000);
-                let start = std::time::Instant::now();
+                let start = crate::testing::cpu_time();
                 let mut r = Report::new("t", "t");
                 assess_pkgbuild(&mut r, &text, None);
-                assert!(start.elapsed() < std::time::Duration::from_secs(20));
+                assert!(crate::testing::cpu_time() - start < std::time::Duration::from_secs(20));
             },
         );
     }

@@ -1337,6 +1337,9 @@ pub const MAX_DEPTH: usize = 32;
 
 /// Largest file hashed without being read; its first bytes still say what it is.
 const MAX_HASHED: u64 = 1024 * 1024 * 1024;
+/// Bytes hashed that way across one skill or plugin, so 500 large (or sparse)
+/// files are not 500 GiB of hashing.
+const MAX_HASHED_TOTAL: u64 = 4 * 1024 * 1024 * 1024;
 
 /// Reads a skill or plugin folder (or one file) without following links out of it.
 fn read_tree(root: &Path) -> (Vec<Read>, Vec<String>) {
@@ -1347,6 +1350,7 @@ fn read_tree(root: &Path) -> (Vec<Read>, Vec<String>) {
         return (reads, skipped);
     };
     let mut total = 0u64;
+    let mut hashed = 0u64;
     let mut read_one =
         |path: &Path, rel: String, reads: &mut Vec<Read>, skipped: &mut Vec<String>| {
             let meta = match std::fs::metadata(path) {
@@ -1360,6 +1364,15 @@ fn read_tree(root: &Path) -> (Vec<Read>, Vec<String>) {
                 return;
             }
             if meta.len() > MAX_INPUT || total + meta.len() > MAX_UNIT_BYTES {
+                if hashed + meta.len() > MAX_HASHED_TOTAL {
+                    skipped.push(format!(
+                        "{rel}: {} bytes, past the hashing limit of {} for one skill or plugin",
+                        meta.len(),
+                        crate::limits::size(MAX_HASHED_TOTAL)
+                    ));
+                    return;
+                }
+                hashed += meta.len();
                 // Hashed in full so a change is noticed; only the start is kept.
                 match large(path, meta.len()) {
                     Some((sha, head)) => {
@@ -2788,11 +2801,11 @@ mod tests {
                     ));
                     entries.push(archive_entry(format!("s{i}/notes.txt"), Some("x".into())));
                 }
-                let start = std::time::Instant::now();
+                let start = crate::testing::cpu_time();
                 let mut r = Report::new("t", "t");
                 assess_archive(&mut r, &archive_listing(entries));
                 assert!(r.is_incomplete(), "{:?}", r.coverage);
-                assert!(start.elapsed() < std::time::Duration::from_secs(20));
+                assert!(crate::testing::cpu_time() - start < std::time::Duration::from_secs(20));
             },
         );
     }
@@ -2820,11 +2833,11 @@ mod tests {
                     format!("{dir}big.md"),
                     Some("Ordinary words. ".repeat(64 * 1024)),
                 ));
-                let start = std::time::Instant::now();
+                let start = crate::testing::cpu_time();
                 let mut r = Report::new("t", "t");
                 assess_archive_within(&mut r, &archive_listing(entries), 4 << 20);
                 assert!(r.is_incomplete(), "{:?}", r.coverage);
-                assert!(start.elapsed() < std::time::Duration::from_secs(40));
+                assert!(crate::testing::cpu_time() - start < std::time::Duration::from_secs(40));
             },
         );
     }

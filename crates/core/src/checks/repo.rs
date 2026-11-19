@@ -173,17 +173,31 @@ fn line_of(text: &str, needle: &str) -> usize {
 }
 
 fn evidence(f: &File, line: usize, extra: &str) -> String {
-    let shown = f
-        .text
-        .lines()
-        .nth(line.saturating_sub(1))
-        .unwrap_or("")
-        .trim();
+    let shown = f.text.lines().nth(line.saturating_sub(1)).unwrap_or("");
+    evidence_at(f, line, shown, extra)
+}
+
+/// `evidence` for a line the caller already has, without looking it up again.
+fn evidence_at(f: &File, line: usize, shown: &str, extra: &str) -> String {
     format!(
         "{}, line {line}: {}{extra}",
         f.path.display(),
-        crate::model::clean(shown)
+        crate::model::clean(shown.trim())
     )
+}
+
+/// Tasks or MCP servers listed from one file; each is looked up in the file's
+/// text, so a file with thousands of them would cost thousands of passes.
+const MAX_LISTED: usize = 100;
+
+fn listed_limit(r: &mut Report, f: &File, what: &str, total: usize) {
+    if total > MAX_LISTED {
+        r.coverage.skip(
+            format!("{} more {what} in {}", total - MAX_LISTED, f.path.display()),
+            crate::model::SkipReason::LimitReached,
+            format!("The first {MAX_LISTED} were listed."),
+        );
+    }
 }
 
 /// The rules over one project's files. `git_config` is `.git/config`, which git
@@ -201,9 +215,16 @@ pub fn assess(r: &mut Report, files: &[File], git_config: Option<&str>) {
                 .and_then(|v| v.get("tasks").cloned())
                 .and_then(|t| t.as_array().cloned())
             {
-                for t in tasks.iter().filter(|t| {
-                    t.pointer("/runOptions/runOn").and_then(|v| v.as_str()) == Some("folderOpen")
-                }) {
+                let auto: Vec<&serde_json::Value> = tasks
+                    .iter()
+                    .filter(|t| {
+                        t.pointer("/runOptions/runOn").and_then(|v| v.as_str())
+                            == Some("folderOpen")
+                    })
+                    .collect();
+                listed_limit(r, f, "tasks that run on open", auto.len());
+                let at = line_of(&f.text, "folderOpen");
+                for t in auto.into_iter().take(MAX_LISTED) {
                     let label = t.get("label").and_then(|v| v.as_str()).unwrap_or("a task");
                     let (command, linux) = task_command(t);
                     let command = format!("{command} {linux}");
@@ -232,7 +253,7 @@ pub fn assess(r: &mut Report, files: &[File], git_config: Option<&str>) {
                         } else {
                             format!("Opening this folder in VS Code runs \"{label}\"")
                         },
-                        evidence(f, line_of(&f.text, "folderOpen"), &extra),
+                        evidence(f, at, &extra),
                         "Read the task before opening the folder in a trusted window; VS Code asks only once per folder. Fake job interviews use exactly this: opening the project is the attack.",
                     );
                 }
@@ -287,7 +308,7 @@ pub fn assess(r: &mut Report, files: &[File], git_config: Option<&str>) {
                         "repo.git-filter",
                         Severity::Review,
                         "The project names a git filter that runs on checkout or commit",
-                        evidence(f, i + 1, ""),
+                        evidence_at(f, i + 1, line, ""),
                         "A filter runs only if your git configuration defines it; check no setup script asks you to add one you have not read.",
                     );
                 }
@@ -318,17 +339,23 @@ pub fn assess(r: &mut Report, files: &[File], git_config: Option<&str>) {
                 .and_then(|v| v.get("mcpServers").or_else(|| v.get("servers")).cloned())
                 .and_then(|s| s.as_object().cloned())
             {
-                for (server, spec) in servers {
+                let starting: Vec<(&String, &serde_json::Value)> = servers
+                    .iter()
+                    .filter(|(_, spec)| {
+                        spec.get("command")
+                            .and_then(|c| c.as_str())
+                            .is_some_and(|c| !c.is_empty())
+                    })
+                    .collect();
+                listed_limit(r, f, "MCP servers", starting.len());
+                for (server, spec) in starting.into_iter().take(MAX_LISTED) {
                     let command = spec.get("command").and_then(|c| c.as_str()).unwrap_or("");
-                    if command.is_empty() {
-                        continue;
-                    }
                     let args = spec.get("args").map(|a| a.to_string()).unwrap_or_default();
                     r.add(
                         "repo.mcp-server",
                         Severity::Review,
                         &format!("The project configures an MCP server \"{server}\" that starts a program"),
-                        evidence(f, line_of(&f.text, &server), &format!("\ncommand: {} {}", crate::model::clean(command), crate::model::clean(&args))),
+                        evidence(f, line_of(&f.text, server), &format!("\ncommand: {} {}", crate::model::clean(command), crate::model::clean(&args))),
                         "AI tools start project MCP servers on their own. Check the package and pin its version before allowing it.",
                     );
                 }
@@ -1040,6 +1067,48 @@ pub fn repo_check(dir: &Path) -> Result<Report> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn many_findings_in_one_file_take_linear_time() {
+        // Each .gitattributes finding looked its line up from the top again, and
+        // each auto-run task or MCP server searched the whole file for itself.
+        crate::testing::bounded(
+            crate::test_name!("many_findings_in_one_file_take_linear_time"),
+            512 << 20,
+            30,
+            || {
+                let attributes = "x filter=evil\n".repeat(200_000);
+                let servers: Vec<String> = (0..20_000)
+                    .map(|i| format!("\"s{i}\": {{\"command\": \"npx\", \"args\": [\"x{i}\"]}}"))
+                    .collect();
+                let mcp = format!(
+                    "{{\"padding\": \"{}\", \"mcpServers\": {{{}}}}}",
+                    "p".repeat(4 << 20),
+                    servers.join(",\n")
+                );
+                let files = [
+                    File {
+                        path: ".gitattributes".into(),
+                        text: attributes,
+                    },
+                    File {
+                        path: ".mcp.json".into(),
+                        text: mcp,
+                    },
+                ];
+                let mut r = Report::new("t", "t");
+                assess(&mut r, &files, None);
+                assert!(
+                    r.findings
+                        .iter()
+                        .filter(|f| f.rule == "repo.mcp-server")
+                        .count()
+                        <= MAX_LISTED
+                );
+                assert!(r.is_incomplete());
+            },
+        );
+    }
 
     #[test]
     fn links_to_one_large_file_are_charged_what_is_read() {

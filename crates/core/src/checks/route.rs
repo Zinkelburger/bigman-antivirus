@@ -114,6 +114,10 @@ pub fn inspect_any(store: &Store, target: &str, stop: &Cancel) -> Result<Report>
     // Local files run in a child when the daemon asked for it; URLs are fetched
     // by bounded tools (curl, git) and stay here.
     if !target.starts_with("https://") {
+        // A pipe or device named like an archive would block or never end.
+        if fs::metadata(target).is_ok_and(|m| !m.is_file() && !m.is_dir()) {
+            anyhow::bail!("{target} is not a regular file or folder; it was not read.");
+        }
         if let Some(r) = isolated::run(store, isolated::Job::Any, target, inspector.label(), stop) {
             return r;
         }

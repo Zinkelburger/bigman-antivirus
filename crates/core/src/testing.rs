@@ -105,6 +105,18 @@ pub fn bounded(test: &str, peak: usize, cpu_seconds: u64, body: impl FnOnce()) {
     );
 }
 
+/// Processor time this process has used, user and system: what a work bound
+/// is checked against, since wall time on a loaded machine says little.
+pub fn cpu_time() -> std::time::Duration {
+    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+    unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) };
+    let t = |v: libc::timeval| {
+        std::time::Duration::from_secs(v.tv_sec as u64)
+            + std::time::Duration::from_micros(v.tv_usec as u64)
+    };
+    t(usage.ru_utime) + t(usage.ru_stime)
+}
+
 /// The name `bounded` needs for the calling test function.
 #[macro_export]
 macro_rules! test_name {
