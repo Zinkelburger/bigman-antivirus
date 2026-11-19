@@ -66,6 +66,7 @@ EXPORT = "/home/{}/.local/state/bigman/export"
 CHECK_PATH = "/usr/local/libexec/bigman-wazuh/bigman-heartbeat-check"
 SECRET = "/var/lib/bigman-test-root-only.jsonl"
 WORK = "/tmp/bigman-test"  # inside the agent container
+LOGTEST_MAX = 30000
 
 
 def log(msg):
@@ -447,11 +448,14 @@ def main(argv):
     carol_late = variant(first_event, "new-file-late", CAROL)
     while_stopped = variant(first_event, "while-agent-stopped")
     side_want = classify(first_event)
+    # A heartbeat in the exporter's shape, so the heartbeat check sees alice reporting.
     check_heartbeat = {"bigman": {"schema": "bigman.event/1", "kind": "heartbeat",
                                   "id": "bigman-wazuh-test:heartbeat-for-check", "at": "2026-11-19T14:00:00Z",
                                   "host": "bigman-test-laptop", "user": "alice", "uid": 1000, "version": "0.2.0",
-                                  "interval_secs": 300, "uptime_secs": 60, "managed": False, "checks": {},
-                                  "sources": [], "last_event_id": 0}}
+                                  "store_id": "0000000000000000", "summary": "Bigman is running",
+                                  "interval_secs": 300, "uptime_secs": 60, "managed": False,
+                                  "checks": {"check_updates": True}, "export": {"journald": True, "file": True,
+                                  "min_severity": "info", "evidence": "full"}, "sources": [], "last_event_id": 1}}
 
     lab = Lab(args.wazuh_version, args.keep)
 
@@ -467,13 +471,18 @@ def main(argv):
         lab.install_pack()
 
         # wazuh-logtest: the rule for every record, including those that make no alert.
+        # Very long records are left to the agent path: wazuh-logtest wraps each
+        # line in a JSON request, and near 60,000 bytes it returns no result.
+        short = [(l, r) for l, r in zip(lines, records) if len(l.encode()) <= LOGTEST_MAX]
         for label, prefix in (("file", ""), ("journald", "Nov 19 14:00:00 bigman-test-laptop bigman[4242]: ")):
-            got = lab.logtest(lines, prefix)
-            for rec, g in zip(records, got):
+            got = lab.logtest([l for l, _ in short], prefix)
+            for (_, rec), g in zip(short, got):
                 rid = rec["bigman"]["id"]
                 if g != expect[rid]:
                     failures.append("logtest (%s form) %s: got %s, expected %s" % (label, rid, g, expect[rid]))
-        log("wazuh-logtest: %d records checked in both forms" % len(records))
+        log("wazuh-logtest: %d records checked in both forms%s" % (
+            len(short), "" if len(short) == len(lines) else
+            "; %d longer than %d bytes checked only through the agent" % (len(lines) - len(short), LOGTEST_MAX)))
 
         log("starting agent %s" % lab.agent)
         lab.start_agent()

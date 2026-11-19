@@ -39,8 +39,7 @@ SEVERITY = {
     ("3", "true"): (117316, 12),
 }
 
-LIFECYCLE = {"heartbeat": (117360, 0), "started": (117361, 3), "stopped": (117362, 3)}
-KNOWN_KINDS = {"event", "heartbeat", "started", "stopped", "settings_changed"}
+KNOWN_KINDS = {"event", "heartbeat", "started", "stopped", "settings_changed", "source_changed", "test"}
 
 
 def wazuh_value(value):
@@ -74,13 +73,33 @@ def classify(record):
         return (117303, 3)
     if kind not in KNOWN_KINDS:
         return (117366, 3)
-    if kind in LIFECYCLE:
-        return LIFECYCLE[kind]
+    if kind == "heartbeat":
+        return (117360, 0)
+    if kind == "test":
+        return (117385, 3)
+    if kind == "started":
+        previous = b.get("previous")
+        if isinstance(previous, dict) and "clean" in previous and wazuh_value(previous["clean"]) == "false":
+            return (117365, 5)
+        return (117361, 3)
+    if kind == "stopped":
+        return (117367, 5) if get("reason") == "error" else (117362, 3)
     if kind == "settings_changed":
-        to = get("to")
-        if to is None:
-            return (117303, 3)
-        return (117364, 7) if to == "false" else (117363, 3)
+        lowered = get("lowered")
+        if lowered == "true":
+            return (117364, 7)
+        if lowered == "false":
+            return (117363, 3)
+        return (117303, 3)
+    if kind == "source_changed":
+        ok, off = get("ok"), get("off")
+        if off == "true":
+            return (117382, 5)
+        if off == "false" and ok == "true":
+            return (117380, 3)
+        if off == "false" and ok == "false":
+            return (117381, 7)
+        return (117303, 3)
     # kind == "event"
     key = (get("level"), get("first_seen"))
     if key not in SEVERITY:
