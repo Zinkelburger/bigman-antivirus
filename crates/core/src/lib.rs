@@ -8,6 +8,7 @@ pub mod ipc;
 pub mod model;
 pub mod notify;
 pub mod platform;
+pub mod policy;
 pub mod rules;
 pub mod runner;
 pub mod sources;
