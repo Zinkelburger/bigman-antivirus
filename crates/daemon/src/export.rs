@@ -219,6 +219,13 @@ impl Exporter {
     /// Sends everything after `cursor` to one sink, until it is all sent, the
     /// sink fails or `deadline` passes. `saved` is called after each batch the
     /// sink took. Returns how many records went out.
+    ///
+    /// Records leave in the order things happened: each queued record (started,
+    /// stopped, settings changed, a closing) keeps the newest timeline entry
+    /// there was when it was queued, and every entry up to that one is sent
+    /// before it. So `stopped` follows the last entry of its run, `started`
+    /// comes before the first entry of the next, and a closing follows the
+    /// entry it covers.
     fn deliver(
         &self,
         db: &Db,
@@ -229,30 +236,46 @@ impl Exporter {
         saved: &mut dyn FnMut(&Cursor),
     ) -> Result<usize> {
         let mut sent = 0;
-        // Lifecycle records first: started, stopped, settings changed.
         while Instant::now() < deadline {
-            let rows = db.export_after(cursor.records, BATCH)?;
-            let Some(&(last, _)) = rows.last() else { break };
-            let batch: Vec<(i64, Record)> = rows
-                .into_iter()
-                .filter_map(|(id, line)| Record::from_line(&line).ok().map(|r| (id, r)))
+            let queued = db.queued_after(cursor.records, BATCH)?;
+            // Queued records whose entries have all gone out, in a run.
+            let ready: Vec<(i64, Record)> = queued
+                .iter()
+                .take_while(|q| q.after_event <= cursor.events)
+                .filter_map(|q| Record::from_line(&q.line).ok().map(|r| (q.id, r)))
                 .collect();
-            let records: Vec<Record> = batch.iter().map(|(_, r)| r.clone()).collect();
-            match sink.send(&records) {
-                Ok(()) => cursor.records = last,
-                Err(Partial { sent: n, error }) => {
-                    cursor.records = batch[n].0 - 1;
-                    saved(cursor);
-                    return Err(error);
+            let ready_through = queued
+                .iter()
+                .take_while(|q| q.after_event <= cursor.events)
+                .last()
+                .map(|q| q.id);
+            if let Some(last) = ready_through {
+                let records: Vec<Record> = ready.iter().map(|(_, r)| r.clone()).collect();
+                match sink.send(&records) {
+                    Ok(()) => cursor.records = last,
+                    Err(Partial { sent: n, error }) => {
+                        cursor.records = ready[n].0 - 1;
+                        saved(cursor);
+                        return Err(error);
+                    }
                 }
+                sent += records.len();
+                saved(cursor);
+                continue;
             }
-            sent += records.len();
-            saved(cursor);
-        }
-        while Instant::now() < deadline {
-            let events = db.events_after(cursor.events, BATCH)?;
+            // Entries up to the next queued record, or all of them.
+            let through = queued.first().map_or(i64::MAX, |q| q.after_event);
+            let events = db.events_between(cursor.events, through, BATCH)?;
             let Some(last) = events.last().map(|e| e.id) else {
-                break;
+                match queued.first() {
+                    // Entries it waits for are gone (the store was trimmed):
+                    // nothing is left to send before it.
+                    Some(q) => {
+                        cursor.events = cursor.events.max(q.after_event);
+                        continue;
+                    }
+                    None => break,
+                }
             };
             let batch: Vec<(i64, Record)> = events
                 .iter()
@@ -723,11 +746,12 @@ mod tests {
             })
             .unwrap_err();
         assert_eq!(error.to_string(), "full");
-        assert_eq!(sink.got, ["Bigman stopped (signal)", "a", "b"]);
-        // "c" (id 4) is the first not taken: everything before it is done,
+        // The stop was queued after every entry, so it waits for them.
+        assert_eq!(sink.got, ["a", "b", "c"]);
+        // "d" (id 5) is the first not taken: everything before it is done,
         // including the Info entry that was skipped on purpose.
-        assert_eq!((cursor.records, cursor.events), (1, 3));
-        assert!(saves >= 2, "the position is saved as it moves");
+        assert_eq!((cursor.records, cursor.events), (0, 4));
+        assert!(saves >= 1, "the position is saved as it moves");
 
         sink.room = 10;
         let sent = exporter
@@ -736,10 +760,70 @@ mod tests {
         assert_eq!(sent, 2);
         assert_eq!(
             sink.got,
-            ["Bigman stopped (signal)", "a", "b", "c", "d"],
+            ["a", "b", "c", "d", "Bigman stopped (signal)"],
             "nothing lost, nothing twice"
         );
-        assert_eq!(cursor.events, 5);
+        assert_eq!((cursor.records, cursor.events), (1, 5));
+    }
+
+    #[test]
+    fn entries_and_queued_records_leave_in_the_order_they_happened() {
+        let d = tempfile::tempdir().unwrap();
+        let db = Db::open(&d.path().join("bigman.db")).unwrap();
+        let exporter = Exporter::new(&db).unwrap();
+        let settings = ExportSettings::default();
+        let queue = |reason: &str| {
+            db.queue_export(100, |n| {
+                Record::stopped(&exporter.identity, n as u64, 100, reason).to_line()
+            })
+            .unwrap();
+        };
+        queue("first");
+        record(&db, "a", Severity::Info);
+        record(&db, "b", Severity::High);
+        queue("second");
+        queue("third");
+        record(&db, "c", Severity::Review);
+        queue("last");
+        let mut cursor = Cursor {
+            target: "t".into(),
+            events: 0,
+            records: 0,
+        };
+        let mut sink = Flaky {
+            room: 100,
+            got: vec![],
+        };
+        let far = Instant::now() + Duration::from_secs(5);
+        let sent = exporter
+            .deliver(&db, &mut sink, &mut cursor, &settings, far, &mut |_| {})
+            .unwrap();
+        assert_eq!(sent, 7);
+        assert_eq!(
+            sink.got,
+            [
+                "Bigman stopped (first)",
+                "a",
+                "b",
+                "Bigman stopped (second)",
+                "Bigman stopped (third)",
+                "c",
+                "Bigman stopped (last)"
+            ]
+        );
+        // A sink that fails between them resumes in the same order.
+        let mut cursor = Cursor {
+            target: "t".into(),
+            events: 0,
+            records: 0,
+        };
+        let mut got = vec![];
+        for room in [2, 1, 3, 100] {
+            let mut sink = Flaky { room, got: vec![] };
+            let _ = exporter.deliver(&db, &mut sink, &mut cursor, &settings, far, &mut |_| {});
+            got.extend(sink.got);
+        }
+        assert_eq!(got, sink.got, "the same order, nothing lost or repeated");
     }
 
     #[test]

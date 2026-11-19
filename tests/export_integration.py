@@ -135,6 +135,15 @@ with tempfile.TemporaryDirectory(prefix='bigman-export-', dir=runtime) as work:
         out = [l['bigman'] for l in lines() if 'bigman' in l]
         return [r for r in out if kind is None or r['kind'] == kind]
 
+    def store_event_ids():
+        """Every entry in the store, read directly while bigmand is stopped."""
+        import sqlite3
+        db = sqlite3.connect(f"file:{state / 'bigman.db'}?mode=ro", uri=True)
+        try:
+            return {row[0] for row in db.execute('SELECT id FROM events')}
+        finally:
+            db.close()
+
     def all_event_ids():
         events = ask({'type': 'events', 'since': 0, 'until': None, 'sources': [], 'limit': 20000})['value']
         return sorted(e['id'] for e in events)
@@ -227,6 +236,8 @@ with tempfile.TemporaryDirectory(prefix='bigman-export-', dir=runtime) as work:
         reopened = wait_for('the item_reopened record', lambda: next((r for r in records('item_reopened') if r['key'] == first['key']), None))
         assert (reopened['verb'], reopened['by'], reopened['through_event_id']) == ('reopen', me, first['event_id']), reopened
         assert reopened['summary'].startswith(f'Reopened by {me}, review taken back: '), reopened
+        order = [r['id'] for r in records()]
+        assert order.index(first['id']) < order.index(closed['id']) < order.index(reopened['id']), 'a closing before its entry'
         wait_for('the journal copies', lambda: {closed['id'], reopened['id']} <= {r['id'] for _, r in drain()})
         f = next(f for f, r in drain() if r['id'] == closed['id'])
         assert f['BIGMAN_KIND'] == b'item_closed' and f['PRIORITY'] == b'6' and 'BIGMAN_SEVERITY' not in f, f
@@ -250,11 +261,24 @@ with tempfile.TemporaryDirectory(prefix='bigman-export-', dir=runtime) as work:
         # A clean stop is a record; a restart resumes without loss or repeats.
         stopped = bigman('daemon', 'stop')
         assert daemon.wait(timeout=30) == 0
-        assert records()[-1]['kind'] == 'stopped' and records()[-1]['reason'] == 'request', records()[-1]
+        # Records leave in the order things happened: every entry recorded in this
+        # run (whatever this machine's own listeners and connections added) is
+        # sent before `stopped`, which is the run's last record.
+        run = records()
+        assert run[-1]['kind'] == 'stopped' and run[-1]['reason'] == 'request', run[-1]
+        stored = store_event_ids()
+        before_stop = {r['event_id'] for r in run[:-1] if r['kind'] == 'event'}
+        assert {i for i in stored if i >= first['event_id']} <= before_stop, 'an entry of the run came after stopped'
+        last_of_run = max(stored)
         start()
         second = download('Second.pdf.desktop')
         started = wait_for('the started record', lambda: records('started'))
         assert started[-1]['previous']['clean'] is True, started[-1]
+        # `started` is the first record of the new run: its entries all follow it.
+        after = records()
+        at_start = next(i for i, r in enumerate(after) if r['id'] == started[-1]['id'])
+        assert all(r['event_id'] > last_of_run for r in after[at_start:] if r['kind'] == 'event'), 'an old entry after started'
+        assert all(r['event_id'] <= last_of_run for r in after[:at_start] if r['kind'] == 'event'), 'a new entry before started'
         sent = [r['event_id'] for r in records('event')]
         assert len(sent) == len(set(sent)), 'no entry twice after a clean restart'
         assert sent == sorted(sent), 'in order'

@@ -20,7 +20,8 @@ reopen: boolean,
  */
 by: string, 
 /**
- * The newest entry id the closing covered (0 for a reopening).
+ * The newest entry id the closing covered; for a reopening, the newest
+ * entry it opened again (0 in reopenings recorded before that was kept).
  */
 through: number, 
 /**

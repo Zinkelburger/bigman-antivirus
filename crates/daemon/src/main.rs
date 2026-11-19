@@ -63,21 +63,20 @@ fn run() -> Result<()> {
     }
     // Read before the heartbeat source runs and records this start.
     let previous = export::previous_stop(&daemon.timeline.db);
-    let mut collectors = timeline::start(
-        &daemon,
-        sources::linux_sources(stop.clone()),
-        Box::new(NotifySend),
-        &stop,
-    );
+    // `started` is queued before any source runs, so it is the first record of
+    // this run in every export sink (entries left from before go out ahead of it).
+    let sources = sources::linux_sources(stop.clone());
+    timeline::register(&daemon, &sources);
+    daemon
+        .exporter
+        .started(&daemon.timeline, daemon.started, previous);
+    let mut collectors = timeline::start(&daemon, sources, Box::new(NotifySend), &stop);
     let (store, halt) = (daemon.store.clone(), stop.clone());
     collectors.push(
         std::thread::Builder::new()
             .name("canary monitor".into())
             .spawn(move || canary::supervise(&store, &halt))?,
     );
-    daemon
-        .exporter
-        .started(&daemon.timeline, daemon.started, previous);
     collectors.push(export::start(&daemon, &stop));
     eprintln!("bigmand: listening on {}", socket.path.display());
     let served = server::serve(&socket, daemon.clone(), &stop);

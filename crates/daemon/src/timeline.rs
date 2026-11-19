@@ -391,6 +391,16 @@ fn wait(stop: &Cancel, duration: Duration) -> bool {
 }
 
 /// Starts every source and the notification and housekeeping thread.
+/// Lists `sources` among the statuses, as not having run yet, before any of
+/// them collects: the `started` export record carries this list and is queued
+/// before the first entry of the run.
+pub fn register(daemon: &Daemon, sources: &[Box<dyn Source>]) {
+    for source in sources {
+        daemon.timeline.set_status(source.name(), None, None);
+        daemon.timeline.fresh.lock().unwrap().insert(source.name());
+    }
+}
+
 pub fn start(
     daemon: &Arc<Daemon>,
     sources: Vec<Box<dyn Source>>,
@@ -400,9 +410,8 @@ pub fn start(
     let notifier: Arc<dyn Notifier> = Arc::from(notifier);
     *daemon.timeline.notifier.lock().unwrap() = Some(notifier.clone());
     let mut threads = vec![];
+    register(daemon, &sources);
     for mut source in sources {
-        daemon.timeline.set_status(source.name(), None, None);
-        daemon.timeline.fresh.lock().unwrap().insert(source.name());
         let (daemon, stop) = (daemon.clone(), stop.clone());
         // Named, so a stop that has to leave one behind can say which.
         let thread = std::thread::Builder::new()

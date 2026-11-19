@@ -14,6 +14,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0002_traffic.sql"),
     include_str!("migrations/0003_export.sql"),
     include_str!("migrations/0004_attention.sql"),
+    include_str!("migrations/0005_export_order.sql"),
 ];
 
 /// A table each migration from 3 on creates, checked whenever the store opens.
@@ -110,6 +111,26 @@ fn item_last(conn: &Connection, source: SourceId, key: &str) -> Result<Option<i6
         params![source.as_str(), key],
         |r| r.get(0),
     )?)
+}
+
+/// A queued export record, as `Db::queued_after` reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Queued {
+    pub id: i64,
+    /// The newest event when it was queued: events up to this one go out first.
+    pub after_event: i64,
+    pub line: String,
+}
+
+/// A new row in the export queue, its line filled in by the caller, with the
+/// newest event now.
+fn insert_queued(conn: &Connection, at: u64) -> Result<i64> {
+    conn.execute(
+        "INSERT INTO export_outbox (at, line, after_event)
+         VALUES (?1, '', (SELECT coalesce(max(id), 0) FROM events))",
+        [at as i64],
+    )?;
+    Ok(conn.last_insert_rowid())
 }
 
 /// The newest Review or High entry of an item numbered `through` or lower
@@ -332,12 +353,17 @@ impl Db {
     /// Events numbered after `after`, oldest first: what an export sink has not
     /// had yet. Ids only grow, and every observation including a repeat is a row.
     pub fn events_after(&self, after: i64, limit: u32) -> Result<Vec<Event>> {
+        self.events_between(after, i64::MAX, limit)
+    }
+
+    /// Events numbered after `after` and up to `through`, oldest first.
+    pub fn events_between(&self, after: i64, through: i64, limit: u32) -> Result<Vec<Event>> {
         let conn = self.lock();
         let mut stmt = conn.prepare(
             "SELECT id, at, source, key, rule, severity, summary, evidence, seen_before, first_at, link
-             FROM events WHERE id > ?1 ORDER BY id LIMIT ?2",
+             FROM events WHERE id > ?1 AND id <= ?2 ORDER BY id LIMIT ?3",
         )?;
-        let rows = stmt.query_map(params![after, limit.max(1) as i64], event_from_row)?;
+        let rows = stmt.query_map(params![after, through, limit.max(1) as i64], event_from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -358,15 +384,12 @@ impl Db {
     }
 
     /// Queues one export record. `line` gets the row id, which the record's own
-    /// id is built from, and returns the JSON line to keep.
+    /// id is built from, and returns the JSON line to keep. The newest event at
+    /// this moment is kept with it, so it is sent after every event before it.
     pub fn queue_export(&self, at: u64, line: impl FnOnce(i64) -> String) -> Result<i64> {
         let mut conn = self.lock();
         let tx = conn.transaction()?;
-        tx.execute(
-            "INSERT INTO export_outbox (at, line) VALUES (?1, '')",
-            [at as i64],
-        )?;
-        let id = tx.last_insert_rowid();
+        let id = insert_queued(&tx, at)?;
         tx.execute(
             "UPDATE export_outbox SET line = ?1 WHERE id = ?2",
             params![line(id), id],
@@ -377,11 +400,26 @@ impl Db {
 
     /// Queued export records numbered after `after`, oldest first.
     pub fn export_after(&self, after: i64, limit: u32) -> Result<Vec<(i64, String)>> {
+        Ok(self
+            .queued_after(after, limit)?
+            .into_iter()
+            .map(|q| (q.id, q.line))
+            .collect())
+    }
+
+    /// Queued export records numbered after `after`, oldest first, each with
+    /// the newest event there was when it was queued.
+    pub fn queued_after(&self, after: i64, limit: u32) -> Result<Vec<Queued>> {
         let conn = self.lock();
-        let mut stmt =
-            conn.prepare("SELECT id, line FROM export_outbox WHERE id > ?1 ORDER BY id LIMIT ?2")?;
+        let mut stmt = conn.prepare(
+            "SELECT id, after_event, line FROM export_outbox WHERE id > ?1 ORDER BY id LIMIT ?2",
+        )?;
         let rows = stmt.query_map(params![after, limit.max(1) as i64], |r| {
-            Ok((r.get(0)?, r.get(1)?))
+            Ok(Queued {
+                id: r.get(0)?,
+                after_event: r.get(1)?,
+                line: r.get(2)?,
+            })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -639,11 +677,7 @@ impl Db {
                 };
                 for c in &closings {
                     let item = item_entry(&tx, c.source, &c.key, c.through)?;
-                    tx.execute(
-                        "INSERT INTO export_outbox (at, line) VALUES (?1, '')",
-                        [c.at as i64],
-                    )?;
-                    let id = tx.last_insert_rowid();
+                    let id = insert_queued(&tx, c.at)?;
                     tx.execute(
                         "UPDATE export_outbox SET line = ?1 WHERE id = ?2",
                         params![line(c, item.as_ref(), id), id],
@@ -1536,7 +1570,7 @@ mod tests {
         let path = d.path().join("events.sqlite");
         store_with(&path, 2, &MIGRATIONS[..2]);
         let db = Db::open(&path).unwrap();
-        assert_eq!(db.schema_version().unwrap(), 4);
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
         assert_eq!(db.queue_export(5, |id| format!("record {id}")).unwrap(), 1);
         assert_eq!(db.attention().unwrap(), Attention { open: 1, high: 0 });
     }
@@ -1547,7 +1581,7 @@ mod tests {
         let path = d.path().join("events.sqlite");
         store_with(&path, 3, &MIGRATIONS[..3]);
         let db = Db::open(&path).unwrap();
-        assert_eq!(db.schema_version().unwrap(), 4);
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
         assert_eq!(db.attention().unwrap(), Attention { open: 1, high: 0 });
         db.queue_export(5, |id| format!("record {id}")).unwrap();
     }
