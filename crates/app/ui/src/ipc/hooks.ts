@@ -307,6 +307,15 @@ export function useSetNotifications() {
   });
 }
 
+/** What Bigman sends to a log collector, and how each sink is doing. Changes go through `Action` "export". */
+export function useExport() {
+  return useQuery({
+    queryKey: ["export"],
+    queryFn: () => call({ type: "export" }, "export"),
+    refetchInterval: (query) => poll(10_000)(query),
+  });
+}
+
 /** Answers a previewed package transaction. */
 export function decide(id: string, proceed: boolean) {
   return call({ type: "decide", id, proceed }, "done");
