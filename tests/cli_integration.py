@@ -266,7 +266,9 @@ if sys.argv[1] == 'start': sys.exit(7)
     # computer's own views run alongside and must not report it either way.
     copy = root / 'bigman-fixture-sleep'
     shutil.copy('/usr/bin/sleep', copy)
-    child = subprocess.Popen([str(copy), '60'])
+    # It lives until the test ends it, however long the checks take on a busy
+    # machine, in a process group of its own so ending it reaches nothing else.
+    child = subprocess.Popen([str(copy), 'infinity'], process_group=0)
     try:
         for _ in range(200):
             if os.readlink(f'/proc/{child.pid}/exe') == str(copy): break
@@ -287,7 +289,7 @@ if sys.argv[1] == 'start': sys.exit(7)
         forgotten = run('running', '--forget', key, raw=True)
         assert b'No longer marked as known' in forgotten.stdout, forgotten.stdout
     finally:
-        child.kill(); child.wait()
+        os.killpg(child.pid, signal.SIGKILL); child.wait()
     # A row that is gone cannot be marked from the old report.
     run('running', '--known', seen['id'], key, codes=(2,), raw=True)
     print('PASS: scan mapping, missing scanner, quarantine/restore, nonexecuting inspection, script policy, disposable container, reviewed baseline drift protection, real canary alerts, native boundaries, service preview, private history, hardening preview, apply, refusal and undo, skill approval and change detection, running-system rows marked as known')

@@ -8,8 +8,10 @@ use ts_rs::TS;
 #[ts(export)]
 pub struct Coverage {
     /// Names of the checks that ran to completion.
+    #[serde(serialize_with = "super::clean_texts")]
     pub checked: Vec<String>,
     /// Scope statements: what the checks can and cannot establish.
+    #[serde(serialize_with = "super::clean_texts")]
     pub notes: Vec<String>,
     pub skipped: Vec<Skipped>,
 }
@@ -17,9 +19,11 @@ pub struct Coverage {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
 #[ts(export)]
 pub struct Skipped {
+    #[serde(serialize_with = "super::clean_text")]
     pub what: String,
     pub why: SkipReason,
     /// Verbatim detail from the tool or OS, shown as evidence.
+    #[serde(serialize_with = "super::clean_text")]
     pub detail: String,
 }
 

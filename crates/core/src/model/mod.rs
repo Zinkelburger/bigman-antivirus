@@ -1,8 +1,10 @@
 mod coverage;
 mod event;
+mod redact;
 mod traffic;
 pub use coverage::{Coverage, SkipReason, Skipped};
 pub use event::{Event, Link, Observation, Sample, SampleSeries, SourceId, Unread, ALL_SOURCES};
+pub use redact::redact;
 pub use traffic::{Flow, FlowSample, ProgramSeries, ProgramTotal, TrafficReport};
 
 use serde::{Deserialize, Serialize};
@@ -22,11 +24,17 @@ pub enum Severity {
 pub struct Finding {
     pub rule: String,
     pub severity: Severity,
+    #[serde(serialize_with = "clean_text")]
     pub summary: String,
+    #[serde(serialize_with = "clean_text")]
     pub evidence: String,
     pub action: String,
     /// A command the action refers to, shown as copyable machine text. Never run.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "clean_option"
+    )]
     #[ts(optional)]
     pub command: Option<String>,
 }
@@ -37,11 +45,14 @@ pub struct Report {
     pub id: String,
     pub created: u64,
     pub kind: String,
+    #[serde(serialize_with = "clean_text")]
     pub subject: String,
     pub sha256: Option<String>,
     pub findings: Vec<Finding>,
     pub coverage: Coverage,
+    #[serde(serialize_with = "clean_texts")]
     pub errors: Vec<String>,
+    #[serde(serialize_with = "clean_text")]
     pub details: String,
     /// Present only on history summaries, which are shortened: open the report by
     /// id for full evidence.
@@ -76,7 +87,17 @@ pub fn now() -> u64 {
         .unwrap_or_default()
         .as_secs()
 }
+/// Evidence as it is stored, shown and sent: control and direction-changing
+/// characters escaped, and secrets (tokens, passwords in URLs, credential
+/// headers, private keys, `TOKEN=value`) replaced by a marker that keeps their
+/// prefix and length (`redact`). Every free-text field of a report and a
+/// timeline event passes through it when it is serialized, so the store, the
+/// daemon's answers and anything exported from them get the same treatment.
 pub fn clean(s: &str) -> String {
+    redact(&escape(s)).into_owned()
+}
+
+fn escape(s: &str) -> String {
     s.chars()
         .flat_map(|c| {
             if (c.is_control() && c != '\n' && c != '\t') || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
@@ -86,6 +107,25 @@ pub fn clean(s: &str) -> String {
             }
         })
         .collect()
+}
+
+/// `serialize_with` for free-text fields: written cleaned (`clean`).
+pub(crate) fn clean_text<S: serde::Serializer>(s: &str, ser: S) -> Result<S::Ok, S::Error> {
+    ser.serialize_str(&clean(s))
+}
+
+pub(crate) fn clean_texts<S: serde::Serializer>(v: &[String], ser: S) -> Result<S::Ok, S::Error> {
+    ser.collect_seq(v.iter().map(|s| clean(s)))
+}
+
+pub(crate) fn clean_option<S: serde::Serializer>(
+    v: &Option<String>,
+    ser: S,
+) -> Result<S::Ok, S::Error> {
+    match v {
+        Some(s) => ser.serialize_some(&clean(s)),
+        None => ser.serialize_none(),
+    }
 }
 
 impl Report {
@@ -164,7 +204,11 @@ impl Report {
         for f in &self.findings {
             out.push_str(&format!(
                 "\n[{:?}] {} ({})\n{}\nNext: {}\n",
-                f.severity, f.summary, f.rule, f.evidence, f.action
+                f.severity,
+                clean(&f.summary),
+                f.rule,
+                clean(&f.evidence),
+                f.action
             ));
         }
         for e in &self.errors {
@@ -173,13 +217,13 @@ impl Report {
         for s in &self.coverage.skipped {
             out.push_str(&format!(
                 "\nNot checked: {} ({:?}) {}\n",
-                s.what,
+                clean(&s.what),
                 s.why,
                 clean(&s.detail)
             ));
         }
         for c in &self.coverage.notes {
-            out.push_str(&format!("\nCoverage: {c}\n"));
+            out.push_str(&format!("\nCoverage: {}\n", clean(c)));
         }
         if !self.details.is_empty() {
             out.push_str(&format!("\nDetails\n{}", clean(&self.details)));

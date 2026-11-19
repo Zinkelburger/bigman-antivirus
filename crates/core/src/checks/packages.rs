@@ -1,12 +1,11 @@
 use crate::{
-    checks::shell,
-    model::{Report, Severity},
+    checks::{archive, shell},
+    model::{Report, Severity, SkipReason},
     store::{digest, read_file, Store, MAX_INPUT},
 };
 use anyhow::{bail, Context, Result};
 use std::{
     fs,
-    io::Read,
     path::{Path, PathBuf},
 };
 
@@ -16,49 +15,74 @@ pub fn packages(store: &Store, path: &Path) -> Result<Report> {
     Ok(r)
 }
 
+/// What an npm package archive's inventory reads: manifests, binding.gyp and
+/// the scripts lifecycle hooks can run.
+const NPM_TEXT: archive::Want = archive::Want {
+    entry: |name| {
+        let file = name.rsplit('/').next().unwrap_or(name);
+        file == "package.json"
+            || file == "binding.gyp"
+            || [".js", ".cjs", ".mjs", ".sh"]
+                .iter()
+                .any(|x| file.ends_with(x) && file.len() > x.len())
+    },
+    names: Vec::new(),
+    max: MAX_INPUT,
+};
+
+/// Entries the search for package.json files looks at in one project.
+const MAX_WALK: usize = 50_000;
+/// Script files that package.json scripts name, read across one project.
+const MAX_SCRIPT_BYTES: u64 = 64 * 1024 * 1024;
+
 /// The package-script inventory, not yet saved.
 pub fn inventory(path: &Path) -> Result<Report> {
     let mut r = Report::new("Package script inventory", path.display());
     r.coverage.push("Reads package manifests and script source as data; never invokes npm, build backends, or lifecycle hooks. Unknown/generated commands remain unresolved.".into());
     if path.extension().is_some_and(|e| e == "tgz" || e == "gz") {
-        let bytes = read_file(path, 32 * MAX_INPUT)?;
-        r.sha256 = Some(digest(&bytes));
-        let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(bytes.as_slice()));
-        let mut total = 0usize;
+        // The archive check's listing, so the same limits apply: decompressed
+        // bytes counted as they come out, long names and kept text capped.
+        let format = archive::format_of(path)
+            .filter(|f| matches!(f, archive::Format::TarGz | archive::Format::Tar))
+            .with_context(|| format!("Not a gzip tar archive: {}", path.display()))?;
+        r.sha256 = Some(archive::file_digest(path)?);
+        let listing = archive::list_with(path, format, &crate::runner::cancel(), &NPM_TEXT)?;
+        if let Some(why) = &listing.truncated {
+            r.coverage.skip(
+                "Later archive entries",
+                SkipReason::LimitReached,
+                why.clone(),
+            );
+        }
+        if let Some(why) = &listing.unread_text {
+            r.coverage.skip(
+                "Text of later entries",
+                SkipReason::LimitReached,
+                why.clone(),
+            );
+        }
         let mut manifests = vec![];
         let mut gyps = vec![];
-        for (i, entry) in archive.entries()?.enumerate() {
-            if i >= 10000 {
-                r.errors.push("Archive entry limit reached".into());
-                break;
-            }
-            let mut e = entry?;
-            if !e.header().entry_type().is_file() {
+        for e in &listing.entries {
+            if e.kind != archive::Kind::File || !(NPM_TEXT.entry)(&e.name) {
                 continue;
             }
-            let p = e.path()?.into_owned();
-            if e.size() > MAX_INPUT {
-                r.errors
-                    .push(format!("Oversized archive member {}", p.display()));
+            let p = PathBuf::from(&e.name);
+            let Some(text) = &e.content else {
+                if e.size > MAX_INPUT {
+                    r.errors
+                        .push(format!("Oversized archive member {}", p.display()));
+                }
                 continue;
-            }
-            let mut b = vec![];
-            e.by_ref().take(MAX_INPUT + 1).read_to_end(&mut b)?;
-            total += b.len();
-            if total > 32 * MAX_INPUT as usize {
-                r.errors.push("Archive expansion limit reached".into());
-                break;
-            }
+            };
+            let b = text.as_bytes();
             if p.file_name().is_some_and(|n| n == "package.json") {
-                manifest(&mut r, &p, &b)?;
+                manifest(&mut r, &p, b)?;
                 manifests.push((p, b));
             } else if p.file_name().is_some_and(|n| n == "binding.gyp") {
                 gyps.push((p, b));
-            } else if p
-                .extension()
-                .is_some_and(|e| ["js", "cjs", "mjs", "sh"].iter().any(|x| e == *x))
-            {
-                source_findings(&mut r, &p, &b);
+            } else {
+                source_findings(&mut r, &p, b);
             }
         }
         for (gyp, text) in &gyps {
@@ -77,6 +101,7 @@ pub fn inventory(path: &Path) -> Result<Report> {
         let root = fs::canonicalize(path)?;
         let mut identity = vec![];
         let mut count = 0;
+        let mut walked = 0usize;
         let mut paths: Vec<PathBuf> = if root.is_file() {
             vec![root.clone()]
         } else {
@@ -87,7 +112,8 @@ pub fn inventory(path: &Path) -> Result<Report> {
                 .filter_entry(|e| {
                     !matches!(e.file_name().to_str(), Some(".git" | "target" | ".venv"))
                 })
-                .take(50000)
+                .take(MAX_WALK)
+                .inspect(|_| walked += 1)
                 .filter_map(|e| match e {
                     Ok(e) if e.file_type().is_file() && e.file_name() == "package.json" => {
                         Some(e.into_path())
@@ -101,8 +127,21 @@ pub fn inventory(path: &Path) -> Result<Report> {
                 .collect()
         };
         paths.sort();
+        let single = root.is_file();
+        // Scripts the manifests name, each read once, within one total.
+        let mut scripts_read = std::collections::BTreeSet::new();
+        let mut script_budget = crate::limits::Budget::new(MAX_SCRIPT_BYTES);
         for p in paths.iter().take(2000) {
-            let b = read_file(p, MAX_INPUT)?;
+            // One unreadable or malformed manifest in a project is named and the
+            // rest are still read; a single file given on its own is the error.
+            let b = match read_file(p, MAX_INPUT) {
+                Ok(b) => b,
+                Err(e) if !single => {
+                    r.errors.push(format!("{e:#}"));
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
             // Paths relative to the project, so the same project hashes the same
             // wherever it is checked out. A single file contributes its name.
             let name = match p.strip_prefix(&root) {
@@ -111,7 +150,13 @@ pub fn inventory(path: &Path) -> Result<Report> {
             };
             identity.extend_from_slice(name.as_encoded_bytes());
             identity.extend_from_slice(&b);
-            manifest(&mut r, p, &b)?;
+            if let Err(e) = manifest(&mut r, p, &b) {
+                if single {
+                    return Err(e);
+                }
+                r.errors.push(format!("{e:#}"));
+                continue;
+            }
             count += 1;
             let value: serde_json::Value = serde_json::from_slice(&b)?;
             let gyp = p.with_file_name("binding.gyp");
@@ -128,8 +173,12 @@ pub fn inventory(path: &Path) -> Result<Report> {
                     }) {
                         let candidate = p.parent().unwrap().join(token.trim_matches(['\'', '"']));
                         if let Ok(c) = fs::canonicalize(candidate) {
-                            if c.starts_with(p.parent().unwrap()) {
+                            if c.starts_with(p.parent().unwrap()) && scripts_read.insert(c.clone())
+                            {
                                 if let Ok(bytes) = read_file(&c, MAX_INPUT) {
+                                    if !script_budget.take(bytes.len() as u64) {
+                                        continue;
+                                    }
                                     identity.extend_from_slice(&bytes);
                                     source_findings(&mut r, &c, &bytes);
                                 }
@@ -142,17 +191,44 @@ pub fn inventory(path: &Path) -> Result<Report> {
         if paths.len() > 2000 {
             r.errors.push("Package manifest limit reached".into());
         }
+        if walked >= MAX_WALK {
+            r.coverage.skip(
+                "Folders past the first 50,000 entries",
+                SkipReason::LimitReached,
+                "package.json files further into the project were not looked for.",
+            );
+        }
+        if script_budget.exhausted() {
+            r.coverage.skip(
+                "Later package scripts",
+                SkipReason::LimitReached,
+                format!(
+                    "Scripts named by package.json were read up to {} in total.",
+                    crate::limits::size(MAX_SCRIPT_BYTES)
+                ),
+            );
+        }
         if count == 0 {
             r.errors.push("No package.json files found. Provide a project, installed dependency tree, or npm .tgz archive.".into());
         }
         if root.is_dir() {
-            let projects: Vec<&Path> = paths
+            let all: Vec<&Path> = paths
                 .iter()
                 .filter(|p| !p.components().any(|c| c.as_os_str() == "node_modules"))
                 .filter_map(|p| p.parent())
-                .take(50)
                 .collect();
-            for project in &projects {
+            let projects = &all[..all.len().min(50)];
+            if all.len() > projects.len() {
+                r.coverage.skip(
+                    format!(
+                        "node_modules/.bin of {} more packages",
+                        all.len() - projects.len()
+                    ),
+                    SkipReason::LimitReached,
+                    "The commands of the first 50 packages in the project were checked.",
+                );
+            }
+            for project in projects {
                 bin_links(&mut r, &root, project);
             }
             if projects
@@ -163,8 +239,18 @@ pub fn inventory(path: &Path) -> Result<Report> {
             }
             let lock = root.join("package-lock.json");
             if lock.exists() {
+                // The lockfile inspector's limit; past it, or unreadable, the
+                // lockfile is named and the rest of the inventory stands.
                 let v: serde_json::Value =
-                    serde_json::from_slice(&read_file(&lock, 32 * MAX_INPUT)?)?;
+                    match read_file(&lock, crate::checks::lockfile::MAX_LOCKFILE)
+                        .and_then(|b| Ok(serde_json::from_slice(&b)?))
+                    {
+                        Ok(v) => v,
+                        Err(e) => {
+                            r.errors.push(format!("{e:#}"));
+                            serde_json::Value::Null
+                        }
+                    };
                 if let Some(pkgs) = v["packages"].as_object() {
                     for (name, meta) in pkgs {
                         if meta["hasInstallScript"] == true
@@ -288,6 +374,20 @@ fn shim_problem(text: &str, bin: &Path, root: &Path) -> Option<String> {
 /// checked, already canonical.
 fn bin_links(r: &mut Report, root: &Path, project: &Path) {
     let bin = project.join("node_modules/.bin");
+    // node_modules (or .bin) may be a link; one that leads out of the project
+    // is not listed, so files elsewhere are never read into a finding.
+    match fs::canonicalize(&bin) {
+        Ok(real) if real.starts_with(root) => {}
+        Ok(real) => {
+            r.coverage.skip(
+                bin.strip_prefix(root).unwrap_or(&bin).display().to_string(),
+                SkipReason::NotApplicable,
+                format!("Links to {}, outside the project; not read", real.display()),
+            );
+            return;
+        }
+        Err(_) => return,
+    }
     let Ok(entries) = fs::read_dir(&bin) else {
         return;
     };
@@ -299,7 +399,8 @@ fn bin_links(r: &mut Report, root: &Path, project: &Path) {
                 || a.join("node_modules/.modules.yaml").is_file()
                 || a.join("pnpm-lock.yaml").is_file()
         });
-    for e in entries.flatten().take(5000) {
+    let mut entries = entries.flatten();
+    for e in entries.by_ref().take(5000) {
         let path = e.path();
         let name = e.file_name().to_string_lossy().into_owned();
         // pnpm also writes Windows shims, which no Linux shell runs.
@@ -343,6 +444,13 @@ fn bin_links(r: &mut Report, root: &Path, project: &Path) {
                 "`npm run` and `npx` run this before any other program of that name. Delete node_modules and install again from the lockfile, and find out what wrote this file.",
             );
         }
+    }
+    if entries.next().is_some() {
+        r.coverage.skip(
+            format!("{} past its first 5,000 commands", bin.display()),
+            SkipReason::LimitReached,
+            "Later commands there were not checked.",
+        );
     }
 }
 
@@ -483,6 +591,65 @@ mod tests {
         let r = packages(&store, &project).unwrap();
         assert!(r.findings.iter().any(|f| f.rule == "package.lifecycle"));
         assert!(!project.join("MUST_NOT_EXIST").exists());
+    }
+
+    #[test]
+    fn an_npm_archive_long_name_is_not_read_into_memory() {
+        // P1-5: inventory read the gzip stream with no cap, and the tar crate read
+        // a long-name entry of any declared size whole.
+        crate::testing::bounded(
+            crate::test_name!("an_npm_archive_long_name_is_not_read_into_memory"),
+            48 << 20,
+            300,
+            || {
+                let d = tempfile::tempdir().unwrap();
+                let path = d.path().join("left-pad-1.3.0.tgz");
+                crate::checks::archive::tests::long_name_tgz(
+                    &path,
+                    &[(
+                        "package/package.json",
+                        br#"{"name":"left-pad","version":"1.3.0"}"#,
+                    )],
+                    3 << 30,
+                    1280 << 20,
+                );
+                let r = inventory(&path).unwrap();
+                assert!(r.is_incomplete());
+                let text = format!("{:?}", r.coverage.skipped);
+                assert!(text.contains("long name"), "{text}");
+            },
+        );
+    }
+
+    #[test]
+    fn a_package_lock_is_read_up_to_the_lockfile_limit() {
+        // It was read up to 256 MiB and parsed whole; past the lockfile
+        // inspector's 32 MiB it is now named, and the rest still stands.
+        crate::testing::bounded(
+            crate::test_name!("a_package_lock_is_read_up_to_the_lockfile_limit"),
+            16 << 20,
+            60,
+            || {
+                let d = tempfile::tempdir().unwrap();
+                fs::write(
+                    d.path().join("package.json"),
+                    r#"{"name":"p","version":"1.0.0","scripts":{"postinstall":"node x.js"}}"#,
+                )
+                .unwrap();
+                fs::File::create(d.path().join("package-lock.json"))
+                    .unwrap()
+                    .set_len(crate::checks::lockfile::MAX_LOCKFILE + 1)
+                    .unwrap();
+                let r = inventory(d.path()).unwrap();
+                assert!(r.is_incomplete());
+                assert!(
+                    r.errors.iter().any(|e| e.contains("package-lock.json")),
+                    "{:?}",
+                    r.errors
+                );
+                assert!(r.findings.iter().any(|f| f.rule == "package.lifecycle"));
+            },
+        );
     }
 
     #[test]

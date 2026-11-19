@@ -263,6 +263,7 @@ fn run(dir: &Path, expected: &Expected) -> BTreeSet<String> {
                 compressed: 1,
                 entries: f.entries,
                 truncated: None,
+                unread_text: None,
             };
             checks::langpkg::assess(&mut r, eco, &listing);
         }

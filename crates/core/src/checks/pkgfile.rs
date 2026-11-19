@@ -7,6 +7,7 @@ use crate::{
         archive::{self, file_digest, Entry, Group, Kind as EntryKind, Want},
         receipt, shell,
     },
+    limits::{self, Budget},
     model::{Report, Severity, SkipReason},
     runner::Cancel,
     store::{read_file, Store, MAX_INPUT},
@@ -23,6 +24,8 @@ use std::{
 
 /// Install scripts and control files are read up to this size.
 const MAX_SCRIPT: u64 = 1024 * 1024;
+/// Files listed from one package, as for archives.
+const MAX_FILES: usize = 100_000;
 /// Script text shown in a finding; the rest is counted.
 const SHOWN_LINES: usize = 60;
 
@@ -389,10 +392,10 @@ fn deb(path: &Path, stop: &Cancel) -> Result<Package> {
         .iter()
         .find(|m| m.0.starts_with("control.tar"))
         .context("The .deb has no control archive")?;
-    for e in archive::list_part(path, control.1, control.2, stop, &DEB_CONTROL)
-        .context("Cannot list the .deb's control archive")?
-        .entries
-    {
+    let control = archive::list_part(path, control.1, control.2, stop, &DEB_CONTROL)
+        .context("Cannot list the .deb's control archive")?;
+    let control_limit = control.truncated.or(control.unread_text);
+    for e in control.entries {
         let Some(text) = e.content else { continue };
         match e.name.trim_start_matches("./") {
             "control" => {
@@ -413,7 +416,7 @@ fn deb(path: &Path, stop: &Cancel) -> Result<Package> {
         .context("The .deb has no data archive")?;
     let listing = archive::list_part(path, data.1, data.2, stop, &NOTHING)
         .context("Cannot list the .deb's data archive")?;
-    p.truncated = listing.truncated;
+    p.truncated = listing.truncated.or(control_limit);
     p.files = listing
         .entries
         .into_iter()
@@ -437,7 +440,7 @@ fn arch(path: &Path, stop: &Cancel) -> Result<Package> {
     let listing = archive::list_with(path, format, stop, &ARCH_META)?;
     let mut p = Package {
         format: "pacman".into(),
-        truncated: listing.truncated,
+        truncated: listing.truncated.or(listing.unread_text),
         ..Default::default()
     };
     for mut e in listing.entries {
@@ -492,6 +495,14 @@ impl Header {
         let size = be32(&intro, 12).unwrap_or(0) as u64;
         if count > 100_000 || size > 64 * 1024 * 1024 {
             bail!("The .rpm header is implausibly large");
+        }
+        // Nothing is allocated for a header the file is too short to hold.
+        let left = file
+            .metadata()?
+            .len()
+            .saturating_sub(file.stream_position()?);
+        if count * 16 + size > left {
+            bail!("The .rpm is damaged: its header runs past the end of the file");
         }
         let mut index = vec![0u8; (count * 16) as usize];
         file.read_exact(&mut index)?;
@@ -634,20 +645,52 @@ fn rpm(path: &Path) -> Result<Package> {
     }
     let modes = h.ints(1030);
     let links = h.strings(1036);
-    let names: Vec<String> = if h.has(1117) {
+    // Each name is a directory plus a base name, and one directory may serve
+    // every file, so names are charged before they are built, not by the header.
+    let mut budget = Budget::new(limits::MAX_NAMES);
+    let mut fits = |len: usize, i: usize, p: &mut Package| {
+        let target = links.get(i).map_or(0, String::len);
+        if i >= MAX_FILES {
+            p.truncated = Some(format!("Stopped after {MAX_FILES} files."));
+            false
+        } else if !budget.take((len + target) as u64) {
+            p.truncated = Some(format!(
+                "Stopped after {} of file names and link targets.",
+                limits::size(limits::MAX_NAMES)
+            ));
+            false
+        } else {
+            true
+        }
+    };
+    let mut names: Vec<String> = vec![];
+    if h.has(1117) {
         let dirs = h.strings(1118);
         let index = h.ints(1116);
-        h.strings(1117)
-            .into_iter()
-            .enumerate()
-            .map(|(i, base)| {
-                let dir = index.get(i).and_then(|d| dirs.get(*d as usize));
-                format!("{}{base}", dir.map(String::as_str).unwrap_or(""))
-            })
-            .collect()
+        for (i, base) in h.strings(1117).into_iter().enumerate() {
+            let dir = match index.get(i) {
+                Some(d) => dirs.get(*d as usize).with_context(|| {
+                    format!(
+                        "The .rpm is damaged: file {} names directory {d} of {}",
+                        i + 1,
+                        dirs.len()
+                    )
+                })?,
+                None => "",
+            };
+            if !fits(dir.len() + base.len(), i, &mut p) {
+                break;
+            }
+            names.push(format!("{dir}{base}"));
+        }
     } else {
-        h.strings(1027)
-    };
+        for (i, name) in h.strings(1027).into_iter().enumerate() {
+            if !fits(name.len(), i, &mut p) {
+                break;
+            }
+            names.push(name);
+        }
+    }
     p.files = names
         .into_iter()
         .enumerate()
@@ -678,21 +721,32 @@ fn arrays(text: &str) -> Vec<(String, Vec<String>)> {
     static START: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?m)^\s*([A-Za-z_][A-Za-z0-9_]*)=\(").expect("valid regex"));
     let mut out = vec![];
+    // Where the last array ended: a match inside it is not an assignment, and
+    // skipping it keeps an unclosed array from being read to the end once per line.
+    let mut done = 0;
     for cap in START.captures_iter(text) {
+        let whole = cap.get(0).unwrap();
+        if whole.start() < done {
+            continue;
+        }
         let name = cap[1].to_string();
-        let body = &text[cap.get(0).unwrap().end()..];
+        let body = &text[whole.end()..];
         let mut words = vec![];
         let mut word = String::new();
         let mut quote = None;
         let mut chars = body.chars();
         let mut comment = false;
+        done = text.len();
         while let Some(c) = chars.next() {
             if comment {
                 comment = c != '\n';
                 continue;
             }
             match (quote, c) {
-                (None, ')') => break,
+                (None, ')') => {
+                    done = text.len() - chars.as_str().len();
+                    break;
+                }
                 (None, '#') if word.is_empty() => comment = true,
                 (None, '\'' | '"') => quote = Some(c),
                 (Some(q), c) if c == q => quote = None,
@@ -843,13 +897,17 @@ fn code(text: &str) -> String {
     });
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
+    // The end of the last value looked at, kept or not, so no part of the text
+    // is scanned for a value's end twice.
+    let mut seen = 0;
     for cap in ASSIGN.captures_iter(text) {
         let m = cap.get(0).expect("whole match");
         let base = cap[1].split('_').next().unwrap_or("");
-        if m.start() < at || !METADATA.contains(&base) {
+        if m.start() < seen || !METADATA.contains(&base) {
             continue;
         }
         let end = value_end(text, m.end());
+        seen = end;
         let value = &text[m.end()..end];
         if value.contains("$(") || value.contains('`') {
             continue;
@@ -875,13 +933,16 @@ pub fn assess_pkgbuild(r: &mut Report, text: &str, install: Option<(&str, &str)>
         r.findings.push(f);
     }
     r.errors.extend(scan.errors);
-    let arrays = arrays(text);
+    // As bash reads it, the last assignment of each array is the one that counts;
+    // that also keeps the pairing below linear in the number of arrays.
+    let arrays: std::collections::BTreeMap<String, Vec<String>> =
+        arrays(text).into_iter().collect();
     let mut skipped = Group::default();
     for (name, sources) in arrays.iter().filter(|(n, _)| n.starts_with("source")) {
         let suffix = &name["source".len()..];
-        for (sums, values) in arrays
+        for (sums, values) in SUMS
             .iter()
-            .filter(|(n, _)| SUMS.iter().any(|s| n.strip_prefix(s) == Some(suffix)))
+            .filter_map(|s| arrays.get_key_value(&format!("{s}{suffix}")))
         {
             for (source, sum) in sources.iter().zip(values) {
                 let signature = [".sig", ".asc", ".sign", ".gpg"]
@@ -925,8 +986,18 @@ fn pkgbuild(path: &Path) -> Result<Report> {
     let install = scalar(&text, "install").map(|i| expand(&text, &i));
     let mut script = None;
     if let Some(name) = &install {
-        let file = path.with_file_name(name.trim_start_matches("./"));
-        match read_file(&file, MAX_SCRIPT) {
+        let file = name.trim_start_matches("./");
+        // makepkg takes the install file from the PKGBUILD's own folder; a name
+        // that leaves it (../x, /etc/x, a/b) is not read, so nothing outside
+        // the folder can be pulled into the report.
+        let result = if file.contains('/') || file == ".." || file.is_empty() {
+            Err(anyhow::anyhow!(
+                "install= names a file outside the PKGBUILD's folder; it was not read."
+            ))
+        } else {
+            read_file(&path.with_file_name(file), MAX_SCRIPT)
+        };
+        match result {
             Ok(b) => {
                 r.coverage.checked(name.clone());
                 script = Some((name.clone(), String::from_utf8_lossy(&b).into_owned()));
@@ -973,7 +1044,15 @@ fn elf_sections(file: &mut File, wanted: &[&str]) -> Result<Vec<(String, Vec<u8>
             le16(&ident, 0x32),
         )
     };
-    if count == 0 || count > 4096 || strndx >= count || entsize < if wide { 64 } else { 40 } {
+    let len = file.metadata()?.len();
+    if count == 0
+        || count > 4096
+        || strndx >= count
+        || entsize < if wide { 64 } else { 40 }
+        || shoff
+            .checked_add(entsize * count)
+            .is_none_or(|end| end > len)
+    {
         bail!("The AppImage's section table is damaged");
     }
     let mut table = vec![0u8; (entsize * count) as usize];
@@ -1003,7 +1082,9 @@ fn elf_sections(file: &mut File, wanted: &[&str]) -> Result<Vec<(String, Vec<u8>
             .and_then(|n| n.split(|b| *b == 0).next())
             .map(|n| String::from_utf8_lossy(n).into_owned())
             .unwrap_or_default();
-        if wanted.contains(&name.as_str()) {
+        // The first section of each name only: sections can share one region,
+        // and each copy would be read and held again.
+        if wanted.contains(&name.as_str()) && !out.iter().any(|(n, _)| *n == name) {
             out.push((name, read(offset, size)?));
         }
     }
@@ -1284,6 +1365,111 @@ mod tests {
         );
     }
 
+    /// An rpm whose `count` file names all join one directory of `dir_len` bytes.
+    fn shared_dir_rpm(path: &Path, count: u32, dir_len: usize, index: u32) {
+        let mut file = vec![0xed, 0xab, 0xee, 0xdb];
+        file.resize(96, 0);
+        file.extend(header(&[]));
+        while file.len() % 8 != 0 {
+            file.push(0);
+        }
+        let mut dir = vec![b'd'; dir_len];
+        dir.insert(0, b'/');
+        dir.push(0);
+        file.extend(header(&[
+            (1000, 6, 1, b"fixture\0".to_vec()),
+            (
+                1116,
+                4,
+                count,
+                vec![0; count as usize * 4]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, b)| if i % 4 == 3 { index as u8 } else { b })
+                    .collect(),
+            ),
+            (1117, 8, count, b"b\0".repeat(count as usize)),
+            (1118, 8, 1, dir),
+        ]));
+        std::fs::write(path, file).unwrap();
+    }
+
+    #[test]
+    fn rpm_names_that_repeat_one_directory_stop_at_a_total() {
+        // P1-4: each name was the directory string again, so a few hundred names
+        // of a large directory needed gigabytes.
+        crate::testing::bounded(
+            crate::test_name!("rpm_names_that_repeat_one_directory_stop_at_a_total"),
+            (crate::limits::MAX_NAMES + (48 << 20)) as usize,
+            60,
+            || {
+                let d = tempfile::tempdir().unwrap();
+                let path = d.path().join("fixture-1.0-1.x86_64.rpm");
+                shared_dir_rpm(&path, 1000, 4 << 20, 0);
+                let p = rpm(&path).unwrap();
+                assert!(p.files.len() < 1000);
+                assert!(p.truncated.unwrap().contains("names"));
+            },
+        );
+    }
+
+    #[test]
+    fn an_rpm_directory_index_out_of_range_is_damage() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("fixture-1.0-1.x86_64.rpm");
+        shared_dir_rpm(&path, 2, 4, 9);
+        let e = rpm(&path).unwrap_err();
+        assert!(format!("{e:#}").contains("damaged"), "{e:#}");
+    }
+
+    #[test]
+    fn a_pkgbuild_install_file_outside_its_folder_is_not_read() {
+        // P2-12: install=../.ssh/id_ed25519 put the key into the report.
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join(".ssh")).unwrap();
+        std::fs::write(
+            d.path().join(".ssh/id_ed25519"),
+            "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n",
+        )
+        .unwrap();
+        let pkg = d.path().join("Downloads");
+        std::fs::create_dir(&pkg).unwrap();
+        for install in [
+            "../.ssh/id_ed25519",
+            "/etc/passwd",
+            "sub/../../.ssh/id_ed25519",
+        ] {
+            std::fs::write(
+                pkg.join("PKGBUILD"),
+                format!("pkgname=fixture\ninstall={install}\n"),
+            )
+            .unwrap();
+            let r = pkgbuild(&pkg.join("PKGBUILD")).unwrap();
+            let json = serde_json::to_string(&r).unwrap();
+            assert!(!json.contains("b3BlbnNzaC1rZXktdjEAAAAA"), "{json}");
+            assert!(!json.contains("root:x:0"), "{json}");
+            assert!(r.is_incomplete(), "{install}");
+            assert!(!r.coverage.checked.iter().any(|c| c.contains(install)));
+        }
+    }
+
+    #[test]
+    fn unclosed_pkgbuild_arrays_take_linear_time() {
+        // Each `a=(` without a closing bracket was scanned to the end of the file.
+        crate::testing::bounded(
+            crate::test_name!("unclosed_pkgbuild_arrays_take_linear_time"),
+            256 << 20,
+            30,
+            || {
+                let text = "a=(\n".repeat(250_000);
+                let start = crate::testing::cpu_time();
+                let mut r = Report::new("t", "t");
+                assess_pkgbuild(&mut r, &text, None);
+                assert!(crate::testing::cpu_time() - start < std::time::Duration::from_secs(20));
+            },
+        );
+    }
+
     #[test]
     fn pkgbuild_arrays_and_checksums_are_read_as_text() {
         let text = "pkgname=fixture\ndepends=('openssl'\n         'socat')\nsource=(\"fixture::git+https://example.invalid/f.git\"\n        'https://example.invalid/patches.tar.gz' # patches\n        local.patch)\nsha256sums=('SKIP'\n            'SKIP'\n            'SKIP')\ninstall=fixture.install\n";
@@ -1356,6 +1542,69 @@ mod tests {
         f[0x3c..0x3e].copy_from_slice(&1u16.to_le_bytes());
         f[0x3e..0x40].copy_from_slice(&0xffffu16.to_le_bytes());
         f.extend([0u8; 64]);
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("Tool.AppImage");
+        std::fs::write(&path, f).unwrap();
+        let e = appimage(&path).unwrap_err();
+        assert!(format!("{e:#}").contains("damaged"), "{e:#}");
+    }
+
+    #[test]
+    fn appimage_sections_at_one_offset_are_read_once() {
+        // P2-13: 4,096 sections naming .upd_info at one 1 MiB region were each read
+        // and held, about 4 GiB.
+        crate::testing::bounded(
+            crate::test_name!("appimage_sections_at_one_offset_are_read_once"),
+            16 << 20,
+            60,
+            || {
+                let names = b"\0.upd_info\0";
+                let mut f = vec![0u8; 64];
+                f[..4].copy_from_slice(b"\x7fELF");
+                f[4] = 2;
+                f[5] = 1;
+                f[8..11].copy_from_slice(b"AI\x02");
+                let names_at = f.len() as u64;
+                f.extend_from_slice(names);
+                let data_at = f.len() as u64;
+                f.extend(vec![b'u'; 1 << 20]);
+                let shoff = f.len() as u64;
+                let count = 4096u16;
+                f[0x28..0x30].copy_from_slice(&shoff.to_le_bytes());
+                f[0x3a..0x3c].copy_from_slice(&64u16.to_le_bytes());
+                f[0x3c..0x3e].copy_from_slice(&count.to_le_bytes());
+                f[0x3e..0x40].copy_from_slice(&0u16.to_le_bytes());
+                for i in 0..count {
+                    let mut s = vec![0u8; 64];
+                    let (name, offset, size) = if i == 0 {
+                        (0u32, names_at, names.len() as u64)
+                    } else {
+                        (1, data_at, 1 << 20)
+                    };
+                    s[..4].copy_from_slice(&name.to_le_bytes());
+                    s[0x18..0x20].copy_from_slice(&offset.to_le_bytes());
+                    s[0x20..0x28].copy_from_slice(&size.to_le_bytes());
+                    f.extend(s);
+                }
+                let d = tempfile::tempdir().unwrap();
+                let path = d.path().join("Tool.AppImage");
+                std::fs::write(&path, f).unwrap();
+                let r = appimage(&path).unwrap();
+                assert!(rules(&r).contains(&"appimage.update-url"));
+            },
+        );
+    }
+
+    #[test]
+    fn an_appimage_section_table_past_the_end_is_damage_without_allocating() {
+        let mut f = vec![0u8; 64];
+        f[..4].copy_from_slice(b"\x7fELF");
+        f[4] = 2;
+        f[5] = 1;
+        f[8..11].copy_from_slice(b"AI\x02");
+        f[0x28..0x30].copy_from_slice(&64u64.to_le_bytes());
+        f[0x3a..0x3c].copy_from_slice(&0xffffu16.to_le_bytes());
+        f[0x3c..0x3e].copy_from_slice(&4096u16.to_le_bytes());
         let d = tempfile::tempdir().unwrap();
         let path = d.path().join("Tool.AppImage");
         std::fs::write(&path, f).unwrap();

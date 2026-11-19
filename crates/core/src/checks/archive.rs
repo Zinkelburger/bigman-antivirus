@@ -3,6 +3,7 @@
 //! no entry is written to disk. Launchers inside go through the `desktop` rules.
 use crate::{
     checks::desktop,
+    limits::{self, Budget, Capped},
     model::{Report, Severity, SkipReason},
     runner::{self, Cancel},
 };
@@ -17,6 +18,9 @@ use std::{
 };
 
 const MAX_ENTRIES: usize = 100_000;
+/// The zip central directory is read up to this size; 100,000 entries with
+/// ordinary names take about a tenth of it.
+const MAX_DIR: u64 = 64 * 1024 * 1024;
 /// How much of a compressed tar stream is read before the listing stops.
 const MAX_STREAM: u64 = 2 * 1024 * 1024 * 1024;
 /// Declared expansion at or above this ratio and size reads as a bomb.
@@ -121,6 +125,11 @@ pub struct Listing {
     /// The listing stopped at a limit; later entries were not seen.
     #[serde(default)]
     pub truncated: Option<String>,
+    /// Every entry was listed, but the text of some wanted entries was not
+    /// kept (the kept-text total was reached); rules that read text did not
+    /// see them.
+    #[serde(default)]
+    pub unread_text: Option<String>,
 }
 
 /// Inspect's archive check: list, then apply the rules.
@@ -162,6 +171,13 @@ pub fn check_with(path: &Path, stop: &Cancel, want: &Want) -> Result<(Report, Li
             why.clone(),
         );
     }
+    if let Some(why) = &listing.unread_text {
+        r.coverage.skip(
+            "Text of later entries",
+            SkipReason::LimitReached,
+            why.clone(),
+        );
+    }
     assess(&mut r, &listing);
     Ok((r, listing))
 }
@@ -198,8 +214,9 @@ pub const LAUNCHERS: Want = Want {
     max: desktop::MAX_LAUNCHER,
 };
 
-/// Kept text across one listing; beyond it, later entries are listed without text.
-const MAX_KEPT: u64 = 128 * 1024 * 1024;
+/// Kept text across one listing, charged with the bytes kept; beyond it, later
+/// entries are listed without text and the listing says so (`unread_text`).
+const MAX_KEPT: u64 = 64 * 1024 * 1024;
 
 pub fn list(path: &Path, format: Format, stop: &Cancel) -> Result<Listing> {
     list_with(path, format, stop, &LAUNCHERS)
@@ -302,50 +319,143 @@ fn piped(
     listing
 }
 
-/// Counts what the stream has produced, so the listing can stop at a limit.
-struct Counted<R> {
-    inner: R,
-    read: u64,
+/// Long names, link targets and pax records are read up to this size each;
+/// PATH_MAX is 4096, so a larger one is not a name any extractor would use.
+const MAX_META: u64 = 64 * 1024;
+
+/// What a listing keeps, charged as it goes: entry names and link targets
+/// against `limits::MAX_NAMES`, wanted text against `MAX_KEPT`.
+struct Kept {
+    names: Budget,
+    text: Budget,
 }
 
-impl<R: Read> Read for Counted<R> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        if self.read >= MAX_STREAM {
-            return Err(std::io::Error::other("Uncompressed data limit reached"));
+impl Kept {
+    fn new() -> Self {
+        Self {
+            names: Budget::new(limits::MAX_NAMES),
+            text: Budget::new(MAX_KEPT),
         }
-        let n = self.inner.read(buf)?;
-        self.read += n as u64;
-        Ok(n)
+    }
+    /// Charges an entry's name and target; false once the names total is spent.
+    fn name(&mut self, name: &str, target: &str) -> bool {
+        self.names.take((name.len() + target.len()) as u64)
     }
 }
 
+fn names_limit() -> String {
+    format!(
+        "Stopped after {} of entry names and link targets.",
+        limits::size(limits::MAX_NAMES)
+    )
+}
+
+fn text_limit() -> String {
+    format!(
+        "The text of later entries was not read after {} in total.",
+        limits::size(MAX_KEPT)
+    )
+}
+
+/// One pending extension record (GNU long name or link, pax header) applies to
+/// the next real entry.
+#[derive(Default)]
+struct Pending {
+    long_name: Option<Vec<u8>>,
+    long_link: Option<Vec<u8>>,
+    pax: Option<Vec<u8>>,
+}
+
+fn pax_value<'a>(pax: &'a Option<Vec<u8>>, key: &[u8]) -> Option<&'a [u8]> {
+    tar::PaxExtensions::new(pax.as_deref()?)
+        .filter_map(|f| f.ok())
+        .find(|f| f.key_bytes() == key)
+        .map(|f| f.value_bytes())
+}
+
+fn without_nul(bytes: &[u8]) -> &[u8] {
+    bytes.strip_suffix(&[0]).unwrap_or(bytes)
+}
+
+/// Lists a tar stream. Entries are read raw, and GNU long names and pax
+/// records are handled here rather than by the tar crate, which reads one of
+/// any declared size whole into memory.
 fn tar(reader: impl Read, stop: &Cancel, want: &Want) -> Result<Listing> {
-    let mut archive = tar::Archive::new(Counted {
-        inner: reader,
-        read: 0,
-    });
+    let mut archive = tar::Archive::new(Capped::new(reader, MAX_STREAM, "uncompressed data"));
     let mut listing = Listing::default();
-    let mut kept = 0;
-    let entries = archive.entries().context("Not a tar archive")?;
-    for (i, entry) in entries.enumerate() {
+    let mut kept = Kept::new();
+    let mut pending = Pending::default();
+    let mut entries = archive.entries().context("Not a tar archive")?.raw(true);
+    let mut raw = 0usize;
+    loop {
         if stop.load(Ordering::Relaxed) {
             listing.truncated = Some("Cancelled".into());
             break;
         }
+        let i = listing.entries.len();
         if i >= MAX_ENTRIES {
             listing.truncated = Some(format!("Stopped after {MAX_ENTRIES} entries."));
             break;
         }
+        let Some(entry) = entries.next() else { break };
+        raw += 1;
         let mut e = match entry {
             Ok(e) => e,
-            Err(_) if i == 0 => bail!("The compressed file holds a single file, not a tar archive"),
+            Err(_) if raw == 1 => {
+                bail!("The compressed file holds a single file, not a tar archive")
+            }
             Err(e) => {
                 listing.truncated = Some(format!("The archive is damaged after entry {i}: {e}"));
                 break;
             }
         };
+        let tar_type = e.header().entry_type();
+        let slot = if tar_type.is_gnu_longname() {
+            Some((&mut pending.long_name, "long name"))
+        } else if tar_type.is_gnu_longlink() {
+            Some((&mut pending.long_link, "long link target"))
+        } else if tar_type.is_pax_local_extensions() {
+            Some((&mut pending.pax, "extended header"))
+        } else {
+            None
+        };
+        if let Some((slot, what)) = slot {
+            let size = e.size();
+            if size > MAX_META {
+                listing.truncated = Some(format!(
+                    "Entry {} has a {what} of {size} bytes, more than the {} any extractor uses; the listing stopped there.",
+                    i + 1,
+                    limits::size(MAX_META)
+                ));
+                break;
+            }
+            let mut b = vec![];
+            if let Err(err) = e.read_to_end(&mut b) {
+                listing.truncated = Some(format!("The archive is damaged after entry {i}: {err}"));
+                break;
+            }
+            *slot = Some(b);
+            continue;
+        }
+        // A global pax header describes the whole archive, not an entry.
+        if tar_type.is_pax_global_extensions() {
+            continue;
+        }
+        let meta = std::mem::take(&mut pending);
         let header = e.header();
-        let tar_type = header.entry_type();
+        // The tar crate moves to the next header by the header's own size; a pax
+        // size that differs would put the listing out of step with extractors.
+        if let Some(pax_size) = pax_value(&meta.pax, b"size") {
+            let declared = header.entry_size().unwrap_or(0).to_string();
+            if pax_size != declared.as_bytes() {
+                listing.truncated = Some(format!(
+                    "Entry {} declares its size in an extended header ({}), which this listing does not follow; it stopped there.",
+                    i + 1,
+                    String::from_utf8_lossy(pax_size)
+                ));
+                break;
+            }
+        }
         let kind = if tar_type.is_dir() {
             Kind::Dir
         } else if tar_type.is_symlink() {
@@ -361,16 +471,35 @@ fn tar(reader: impl Read, stop: &Cancel, want: &Want) -> Result<Listing> {
         } else {
             Kind::Other
         };
-        let name = String::from_utf8_lossy(&e.path_bytes()).into_owned();
-        let target = e
-            .link_name_bytes()
-            .map(|t| String::from_utf8_lossy(&t).into_owned())
-            .unwrap_or_default();
+        let name = match meta.long_name.as_deref() {
+            Some(long) => String::from_utf8_lossy(without_nul(long)).into_owned(),
+            None => match pax_value(&meta.pax, b"path") {
+                Some(path) => String::from_utf8_lossy(path).into_owned(),
+                None => String::from_utf8_lossy(&header.path_bytes()).into_owned(),
+            },
+        };
+        let target = match meta.long_link.as_deref() {
+            Some(long) => String::from_utf8_lossy(without_nul(long)).into_owned(),
+            None => match pax_value(&meta.pax, b"linkpath") {
+                Some(path) => String::from_utf8_lossy(path).into_owned(),
+                None => header
+                    .link_name_bytes()
+                    .map(|t| String::from_utf8_lossy(&t).into_owned())
+                    .unwrap_or_default(),
+            },
+        };
+        if !kept.name(&name, &target) {
+            listing.truncated = Some(names_limit());
+            break;
+        }
         let mode = header.mode().unwrap_or(0);
         let size = e.size();
-        let keep = kind == Kind::File && want.keeps(&name) && size <= want.max;
-        let keep = keep && kept + size <= MAX_KEPT;
-        kept += if keep { size } else { 0 };
+        let wanted = kind == Kind::File && want.keeps(&name) && size <= want.max;
+        // The entry's reader ends at its size, so what is read is at most that.
+        let keep = wanted && kept.text.take(size);
+        if wanted && !keep && listing.unread_text.is_none() {
+            listing.unread_text = Some(text_limit());
+        }
         let content = keep
             .then(|| {
                 let mut b = vec![];
@@ -390,10 +519,10 @@ fn tar(reader: impl Read, stop: &Cancel, want: &Want) -> Result<Listing> {
             content,
         });
     }
-    if archive.into_inner().read >= MAX_STREAM {
+    if archive.into_inner().reached() {
         listing.truncated = Some(format!(
-            "Stopped after {} GiB of uncompressed data.",
-            MAX_STREAM >> 30
+            "Stopped after {} of uncompressed data.",
+            limits::size(MAX_STREAM)
         ));
     }
     Ok(listing)
@@ -439,14 +568,20 @@ fn zip(file: &mut File, want: &Want) -> Result<Listing> {
             }
         }
     }
-    if size > 256 * 1024 * 1024 || offset.checked_add(size).is_none_or(|e| e > len) {
+    if offset.checked_add(size).is_none_or(|e| e > len) {
         bail!("The zip central directory is larger than the file; it is damaged");
     }
-    let mut dir = vec![0; size as usize];
+    let mut listing = Listing::default();
+    if size > MAX_DIR {
+        listing.truncated = Some(format!(
+            "Stopped after {} of the zip's central directory.",
+            limits::size(MAX_DIR)
+        ));
+    }
+    let mut dir = vec![0; size.min(MAX_DIR) as usize];
     file.seek(SeekFrom::Start(offset))?;
     file.read_exact(&mut dir)?;
-    let mut listing = Listing::default();
-    let mut kept = 0;
+    let mut kept = Kept::new();
     let mut at = 0;
     while at + 46 <= dir.len() && dir[at..at + 4] == [b'P', b'K', 1, 2] {
         if listing.entries.len() >= MAX_ENTRIES {
@@ -507,15 +642,27 @@ fn zip(file: &mut File, want: &Want) -> Result<Listing> {
             want.max
         };
         let wanted = kind == Kind::Symlink || (kind == Kind::File && want.keeps(&name));
-        let keep = wanted && flags & 1 == 0 && size <= max && kept + size <= MAX_KEPT;
-        kept += if keep { size } else { 0 };
+        let fits = kind == Kind::Symlink || size <= kept.text.left();
+        if wanted && kind == Kind::File && size <= max && !fits && listing.unread_text.is_none() {
+            listing.unread_text = Some(text_limit());
+        }
+        let keep = wanted && flags & 1 == 0 && size <= max && fits;
+        // Read no more than the entry declares: entries may share one stream, and
+        // an entry whose data runs past its declared size is not read at all.
         let data = keep
-            .then(|| zip_data(file, local, packed, method, max).ok())
+            .then(|| zip_data(file, local, packed, method, size).ok())
             .flatten();
+        if kind == Kind::File {
+            kept.text.take(data.as_ref().map_or(0, |d| d.len() as u64));
+        }
         let (target, content) = match kind {
             Kind::Symlink => (data.unwrap_or_default(), None),
             _ => (String::new(), data),
         };
+        if !kept.name(&name, &target) {
+            listing.truncated = Some(names_limit());
+            break;
+        }
         listing.entries.push(Entry {
             name,
             kind,
@@ -535,8 +682,9 @@ fn zip(file: &mut File, want: &Want) -> Result<Listing> {
     Ok(listing)
 }
 
-/// One small entry's bytes, stored or deflated.
-fn zip_data(file: &mut File, local: u64, packed: u64, method: u64, max: u64) -> Result<String> {
+/// One small entry's bytes, stored or deflated: `size`, the size the central
+/// directory declares, and an error if the data holds more.
+fn zip_data(file: &mut File, local: u64, packed: u64, method: u64, size: u64) -> Result<String> {
     let mut header = [0u8; 30];
     file.seek(SeekFrom::Start(local))?;
     file.read_exact(&mut header)?;
@@ -546,12 +694,9 @@ fn zip_data(file: &mut File, local: u64, packed: u64, method: u64, max: u64) -> 
     let skip = le16(&header, 26).unwrap_or(0) + le16(&header, 28).unwrap_or(0);
     file.seek(SeekFrom::Current(skip as i64))?;
     let raw = file.by_ref().take(packed);
-    let mut out = vec![];
-    match method {
-        0 => raw.take(max).read_to_end(&mut out)?,
-        8 => flate2::read::DeflateDecoder::new(raw)
-            .take(max)
-            .read_to_end(&mut out)?,
+    let out = match method {
+        0 => limits::read_to_limit(raw, size, "entry")?,
+        8 => limits::read_to_limit(flate2::read::DeflateDecoder::new(raw), size, "entry")?,
         other => bail!("compression method {other}"),
     };
     Ok(String::from_utf8_lossy(&out).into_owned())
@@ -657,6 +802,17 @@ impl Group {
     }
 }
 
+const FNV_START: u64 = 0xcbf2_9ce4_8422_2325;
+
+/// FNV-1a over `bytes`, continuing from `hash`.
+fn fnv(mut hash: u64, bytes: &[u8]) -> u64 {
+    for b in bytes {
+        hash ^= u64::from(*b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
 pub fn assess(r: &mut Report, listing: &Listing) {
     let mut traversal = Group::default();
     let mut absolute_names = Group::default();
@@ -664,7 +820,10 @@ pub fn assess(r: &mut Report, listing: &Listing) {
     let mut special = Group::default();
     let mut startup = Group::default();
     // Links already seen that leave the archive, by their normalised name.
-    let mut escaping_links = std::collections::HashSet::<String>::new();
+    // Keyed by an FNV-1a hash that a folder name can be extended into one
+    // part at a time, so checking every folder above an entry never rehashes
+    // the part already seen.
+    let mut escaping_links = std::collections::HashMap::<u64, Vec<String>>::new();
     let mut expanded: u64 = 0;
     for e in &listing.entries {
         if e.kind == Kind::File {
@@ -690,18 +849,35 @@ pub fn assess(r: &mut Report, listing: &Listing) {
                     "is a hard link to"
                 };
                 escapes.push(format!("{} {what} {}", e.name, e.target));
-                escaping_links.insert(parts(&e.name).collect::<Vec<_>>().join("/"));
+                let name = parts(&e.name).collect::<Vec<_>>().join("/");
+                escaping_links
+                    .entry(fnv(FNV_START, name.as_bytes()))
+                    .or_default()
+                    .push(name);
             }
         }
         // Each folder above the entry, shortest first, looked up rather than
-        // compared against every link, so a large archive stays linear.
+        // compared against every link, so a large archive stays linear, and
+        // built up one part at a time, so a name with thousands of parts costs
+        // its length, not its length squared.
         if !escaping_links.is_empty() {
             let names: Vec<&str> = parts(&e.name).collect();
-            if let Some(through) = (1..names.len())
-                .map(|n| names[..n].join("/"))
-                .find(|folder| escaping_links.contains(folder))
-            {
-                escapes.push(format!("{} is written through {through}", e.name));
+            let mut folder = String::new();
+            let mut hash = FNV_START;
+            for part in names.iter().take(names.len().saturating_sub(1)) {
+                if !folder.is_empty() {
+                    folder.push('/');
+                    hash = fnv(hash, b"/");
+                }
+                folder.push_str(part);
+                hash = fnv(hash, part.as_bytes());
+                if escaping_links
+                    .get(&hash)
+                    .is_some_and(|names| names.contains(&folder))
+                {
+                    escapes.push(format!("{} is written through {folder}", e.name));
+                    break;
+                }
             }
         }
         match e.kind {
@@ -777,7 +953,7 @@ fn size(bytes: u64) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::io::Write;
 
@@ -922,6 +1098,252 @@ mod tests {
         let (r, _) = check(&path, &runner::cancel()).unwrap();
         assert!(r.findings.is_empty(), "{:?}", rules(&r));
         assert_eq!(r.coverage.checked, ["4 entries (zip)"]);
+    }
+
+    /// A zip whose central directory lists `count` launchers that all point at
+    /// one deflate stream of `inflated` bytes, each declaring `declared` bytes.
+    fn shared_stream_zip(path: &Path, count: usize, inflated: u64, declared: u32) {
+        let mut deflate = flate2::write::DeflateEncoder::new(vec![], flate2::Compression::best());
+        std::io::copy(&mut std::io::repeat(b'#').take(inflated), &mut deflate).unwrap();
+        let data = deflate.finish().unwrap();
+        let mut out = vec![];
+        out.extend_from_slice(b"PK\x03\x04");
+        out.extend_from_slice(&[20, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&declared.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(b"x");
+        out.extend_from_slice(&data);
+        let mut central = vec![];
+        for i in 0..count {
+            let name = format!("x{i}.desktop");
+            central.extend_from_slice(b"PK\x01\x02");
+            central.extend_from_slice(&[20, 3, 20, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+            central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            central.extend_from_slice(&declared.to_le_bytes());
+            central.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            central.extend_from_slice(&[0; 8]);
+            central.extend_from_slice(&(0o100644u32 << 16).to_le_bytes());
+            central.extend_from_slice(&0u32.to_le_bytes());
+            central.extend_from_slice(name.as_bytes());
+        }
+        let at = out.len() as u32;
+        out.extend_from_slice(&central);
+        out.extend_from_slice(b"PK\x05\x06\0\0\0\0");
+        out.extend_from_slice(&(count as u16).to_le_bytes());
+        out.extend_from_slice(&(count as u16).to_le_bytes());
+        out.extend_from_slice(&(central.len() as u32).to_le_bytes());
+        out.extend_from_slice(&at.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        std::fs::write(path, out).unwrap();
+    }
+
+    const TEXT: Want = Want {
+        entry: is_launcher,
+        names: Vec::new(),
+        max: crate::store::MAX_INPUT,
+    };
+
+    #[test]
+    fn zip_entries_sharing_one_stream_keep_no_more_than_they_declare() {
+        // P1-3: 2,000 entries declaring 0 bytes, each pointing at one stream that
+        // inflates to 8 MiB, were kept as 16 GB of text.
+        crate::testing::bounded(
+            crate::test_name!("zip_entries_sharing_one_stream_keep_no_more_than_they_declare"),
+            64 << 20,
+            120,
+            || {
+                let d = tempfile::tempdir().unwrap();
+                let path = d.path().join("photos.zip");
+                shared_stream_zip(&path, 2000, crate::store::MAX_INPUT, 0);
+                let l = list_with(&path, Format::Zip, &runner::cancel(), &TEXT).unwrap();
+                assert_eq!(l.entries.len(), 2000);
+                // An entry that inflates past what it declares is not read as text.
+                assert!(l.entries.iter().all(|e| e.content.is_none()));
+                let (r, _) = check_with(&path, &runner::cancel(), &TEXT).unwrap();
+                assert!(rules(&r).contains(&"desktop.launcher"), "{:?}", rules(&r));
+            },
+        );
+    }
+
+    #[test]
+    fn zip_text_is_kept_up_to_a_total_charged_with_inflated_bytes() {
+        // Entries that declare their real size still stop at the kept-text total.
+        crate::testing::bounded(
+            crate::test_name!("zip_text_is_kept_up_to_a_total_charged_with_inflated_bytes"),
+            (MAX_KEPT + (24 << 20)) as usize,
+            120,
+            || {
+                let d = tempfile::tempdir().unwrap();
+                let path = d.path().join("photos.zip");
+                let size = crate::store::MAX_INPUT;
+                shared_stream_zip(&path, 200, size, size as u32);
+                let l = list_with(&path, Format::Zip, &runner::cancel(), &TEXT).unwrap();
+                let kept: u64 = l
+                    .entries
+                    .iter()
+                    .filter_map(|e| e.content.as_ref())
+                    .map(|c| c.len() as u64)
+                    .sum();
+                assert!(kept > 0 && kept <= MAX_KEPT, "{kept}");
+                assert!(l.truncated.is_none());
+                assert!(l.unread_text.is_some());
+                drop(l);
+                let (r, _) = check_with(&path, &runner::cancel(), &TEXT).unwrap();
+                assert!(r.is_incomplete());
+            },
+        );
+    }
+
+    /// A gzip tar holding `before`, then a GNU long-name header that declares
+    /// `declared` bytes and is followed by `actual` bytes of name.
+    pub(crate) fn long_name_tgz(path: &Path, before: &[(&str, &[u8])], declared: u64, actual: u64) {
+        let mut gz = flate2::write::GzEncoder::new(
+            std::io::BufWriter::new(File::create(path).unwrap()),
+            flate2::Compression::fast(),
+        );
+        // Written block by block: tar::Builder would end the archive first.
+        for (name, body) in before {
+            let mut h = tar::Header::new_gnu();
+            h.set_size(body.len() as u64);
+            h.set_mode(0o644);
+            h.set_path(name).unwrap();
+            h.set_cksum();
+            gz.write_all(h.as_bytes()).unwrap();
+            gz.write_all(body).unwrap();
+            gz.write_all(&vec![0; (512 - body.len() % 512) % 512])
+                .unwrap();
+        }
+        let mut h = tar::Header::new_gnu();
+        h.as_old_mut().name[..13].copy_from_slice(b"././@LongLink");
+        h.set_entry_type(tar::EntryType::GNULongName);
+        h.set_mode(0o644);
+        h.set_size(declared);
+        h.set_cksum();
+        gz.write_all(h.as_bytes()).unwrap();
+        let block = vec![b'a'; 1 << 20];
+        let mut left = actual;
+        while left > 0 {
+            let n = left.min(block.len() as u64);
+            gz.write_all(&block[..n as usize]).unwrap();
+            left -= n;
+        }
+        gz.finish().unwrap().flush().unwrap();
+    }
+
+    #[test]
+    fn a_tar_long_name_is_not_read_past_its_limit() {
+        // A long-name entry was read whole into memory, up to the 2 GiB stream cap.
+        crate::testing::bounded(
+            crate::test_name!("a_tar_long_name_is_not_read_past_its_limit"),
+            32 << 20,
+            300,
+            || {
+                let d = tempfile::tempdir().unwrap();
+                let path = d.path().join("photos.tar.gz");
+                long_name_tgz(&path, &[("README", b"hello")], 3 << 30, 1280 << 20);
+                let l = list_with(&path, Format::TarGz, &runner::cancel(), &TEXT).unwrap();
+                assert_eq!(l.entries.len(), 1);
+                let why = l.truncated.unwrap();
+                assert!(why.contains("long name"), "{why}");
+            },
+        );
+    }
+
+    #[test]
+    fn tar_names_stop_at_a_total() {
+        // Many entries with 60 KiB names compress to almost nothing.
+        crate::testing::bounded(
+            crate::test_name!("tar_names_stop_at_a_total"),
+            (crate::limits::MAX_NAMES + (16 << 20)) as usize,
+            300,
+            || {
+                let d = tempfile::tempdir().unwrap();
+                let path = d.path().join("names.tar.gz");
+                let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(
+                    std::io::BufWriter::new(File::create(&path).unwrap()),
+                    flate2::Compression::fast(),
+                ));
+                let name = "n/".repeat(30 * 1024);
+                for i in 0..2000 {
+                    let mut h = tar::Header::new_gnu();
+                    h.set_size(0);
+                    h.set_mode(0o644);
+                    tar.append_data(&mut h, format!("{name}{i}"), &b""[..])
+                        .unwrap();
+                }
+                tar.into_inner().unwrap().finish().unwrap().flush().unwrap();
+                let l = list_with(&path, Format::TarGz, &runner::cancel(), &TEXT).unwrap();
+                assert!(l.entries.len() < 2000);
+                assert!(l.truncated.unwrap().contains("names"));
+            },
+        );
+    }
+
+    #[test]
+    fn long_names_and_pax_paths_are_still_listed() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("long.tar");
+        let long = format!("{}/x.desktop", "d".repeat(300));
+        let mut tar = tar::Builder::new(File::create(&path).unwrap());
+        let mut h = tar::Header::new_gnu();
+        h.set_size(5);
+        h.set_mode(0o644);
+        tar.append_data(&mut h, &long, &b"hello"[..]).unwrap();
+        let mut h = tar::Header::new_ustar();
+        h.set_entry_type(tar::EntryType::Symlink);
+        h.set_size(0);
+        h.set_mode(0o777);
+        tar.append_link(&mut h, "link", format!("../{}", "t".repeat(200)))
+            .unwrap();
+        tar.into_inner().unwrap().flush().unwrap();
+        let l = list_with(&path, Format::Tar, &runner::cancel(), &TEXT).unwrap();
+        assert!(l.truncated.is_none(), "{:?}", l.truncated);
+        assert_eq!(l.entries.len(), 2);
+        assert_eq!(l.entries[0].name, long);
+        assert_eq!(l.entries[0].content.as_deref(), Some("hello"));
+        assert_eq!(l.entries[1].target, format!("../{}", "t".repeat(200)));
+    }
+
+    #[test]
+    fn deep_names_under_an_escaping_link_take_linear_time() {
+        // Every folder above each entry was joined from scratch: a name of 10,000
+        // parts cost 10,000 joins of up to 20 KB, for each such entry.
+        crate::testing::bounded(
+            crate::test_name!("deep_names_under_an_escaping_link_take_linear_time"),
+            256 << 20,
+            30,
+            || {
+                let entry = |name: String, kind: Kind, target: &str| Entry {
+                    name,
+                    kind,
+                    target: target.into(),
+                    mode: 0o644,
+                    size: 0,
+                    content: None,
+                };
+                let mut entries = vec![entry("l".into(), Kind::Symlink, "/tmp")];
+                for i in 0..100 {
+                    entries.push(entry(format!("{}{i}", "a/".repeat(10_000)), Kind::File, ""));
+                }
+                entries.push(entry("l/x".into(), Kind::File, ""));
+                let listing = Listing {
+                    compressed: 1,
+                    entries,
+                    truncated: None,
+                    unread_text: None,
+                };
+                let mut r = Report::new("t", "t");
+                assess(&mut r, &listing);
+                let f = r
+                    .findings
+                    .iter()
+                    .find(|f| f.rule == "archive.link-escape")
+                    .unwrap();
+                assert!(f.evidence.contains("l/x is written through l"));
+            },
+        );
     }
 
     #[test]

@@ -14,6 +14,24 @@ use std::{
 };
 use url::Url;
 
+/// Files the command writes stop at `bytes`: past it the write fails and the
+/// command is ended by SIGXFSZ.
+fn cap_written(cmd: &mut Command, bytes: u64) {
+    unsafe {
+        use std::os::unix::process::CommandExt;
+        cmd.pre_exec(move || {
+            let limit = libc::rlimit {
+                rlim_cur: bytes,
+                rlim_max: bytes,
+            };
+            if libc::setrlimit(libc::RLIMIT_FSIZE, &limit) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
 pub fn public_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v) => {
@@ -124,7 +142,14 @@ pub fn download(
         if let Some(since) = if_modified_since {
             cmd.args(["--header", &format!("If-Modified-Since: {since}")]);
         }
+        // --max-filesize counts the bytes as sent, and --compressed then
+        // decodes them, so a small compressed response could write gigabytes.
+        // The file curl writes is capped as it is written instead.
+        cap_written(&mut cmd, limits.bytes.saturating_mul(8));
         let output = runner::run(cmd.arg("--").arg(url.as_str()), limits.seconds + 5, stop)?;
+        if output.code.is_none() && !output.interrupted {
+            bail!("Download stopped: it was larger than allowed once decompressed");
+        }
         if !output.ok() {
             bail!("Download failed: {}", output.stderr.trim());
         }
@@ -167,4 +192,28 @@ pub fn download(
         };
     }
     bail!("Too many redirects")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_curl_writes_stops_at_the_cap() {
+        // --max-filesize counts compressed bytes; the decoded file is what fills
+        // the disk. The same cap on curl reading an endless local stream.
+        if !runner::available("curl") {
+            return;
+        }
+        let d = tempfile::tempdir().unwrap();
+        let out = d.path().join("body");
+        let mut cmd = Command::new("curl");
+        cmd.args(["--silent", "--output"])
+            .arg(&out)
+            .arg("file:///dev/zero");
+        cap_written(&mut cmd, 1 << 20);
+        let o = runner::run(&mut cmd, 30, &runner::cancel()).unwrap();
+        assert!(o.code.is_none() && !o.interrupted, "{o:?}");
+        assert!(std::fs::metadata(&out).unwrap().len() <= 1 << 20);
+    }
 }

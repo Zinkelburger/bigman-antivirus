@@ -114,7 +114,9 @@ pub struct Event {
     pub key: String,
     pub rule: Option<String>,
     pub severity: Severity,
+    #[serde(serialize_with = "super::clean_text")]
     pub summary: String,
+    #[serde(serialize_with = "super::clean_text")]
     pub evidence: String,
     /// Times this key was seen before; 0 means first seen.
     pub seen_before: u32,

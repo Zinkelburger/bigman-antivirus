@@ -251,6 +251,24 @@ pub fn inspect(store: &Store, target: &str, stop: &Cancel) -> Result<Report> {
 mod tests {
     use super::*;
     #[test]
+    fn a_url_with_credentials_is_not_stored_with_them() {
+        // P2-6: the inspected URL is the report's subject, also when the fetch
+        // refuses it for carrying credentials.
+        let d = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(d.path().join("s"))).unwrap();
+        let target = "https://deploy:Sup3rS3cretPass@example.org/install.sh?token=abc123def";
+        let r = inspect(&store, target, &crate::runner::cancel()).unwrap();
+        assert!(r.is_incomplete());
+        let saved =
+            std::fs::read_to_string(store.root.join(format!("reports/{}.json", r.id))).unwrap();
+        assert!(
+            !saved.contains("Sup3rS3cretPass") && !saved.contains("abc123def"),
+            "{saved}"
+        );
+        assert!(saved.contains("https://deploy:[redacted 15 chars]@example.org/install.sh?token=[redacted 9 chars]"), "{saved}");
+        assert!(!r.text().contains("Sup3rS3cretPass"));
+    }
+    #[test]
     fn blocks_local_fetch_destinations() {
         for ip in [
             "127.0.0.1",

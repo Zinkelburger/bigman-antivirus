@@ -7,10 +7,19 @@ use crate::{
 };
 use anyhow::{bail, Context, Result};
 use regex::Regex;
-use std::{collections::BTreeMap, path::Path, sync::LazyLock};
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::Path,
+    sync::LazyLock,
+};
+
+/// Packages checked from one lockfile, as entries from one archive.
+const MAX_PACKAGES: usize = 100_000;
+/// Findings listed from one lockfile, as from one installer.
+const MAX_FINDINGS: usize = 2_000;
 
 /// One locked package, in a shape every format fits.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Locked {
     pub name: String,
     pub version: String,
@@ -405,9 +414,18 @@ pub fn assess(r: &mut Report, file: &str, now: &[Locked], before: Option<&[Locke
     for p in before.unwrap_or(&[]) {
         old.entry(p.name.as_str()).or_default().push(p);
     }
+    // Looked up, not searched: many entries of one name would make a search
+    // of each name's earlier entries quadratic.
+    let unchanged: HashSet<&Locked> = before.unwrap_or(&[]).iter().collect();
+    let start = r.findings.len();
+    let mut cut = false;
     for p in now {
+        if r.findings.len() - start >= MAX_FINDINGS {
+            cut = true;
+            break;
+        }
         let prior = old.get(p.name.as_str()).map(Vec::as_slice).unwrap_or(&[]);
-        if before.is_some() && prior.contains(&p) {
+        if before.is_some() && unchanged.contains(p) {
             continue;
         }
         let at = format!(
@@ -482,27 +500,42 @@ pub fn assess(r: &mut Report, file: &str, now: &[Locked], before: Option<&[Locke
             );
         }
     }
+    if cut || r.findings.len() - start > MAX_FINDINGS {
+        r.findings.truncate(start + MAX_FINDINGS);
+        r.coverage.skip(
+            format!("Findings in {file} past the first {MAX_FINDINGS}"),
+            crate::model::SkipReason::LimitReached,
+            "Later packages were not checked.",
+        );
+    }
 }
+
+/// Lockfiles are read up to this size.
+pub const MAX_LOCKFILE: u64 = 4 * MAX_INPUT;
 
 /// Lints `path`, or with `against` reports what changed since that older copy.
 pub fn lockfile(path: &Path, against: Option<&Path>) -> Result<Report> {
     let format = format_of(path).with_context(|| format!("{} is not a lockfile Bigman reads (package-lock.json, yarn.lock, pnpm-lock.yaml, bun.lock, Cargo.lock)", path.display()))?;
-    let read = |p: &Path| -> Result<(Vec<Locked>, Option<String>)> {
-        let text = String::from_utf8_lossy(&read_file(p, 4 * MAX_INPUT)?).into_owned();
-        let parsed = parse(format, &text)?;
+    // The packages, what the format could not show, and how many were past
+    // the package limit.
+    let read = |p: &Path| -> Result<(Vec<Locked>, Option<String>, usize)> {
+        let text = String::from_utf8_lossy(&read_file(p, MAX_LOCKFILE)?).into_owned();
+        let mut parsed = parse(format, &text)?;
         let problem = unsupported(format, &text, &parsed);
-        Ok((parsed, problem))
+        let past = parsed.len().saturating_sub(MAX_PACKAGES);
+        parsed.truncate(MAX_PACKAGES);
+        Ok((parsed, problem, past))
     };
-    let (now, problem) = read(path)?;
-    let (before, before_problem) = match against {
+    let (now, problem, past) = read(path)?;
+    let (before, before_problem, before_past) = match against {
         Some(p) if format_of(p).is_some_and(|f| f != format) => {
             bail!("Compare lockfiles of the same kind")
         }
         Some(p) => {
-            let (b, problem) = read(p)?;
-            (Some(b), problem)
+            let (b, problem, past) = read(p)?;
+            (Some(b), problem, past)
         }
-        None => (None, None),
+        None => (None, None, 0),
     };
     let mut r = Report::new("Lockfile check", path.display());
     r.coverage
@@ -513,12 +546,20 @@ pub fn lockfile(path: &Path, against: Option<&Path>) -> Result<Report> {
     } else {
         "Reads the lockfile as text; nothing is installed. Install hooks are listed where the lockfile records them (npm and pnpm).".into()
     });
-    for (which, problem) in [(path, problem), (against.unwrap_or(path), before_problem)] {
+    let older = against.unwrap_or(path);
+    for (which, problem, past) in [(path, problem, past), (older, before_problem, before_past)] {
         if let Some(detail) = problem {
             r.coverage.skip(
                 format!("Part of {}", which.display()),
                 crate::model::SkipReason::Unreadable,
                 detail,
+            );
+        }
+        if past > 0 {
+            r.coverage.skip(
+                format!("{past} packages in {}", which.display()),
+                crate::model::SkipReason::LimitReached,
+                format!("Packages past the first {MAX_PACKAGES} were not checked."),
             );
         }
     }
@@ -534,6 +575,42 @@ pub fn lockfile(path: &Path, against: Option<&Path>) -> Result<Report> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn package_and_finding_counts_stop_at_their_limits() {
+        // Every package and every finding was kept: a 32 MiB lockfile of tiny
+        // git dependencies made one finding each, with no end but the file.
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("yarn.lock");
+        let mut text = String::from("# yarn lockfile v1\n\n");
+        for i in 0..(MAX_PACKAGES + 10) {
+            text.push_str(&format!(
+                "p{i}@x:\n  version \"1.0.0\"\n  resolved \"git+https://example.invalid/p{i}.git\"\n\n"
+            ));
+        }
+        std::fs::write(&path, text).unwrap();
+        let r = lockfile(&path, None).unwrap();
+        assert!(r.is_incomplete());
+        assert_eq!(r.findings.len(), MAX_FINDINGS);
+        assert_eq!(
+            r.coverage.checked[0],
+            format!("{MAX_PACKAGES} locked packages")
+        );
+        let skipped: Vec<&str> = r.coverage.skipped.iter().map(|s| s.what.as_str()).collect();
+        assert!(
+            skipped.iter().any(|s| s.starts_with("10 packages in")),
+            "{skipped:?}"
+        );
+        assert!(
+            skipped
+                .iter()
+                .any(|s| s.starts_with("Findings in yarn.lock")),
+            "{skipped:?}"
+        );
+        // Comparing against itself finds nothing, without a search per entry.
+        let r = lockfile(&path, Some(&path)).unwrap();
+        assert!(r.findings.is_empty());
+    }
 
     #[test]
     fn reads_each_format() {

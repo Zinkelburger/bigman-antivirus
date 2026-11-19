@@ -154,7 +154,16 @@ impl Projects {
             .lock()
             .unwrap()
             .insert(subject.clone());
-        let result = route::project(ctx.store, dir);
+        // As for downloads: a folder whose check the daemon did not live through
+        // is tried once more, then recorded as Incomplete.
+        let made = format!("{}:{}", subject, changed_at(&dir.join(".git")));
+        let attempts = super::attempt(ctx.db, "projects", &made);
+        let result = if attempts > super::MAX_ATTEMPTS {
+            super::unfinished(ctx.store, "Project inspection", &subject, attempts - 1)
+        } else {
+            route::project(ctx.store, dir)
+        };
+        super::attempt_done(ctx.db, "projects");
         if let Ok(r) = &result {
             let _ = ctx
                 .db

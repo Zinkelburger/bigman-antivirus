@@ -548,32 +548,44 @@ fn vsix(r: &mut Report, files: &[&Entry]) {
 /// pyproject.toml) at its top, read like an archive of the same files.
 pub fn folder(dir: &Path) -> Option<(Ecosystem, Listing)> {
     let mut listing = Listing::default();
-    let mut add = |rel: &str| {
+    // Read the way every file the project names is read: inside the folder, not
+    // through a link, within the size limit. A file that is there but cannot be
+    // read that way is named in `unread_text`, so the report is Incomplete.
+    let mut add = |rel: &str| -> Option<String> {
         let path = dir.join(rel);
-        if path.is_file() {
-            let content = crate::store::read_file(&path, crate::store::MAX_INPUT)
-                .ok()
-                .map(|b| String::from_utf8_lossy(&b).into_owned());
-            listing.entries.push(Entry {
-                name: format!("./{rel}"),
-                kind: Kind::File,
-                target: String::new(),
-                mode: 0o644,
-                size: 0,
-                content,
-            });
-        }
+        std::fs::symlink_metadata(&path).ok()?;
+        let content = match crate::limits::read_inside(dir, Path::new(rel), crate::store::MAX_INPUT)
+        {
+            Ok(b) => Some(String::from_utf8_lossy(&b).into_owned()),
+            Err(e) => {
+                let why = format!("{rel}: {e:#}");
+                listing.unread_text = Some(match listing.unread_text.take() {
+                    Some(before) => format!("{before}\n{why}"),
+                    None => why,
+                });
+                None
+            }
+        };
+        listing.entries.push(Entry {
+            name: format!("./{rel}"),
+            kind: Kind::File,
+            target: String::new(),
+            mode: 0o644,
+            size: 0,
+            content: content.clone(),
+        });
+        content
     };
-    let eco = if dir.join("Cargo.toml").is_file() {
-        add("Cargo.toml");
-        let toml = std::fs::read_to_string(dir.join("Cargo.toml")).unwrap_or_default();
+    let exists = |rel: &str| std::fs::symlink_metadata(dir.join(rel)).is_ok();
+    let eco = if exists("Cargo.toml") {
+        let toml = add("Cargo.toml").unwrap_or_default();
         let script = BUILD
             .captures(&toml)
             .and_then(|c| c.get(1))
             .map_or("build.rs".to_string(), |m| m.as_str().to_string());
         add(&script);
         Ecosystem::Crate
-    } else if dir.join("setup.py").is_file() || dir.join("pyproject.toml").is_file() {
+    } else if exists("setup.py") || exists("pyproject.toml") {
         add("setup.py");
         add("pyproject.toml");
         Ecosystem::Sdist
@@ -607,6 +619,7 @@ mod tests {
                 compressed: 1,
                 entries,
                 truncated: None,
+                unread_text: None,
             },
         );
         r.findings
@@ -739,6 +752,7 @@ mod tests {
             compressed: 1,
             entries,
             truncated: None,
+            unread_text: None,
         };
         let wheel = listing(vec![file("demo-1.2.dist-info/METADATA", "Metadata-Version: 2.1\nName: demo\nVersion: 1.2\nAuthor-email: Dee <d@example.invalid>\nProject-URL: Source, https://example.invalid/demo\n\nLong description: Name: not this\n")]);
         assert_eq!(identity(Ecosystem::Wheel, &wheel).unwrap(), "Package: demo 1.2\nMaintainer: Dee <d@example.invalid>\nHomepage: https://example.invalid/demo");

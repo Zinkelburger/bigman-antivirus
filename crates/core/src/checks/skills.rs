@@ -35,6 +35,12 @@ const MAX_FILES: usize = 500;
 const MAX_UNIT_BYTES: u64 = 32 * 1024 * 1024;
 /// Text kept per file, and per skill, for you to read in the app.
 const MAX_SHOWN: usize = 256 * 1024;
+/// Skills and plugins checked in one archive.
+const MAX_ARCHIVE_ROOTS: usize = 1000;
+/// Text assessed across one archive's skills and plugins, counting the files a
+/// nested one shares with the one around it each time they are read: one pass
+/// over all the text an archive listing keeps.
+const MAX_ARCHIVE_ASSESSED: u64 = 64 * 1024 * 1024;
 const MAX_SHOWN_TOTAL: usize = 2 * 1024 * 1024;
 /// Dependency and cache folders inside a plugin: named in the coverage, not read.
 const SKIP_DIRS: [&str; 7] = [
@@ -1082,11 +1088,16 @@ fn monitor_entries(out: &mut Vec<(String, String)>, file: &str, v: &Value) {
 /// `` !`command` `` and ```` ```! ```` blocks: Claude Code runs them before the
 /// model sees the skill, checked only against your permission rules.
 fn injections(r: &mut Report, runs: &mut Vec<String>, path: &str, text: &str) {
+    // Matches come in order, so lines are counted on from the last one rather
+    // than from the top each time.
+    let (mut at, mut line) = (0, 1);
     let mut found: Vec<(usize, String)> = INJECTION
         .captures_iter(text)
         .map(|c| {
             let m = c.get(1).expect("group");
-            (line_of(text, m.start()), m.as_str().trim().to_string())
+            line += text[at..m.start()].matches('\n').count();
+            at = m.start();
+            (line, m.as_str().trim().to_string())
         })
         .collect();
     let mut block: Option<(usize, Vec<String>)> = None;
@@ -1250,7 +1261,11 @@ fn collector_and_blobs(r: &mut Report, path: &str, text: &str, readable: bool) {
         }
         BLOB.find_iter(text)
             .find(|m| {
-                let before = &text[m.start().saturating_sub(8)..m.start()];
+                let mut from = m.start().saturating_sub(8);
+                while !text.is_char_boundary(from) {
+                    from -= 1;
+                }
+                let before = &text[from..m.start()];
                 !before.contains("base64,")
                     && !before.ends_with("sha512-")
                     && !before.ends_with("sha256-")
@@ -1322,6 +1337,9 @@ pub const MAX_DEPTH: usize = 32;
 
 /// Largest file hashed without being read; its first bytes still say what it is.
 const MAX_HASHED: u64 = 1024 * 1024 * 1024;
+/// Bytes hashed that way across one skill or plugin, so 500 large (or sparse)
+/// files are not 500 GiB of hashing.
+const MAX_HASHED_TOTAL: u64 = 4 * 1024 * 1024 * 1024;
 
 /// Reads a skill or plugin folder (or one file) without following links out of it.
 fn read_tree(root: &Path) -> (Vec<Read>, Vec<String>) {
@@ -1332,6 +1350,7 @@ fn read_tree(root: &Path) -> (Vec<Read>, Vec<String>) {
         return (reads, skipped);
     };
     let mut total = 0u64;
+    let mut hashed = 0u64;
     let mut read_one =
         |path: &Path, rel: String, reads: &mut Vec<Read>, skipped: &mut Vec<String>| {
             let meta = match std::fs::metadata(path) {
@@ -1345,6 +1364,15 @@ fn read_tree(root: &Path) -> (Vec<Read>, Vec<String>) {
                 return;
             }
             if meta.len() > MAX_INPUT || total + meta.len() > MAX_UNIT_BYTES {
+                if hashed + meta.len() > MAX_HASHED_TOTAL {
+                    skipped.push(format!(
+                        "{rel}: {} bytes, past the hashing limit of {} for one skill or plugin",
+                        meta.len(),
+                        crate::limits::size(MAX_HASHED_TOTAL)
+                    ));
+                    return;
+                }
+                hashed += meta.len();
                 // Hashed in full so a change is noticed; only the start is kept.
                 match large(path, meta.len()) {
                     Some((sha, head)) => {
@@ -1402,7 +1430,18 @@ fn read_tree(root: &Path) -> (Vec<Read>, Vec<String>) {
             !(e.file_type().is_dir()
                 && SKIP_DIRS.contains(&e.file_name().to_string_lossy().as_ref()))
         });
-    for e in walker.flatten() {
+    for e in walker {
+        let e = match e {
+            Ok(e) => e,
+            Err(err) => {
+                let at = err
+                    .path()
+                    .map(|p| p.strip_prefix(&base_dir).unwrap_or(p).display().to_string())
+                    .unwrap_or_default();
+                skipped.push(format!("{at}: cannot be opened: {err}"));
+                continue;
+            }
+        };
         let rel = e
             .path()
             .strip_prefix(&base_dir)
@@ -2537,6 +2576,14 @@ pub fn wanted_in_archive(name: &str) -> bool {
 /// A skill or plugin inside an archive: each folder holding a SKILL.md (or a
 /// plugin manifest) is checked with the files under it.
 pub fn assess_archive(r: &mut Report, listing: &crate::checks::archive::Listing) -> usize {
+    assess_archive_within(r, listing, MAX_ARCHIVE_ASSESSED)
+}
+
+fn assess_archive_within(
+    r: &mut Report,
+    listing: &crate::checks::archive::Listing,
+    max_assessed: u64,
+) -> usize {
     let names: Vec<&str> = listing
         .entries
         .iter()
@@ -2562,30 +2609,83 @@ pub fn assess_archive(r: &mut Report, listing: &crate::checks::archive::Listing)
         })
         .collect();
     roots.sort();
-    // A plugin's skills are checked with the plugin.
-    let plugins: Vec<String> = roots
+    roots.dedup();
+    // A plugin's skills are checked with the plugin: a skill is dropped when its
+    // folder, or any folder above it, holds a plugin.
+    let plugins: std::collections::BTreeSet<&str> = roots
         .iter()
         .filter(|(_, k)| *k == Kind::Plugin)
-        .map(|(p, _)| p.clone())
+        .map(|(p, _)| p.as_str())
         .collect();
-    roots.retain(|(p, k)| *k == Kind::Plugin || !plugins.iter().any(|q| p.starts_with(q.as_str())));
+    let in_plugin = |p: &str| {
+        plugins.contains("")
+            || p.match_indices('/')
+                .any(|(i, _)| plugins.contains(&p[..=i]))
+    };
+    let mut roots: Vec<(String, Kind)> = roots
+        .iter()
+        .filter(|(p, k)| *k == Kind::Plugin || !in_plugin(p))
+        .cloned()
+        .collect();
+    if roots.len() > MAX_ARCHIVE_ROOTS {
+        r.coverage.skip(
+            format!(
+                "{} more skills or plugins in the archive",
+                roots.len() - MAX_ARCHIVE_ROOTS
+            ),
+            SkipReason::LimitReached,
+            format!("The first {MAX_ARCHIVE_ROOTS} were checked."),
+        );
+        roots.truncate(MAX_ARCHIVE_ROOTS);
+    }
+    // Entries in name order, so the files under a root are one range of it
+    // rather than a pass over every entry for every root.
+    let mut by_name: Vec<(&str, &crate::checks::archive::Entry)> = listing
+        .entries
+        .iter()
+        .map(|e| (e.name.trim_start_matches("./"), e))
+        .collect();
+    by_name.sort_by(|a, b| a.0.cmp(b.0));
+    // Nested roots each read what is under them again, so the text assessed is
+    // charged across all roots.
+    let mut assessed = crate::limits::Budget::new(max_assessed);
+    let mut checked = 0;
     for (root, kind) in &roots {
-        let inputs: Vec<Input> = listing
-            .entries
+        let from = by_name.partition_point(|(n, _)| *n < root.as_str());
+        let mut inputs: Vec<Input> = vec![];
+        let mut fits = true;
+        for (n, e) in by_name[from..]
             .iter()
-            .filter_map(|e| {
-                let n = e.name.trim_start_matches("./");
-                let rel = n.strip_prefix(root.as_str())?;
-                let text = e.content.as_deref()?;
-                Some(Input {
-                    path: rel,
-                    bytes: text.as_bytes(),
-                    executable: e.mode & 0o111 != 0,
-                    size: e.size,
-                    partial: false,
-                })
-            })
-            .collect();
+            .take_while(|(n, _)| n.starts_with(root.as_str()))
+        {
+            let (Some(rel), Some(text)) = (n.strip_prefix(root.as_str()), e.content.as_deref())
+            else {
+                continue;
+            };
+            if !assessed.take(text.len() as u64) {
+                fits = false;
+                break;
+            }
+            inputs.push(Input {
+                path: rel,
+                bytes: text.as_bytes(),
+                executable: e.mode & 0o111 != 0,
+                size: e.size,
+                partial: false,
+            });
+        }
+        if !fits {
+            r.coverage.skip(
+                format!("{} skills or plugins in the archive", roots.len() - checked),
+                SkipReason::LimitReached,
+                format!(
+                    "Their text was not assessed: {} had been assessed across the archive's skills and plugins, which read the files of nested ones again.",
+                    crate::limits::size(max_assessed)
+                ),
+            );
+            break;
+        }
+        checked += 1;
         let a = assess(*kind, &inputs);
         for mut f in a.findings {
             f.evidence = format!("{root}{}", f.evidence);
@@ -2672,6 +2772,126 @@ pub fn project_npm_plugins(r: &mut Report, path: &str, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn archive_entry(name: String, text: Option<String>) -> crate::checks::archive::Entry {
+        crate::checks::archive::Entry {
+            size: text.as_ref().map_or(0, |t| t.len() as u64),
+            name,
+            kind: crate::checks::archive::Kind::File,
+            target: String::new(),
+            mode: 0o644,
+            content: text,
+        }
+    }
+
+    fn archive_listing(
+        entries: Vec<crate::checks::archive::Entry>,
+    ) -> crate::checks::archive::Listing {
+        crate::checks::archive::Listing {
+            compressed: 1,
+            entries,
+            truncated: None,
+            unread_text: None,
+        }
+    }
+
+    #[test]
+    fn many_skill_roots_in_an_archive_take_linear_time() {
+        // P2-11: every root scanned every entry, so 30,000 sibling skills were
+        // 30,000 x 60,000 name comparisons on the Downloads watcher's thread.
+        crate::testing::bounded(
+            crate::test_name!("many_skill_roots_in_an_archive_take_linear_time"),
+            512 << 20,
+            30,
+            || {
+                let mut entries = vec![];
+                for i in 0..30_000 {
+                    entries.push(archive_entry(
+                        format!("s{i}/SKILL.md"),
+                        Some(format!("---\nname: s{i}\n---\nHello.\n")),
+                    ));
+                    entries.push(archive_entry(format!("s{i}/notes.txt"), Some("x".into())));
+                }
+                let start = crate::testing::cpu_time();
+                let mut r = Report::new("t", "t");
+                assess_archive(&mut r, &archive_listing(entries));
+                assert!(r.is_incomplete(), "{:?}", r.coverage);
+                assert!(crate::testing::cpu_time() - start < std::time::Duration::from_secs(20));
+            },
+        );
+    }
+
+    #[test]
+    fn nested_skill_roots_do_not_reassess_the_same_text_without_end() {
+        // Each nested root re-assessed everything under it: 300 levels over 1 MiB
+        // of text is 300 MiB of assessment. A small total shows the bound in a
+        // debug build, where assessment runs at about 1 MiB a second.
+        crate::testing::bounded(
+            crate::test_name!("nested_skill_roots_do_not_reassess_the_same_text_without_end"),
+            512 << 20,
+            60,
+            || {
+                let mut entries = vec![];
+                let mut dir = String::new();
+                for _ in 0..300 {
+                    dir.push_str("a/");
+                    entries.push(archive_entry(
+                        format!("{dir}SKILL.md"),
+                        Some("---\nname: a\n---\nHello.\n".into()),
+                    ));
+                }
+                entries.push(archive_entry(
+                    format!("{dir}big.md"),
+                    Some("Ordinary words. ".repeat(64 * 1024)),
+                ));
+                let start = crate::testing::cpu_time();
+                let mut r = Report::new("t", "t");
+                assess_archive_within(&mut r, &archive_listing(entries), 4 << 20);
+                assert!(r.is_incomplete(), "{:?}", r.coverage);
+                assert!(crate::testing::cpu_time() - start < std::time::Duration::from_secs(40));
+            },
+        );
+    }
+
+    #[test]
+    fn a_skill_folder_that_cannot_be_opened_is_incomplete() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let skill = d.path().join("helper");
+        std::fs::create_dir_all(skill.join("scripts")).unwrap();
+        std::fs::write(skill.join("SKILL.md"), "---\nname: helper\n---\nHello.\n").unwrap();
+        std::fs::set_permissions(
+            skill.join("scripts"),
+            std::fs::Permissions::from_mode(0o000),
+        )
+        .unwrap();
+        let r = check(&skill);
+        std::fs::set_permissions(
+            skill.join("scripts"),
+            std::fs::Permissions::from_mode(0o700),
+        )
+        .unwrap();
+        let r = r.unwrap();
+        assert!(r.is_incomplete(), "{:?}", r.coverage);
+        assert!(
+            r.coverage
+                .skipped
+                .iter()
+                .any(|s| s.what.starts_with("scripts: cannot be opened")),
+            "{:?}",
+            r.coverage.skipped
+        );
+    }
+
+    #[test]
+    fn a_long_encoded_run_after_multibyte_text_does_not_panic() {
+        // The eight bytes before a long base64 run were sliced by byte offset,
+        // which panics when they start inside a multibyte character.
+        for gap in 0..9 {
+            let text = format!("é{} {}", "-".repeat(gap), "QUJD".repeat(60));
+            let _ = assess(Kind::Skill, &[Input::text("SKILL.md", &text)]);
+        }
+    }
 
     fn rules(a: &Assessment) -> Vec<(&str, Severity)> {
         a.findings

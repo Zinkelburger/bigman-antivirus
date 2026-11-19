@@ -29,6 +29,8 @@ const MAX_CONFIG_FILES: usize = 2_000;
 /// Source files read for the rules in `checks::source`, and their total size.
 pub(crate) const MAX_SOURCE_FILES: usize = 5_000;
 const MAX_SOURCE_BYTES: usize = 64 * 1024 * 1024;
+/// Configuration files read from one project, in bytes actually read.
+const MAX_CONFIG_BYTES: u64 = 64 * 1024 * 1024;
 /// Larger source files are bundles or data, not a loader someone hid in the app.
 pub(crate) const MAX_SOURCE_FILE: u64 = 2 * 1024 * 1024;
 /// Configuration folders at the project root that tools read on their own.
@@ -171,17 +173,31 @@ fn line_of(text: &str, needle: &str) -> usize {
 }
 
 fn evidence(f: &File, line: usize, extra: &str) -> String {
-    let shown = f
-        .text
-        .lines()
-        .nth(line.saturating_sub(1))
-        .unwrap_or("")
-        .trim();
+    let shown = f.text.lines().nth(line.saturating_sub(1)).unwrap_or("");
+    evidence_at(f, line, shown, extra)
+}
+
+/// `evidence` for a line the caller already has, without looking it up again.
+fn evidence_at(f: &File, line: usize, shown: &str, extra: &str) -> String {
     format!(
         "{}, line {line}: {}{extra}",
         f.path.display(),
-        crate::model::clean(shown)
+        crate::model::clean(shown.trim())
     )
+}
+
+/// Tasks or MCP servers listed from one file; each is looked up in the file's
+/// text, so a file with thousands of them would cost thousands of passes.
+const MAX_LISTED: usize = 100;
+
+fn listed_limit(r: &mut Report, f: &File, what: &str, total: usize) {
+    if total > MAX_LISTED {
+        r.coverage.skip(
+            format!("{} more {what} in {}", total - MAX_LISTED, f.path.display()),
+            crate::model::SkipReason::LimitReached,
+            format!("The first {MAX_LISTED} were listed."),
+        );
+    }
 }
 
 /// The rules over one project's files. `git_config` is `.git/config`, which git
@@ -199,9 +215,16 @@ pub fn assess(r: &mut Report, files: &[File], git_config: Option<&str>) {
                 .and_then(|v| v.get("tasks").cloned())
                 .and_then(|t| t.as_array().cloned())
             {
-                for t in tasks.iter().filter(|t| {
-                    t.pointer("/runOptions/runOn").and_then(|v| v.as_str()) == Some("folderOpen")
-                }) {
+                let auto: Vec<&serde_json::Value> = tasks
+                    .iter()
+                    .filter(|t| {
+                        t.pointer("/runOptions/runOn").and_then(|v| v.as_str())
+                            == Some("folderOpen")
+                    })
+                    .collect();
+                listed_limit(r, f, "tasks that run on open", auto.len());
+                let at = line_of(&f.text, "folderOpen");
+                for t in auto.into_iter().take(MAX_LISTED) {
                     let label = t.get("label").and_then(|v| v.as_str()).unwrap_or("a task");
                     let (command, linux) = task_command(t);
                     let command = format!("{command} {linux}");
@@ -230,7 +253,7 @@ pub fn assess(r: &mut Report, files: &[File], git_config: Option<&str>) {
                         } else {
                             format!("Opening this folder in VS Code runs \"{label}\"")
                         },
-                        evidence(f, line_of(&f.text, "folderOpen"), &extra),
+                        evidence(f, at, &extra),
                         "Read the task before opening the folder in a trusted window; VS Code asks only once per folder. Fake job interviews use exactly this: opening the project is the attack.",
                     );
                 }
@@ -285,7 +308,7 @@ pub fn assess(r: &mut Report, files: &[File], git_config: Option<&str>) {
                         "repo.git-filter",
                         Severity::Review,
                         "The project names a git filter that runs on checkout or commit",
-                        evidence(f, i + 1, ""),
+                        evidence_at(f, i + 1, line, ""),
                         "A filter runs only if your git configuration defines it; check no setup script asks you to add one you have not read.",
                     );
                 }
@@ -316,17 +339,23 @@ pub fn assess(r: &mut Report, files: &[File], git_config: Option<&str>) {
                 .and_then(|v| v.get("mcpServers").or_else(|| v.get("servers")).cloned())
                 .and_then(|s| s.as_object().cloned())
             {
-                for (server, spec) in servers {
+                let starting: Vec<(&String, &serde_json::Value)> = servers
+                    .iter()
+                    .filter(|(_, spec)| {
+                        spec.get("command")
+                            .and_then(|c| c.as_str())
+                            .is_some_and(|c| !c.is_empty())
+                    })
+                    .collect();
+                listed_limit(r, f, "MCP servers", starting.len());
+                for (server, spec) in starting.into_iter().take(MAX_LISTED) {
                     let command = spec.get("command").and_then(|c| c.as_str()).unwrap_or("");
-                    if command.is_empty() {
-                        continue;
-                    }
                     let args = spec.get("args").map(|a| a.to_string()).unwrap_or_default();
                     r.add(
                         "repo.mcp-server",
                         Severity::Review,
                         &format!("The project configures an MCP server \"{server}\" that starts a program"),
-                        evidence(f, line_of(&f.text, &server), &format!("\ncommand: {} {}", crate::model::clean(command), crate::model::clean(&args))),
+                        evidence(f, line_of(&f.text, server), &format!("\ncommand: {} {}", crate::model::clean(command), crate::model::clean(&args))),
                         "AI tools start project MCP servers on their own. Check the package and pin its version before allowing it.",
                     );
                 }
@@ -747,54 +776,89 @@ struct Collector {
     source_bytes: usize,
     /// Source files left out by the limits above.
     sources_skipped: usize,
+    /// Configuration files read, charged with their bytes, and those left out.
+    config_budget: crate::limits::Budget,
+    configs_skipped: usize,
+    /// Folders and files the walks could not open (permission denied and the
+    /// like), which leave the result incomplete.
+    walk_errors: Vec<String>,
 }
 
 impl Collector {
-    /// A file the source rules want, within the source budget.
+    /// A file the source rules want, within the source budget. Sizes are the
+    /// target's, never a link's own, and the budget is charged with what is read.
     fn add_source(&mut self, r: &mut Report, rel: PathBuf, want: source::Want) {
         if self.taken.contains(&rel) {
             return;
         }
-        let size = self
-            .root
-            .join(&rel)
-            .symlink_metadata()
-            .map_or(0, |m| m.len());
+        if self.sources >= MAX_SOURCE_FILES {
+            self.sources_skipped += 1;
+            return;
+        }
+        let Some((target, size)) = self.target(r, &rel) else {
+            return;
+        };
         let head = want == source::Want::Head;
         let cost = if head {
             size.min(source::ASSET_HEAD)
         } else {
             size
         } as usize;
-        if self.sources >= MAX_SOURCE_FILES
-            || self.source_bytes + cost > MAX_SOURCE_BYTES
-            || (!head && size > MAX_SOURCE_FILE)
-        {
+        if self.source_bytes + cost > MAX_SOURCE_BYTES || (!head && size > MAX_SOURCE_FILE) {
             self.sources_skipped += 1;
             return;
         }
-        let before = self.files.len();
-        self.add_limited(r, rel, if head { Some(source::ASSET_HEAD) } else { None });
-        if self.files.len() > before {
-            self.sources += 1;
-            self.source_bytes += cost;
+        let read = if head {
+            read_head(&target, source::ASSET_HEAD)
+        } else {
+            read_file(&target, MAX_SOURCE_FILE)
+        };
+        match read {
+            Ok(bytes) if self.source_bytes + bytes.len() <= MAX_SOURCE_BYTES => {
+                self.sources += 1;
+                self.source_bytes += bytes.len();
+                self.push(rel, &bytes);
+            }
+            _ => self.sources_skipped += 1,
         }
     }
 
+    /// A configuration file the rules read, within the configuration budget.
     fn add(&mut self, r: &mut Report, rel: PathBuf) {
-        self.add_limited(r, rel, None);
-    }
-
-    /// Reads a file, or only its first `head` bytes.
-    fn add_limited(&mut self, r: &mut Report, rel: PathBuf, head: Option<u64>) {
         if self.taken.contains(&rel) {
             return;
         }
-        let Ok(target) = self.root.join(&rel).canonicalize() else {
+        let Some((target, size)) = self.target(r, &rel) else {
             return;
         };
+        if size > self.config_budget.left() {
+            self.configs_skipped += 1;
+            return;
+        }
+        match read_file(&target, MAX_INPUT) {
+            Ok(bytes) if self.config_budget.take(bytes.len() as u64) => self.push(rel, &bytes),
+            Ok(_) => self.configs_skipped += 1,
+            Err(e) => r.coverage.skip(
+                rel.display().to_string(),
+                crate::model::SkipReason::Unreadable,
+                format!("{e:#}"),
+            ),
+        }
+    }
+
+    fn push(&mut self, rel: PathBuf, bytes: &[u8]) {
+        self.files.push(File {
+            path: rel,
+            text: String::from_utf8_lossy(bytes).into_owned(),
+        });
+    }
+
+    /// Where `rel` leads and that file's size, if it is a regular file inside the
+    /// project. A link elsewhere is named in the coverage and never read.
+    fn target(&mut self, r: &mut Report, rel: &Path) -> Option<(PathBuf, u64)> {
+        let target = self.root.join(rel).canonicalize().ok()?;
+        self.taken.insert(rel.to_path_buf());
         if !target.starts_with(&self.root) {
-            self.taken.insert(rel.clone());
             r.coverage.skip(
                 rel.display().to_string(),
                 crate::model::SkipReason::NotApplicable,
@@ -803,22 +867,10 @@ impl Collector {
                     target.display()
                 ),
             );
-            return;
+            return None;
         }
-        if !target.is_file() {
-            return;
-        }
-        self.taken.insert(rel.clone());
-        let read = match head {
-            Some(n) => read_head(&target, n),
-            None => read_file(&target, MAX_INPUT),
-        };
-        if let Ok(bytes) = read {
-            self.files.push(File {
-                path: rel,
-                text: String::from_utf8_lossy(&bytes).into_owned(),
-            });
-        }
+        let meta = target.metadata().ok().filter(|m| m.is_file())?;
+        Some((target, meta.len()))
     }
 
     /// `.git/config`, unless `.git` or the file links outside the project: a
@@ -855,12 +907,13 @@ impl Collector {
             );
             return;
         }
+        let mut errors = vec![];
         let entries = walkdir::WalkDir::new(&dir)
             .min_depth(1)
             .max_depth(4)
             .sort_by_file_name()
             .into_iter()
-            .flatten()
+            .filter_map(|e| e.map_err(|e| errors.push(e.to_string())).ok())
             .filter(|e| !e.file_type().is_dir());
         for (n, e) in entries.enumerate() {
             if n == MAX_CONFIG_FILES {
@@ -878,6 +931,7 @@ impl Collector {
                 self.add_source(r, rel, want);
             }
         }
+        self.walk_errors.extend(errors);
     }
 }
 
@@ -910,12 +964,24 @@ pub fn repo_check(dir: &Path) -> Result<Report> {
         sources: 0,
         source_bytes: 0,
         sources_skipped: 0,
+        config_budget: crate::limits::Budget::new(MAX_CONFIG_BYTES),
+        configs_skipped: 0,
+        walk_errors: vec![],
     };
     // First what tools read at the root, which no number of other files can push out.
     let mut root: Vec<String> = std::fs::read_dir(&c.root)?
-        .flatten()
+        .filter_map(|e| e.map_err(|e| c.walk_errors.push(e.to_string())).ok())
+        .take(MAX_FILES + 1)
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
+    if root.len() > MAX_FILES {
+        root.truncate(MAX_FILES);
+        r.coverage.skip(
+            "Project root past its first 20,000 entries",
+            crate::model::SkipReason::LimitReached,
+            dir.display().to_string(),
+        );
+    }
     root.sort();
     for name in &root {
         if CONFIG_DIRS.contains(&name.as_str()) {
@@ -946,7 +1012,8 @@ pub fn repo_check(dir: &Path) -> Result<Report> {
                     || (e.depth() == 1 && CONFIG_DIRS.contains(&name.as_ref()))))
         });
     let mut seen = 0;
-    for e in walker.flatten() {
+    let mut errors = vec![];
+    for e in walker.filter_map(|e| e.map_err(|e| errors.push(e.to_string())).ok()) {
         if e.file_type().is_dir() || e.depth() < 2 {
             continue;
         }
@@ -973,6 +1040,29 @@ pub fn repo_check(dir: &Path) -> Result<Report> {
             c.add_source(&mut r, rel, want);
         }
     }
+    c.walk_errors.extend(errors);
+    if !c.walk_errors.is_empty() {
+        let mut shown = crate::checks::archive::Group::default();
+        c.walk_errors.iter().for_each(|e| shown.push(e.clone()));
+        r.coverage.skip(
+            format!(
+                "{} folders or files that could not be opened",
+                c.walk_errors.len()
+            ),
+            crate::model::SkipReason::Unreadable,
+            shown.evidence(),
+        );
+    }
+    if c.configs_skipped > 0 {
+        r.coverage.skip(
+            format!("{} configuration files", c.configs_skipped),
+            crate::model::SkipReason::LimitReached,
+            format!(
+                "Configuration files were read up to {} in total; these were not read",
+                crate::limits::size(MAX_CONFIG_BYTES)
+            ),
+        );
+    }
     if c.sources_skipped > 0 {
         r.coverage.skip(
             format!("{} source files", c.sources_skipped),
@@ -997,6 +1087,106 @@ pub fn repo_check(dir: &Path) -> Result<Report> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folders_that_cannot_be_opened_leave_the_check_incomplete() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let locked = d.path().join("src/private");
+        std::fs::create_dir_all(&locked).unwrap();
+        std::fs::create_dir_all(d.path().join(".vscode/locked")).unwrap();
+        for dir in [&locked, &d.path().join(".vscode/locked")] {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+        }
+        let r = repo_check(d.path());
+        for dir in [&locked, &d.path().join(".vscode/locked")] {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let r = r.unwrap();
+        let s = r
+            .coverage
+            .skipped
+            .iter()
+            .find(|s| s.what == "2 folders or files that could not be opened")
+            .unwrap_or_else(|| panic!("{:?}", r.coverage.skipped));
+        assert!(s.detail.contains("private"), "{}", s.detail);
+    }
+
+    #[test]
+    fn many_findings_in_one_file_take_linear_time() {
+        // Each .gitattributes finding looked its line up from the top again, and
+        // each auto-run task or MCP server searched the whole file for itself.
+        crate::testing::bounded(
+            crate::test_name!("many_findings_in_one_file_take_linear_time"),
+            512 << 20,
+            30,
+            || {
+                let attributes = "x filter=evil\n".repeat(200_000);
+                let servers: Vec<String> = (0..20_000)
+                    .map(|i| format!("\"s{i}\": {{\"command\": \"npx\", \"args\": [\"x{i}\"]}}"))
+                    .collect();
+                let mcp = format!(
+                    "{{\"padding\": \"{}\", \"mcpServers\": {{{}}}}}",
+                    "p".repeat(4 << 20),
+                    servers.join(",\n")
+                );
+                let files = [
+                    File {
+                        path: ".gitattributes".into(),
+                        text: attributes,
+                    },
+                    File {
+                        path: ".mcp.json".into(),
+                        text: mcp,
+                    },
+                ];
+                let mut r = Report::new("t", "t");
+                assess(&mut r, &files, None);
+                assert!(
+                    r.findings
+                        .iter()
+                        .filter(|f| f.rule == "repo.mcp-server")
+                        .count()
+                        <= MAX_LISTED
+                );
+                assert!(r.is_incomplete());
+            },
+        );
+    }
+
+    #[test]
+    fn links_to_one_large_file_are_charged_what_is_read() {
+        // P2-9: the source budget was charged the link's own few bytes while the
+        // 8 MiB target was read, so 5,000 links to it were about 40 GB.
+        crate::testing::bounded(
+            crate::test_name!("links_to_one_large_file_are_charged_what_is_read"),
+            256 << 20,
+            300,
+            || {
+                let d = tempfile::tempdir().unwrap();
+                let big = d.path().join("big.js");
+                std::fs::File::create(&big)
+                    .unwrap()
+                    .set_len(MAX_INPUT)
+                    .unwrap();
+                for i in 0..5000 {
+                    std::os::unix::fs::symlink("big.js", d.path().join(format!("l{i}.js")))
+                        .unwrap();
+                }
+                // And configuration files, which had no byte budget at all.
+                std::fs::create_dir(d.path().join(".vscode")).unwrap();
+                for i in 0..1000 {
+                    std::os::unix::fs::symlink(
+                        "../big.js",
+                        d.path().join(format!(".vscode/t{i}.json")),
+                    )
+                    .unwrap();
+                }
+                let r = repo_check(d.path()).unwrap();
+                assert!(r.is_incomplete(), "{:?}", r.coverage);
+            },
+        );
+    }
 
     #[test]
     fn strips_comments_and_trailing_commas_outside_strings() {
