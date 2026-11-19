@@ -70,7 +70,16 @@ pub fn run_with_input(
     seconds: u64,
     cancel: &Cancel,
 ) -> Result<Output> {
-    run_inner(cmd, input, None, seconds, cancel)
+    run_inner(cmd, input, None, seconds, cancel, true)
+}
+
+/// Like `run`, but the command stays in this process's process group, so a
+/// program that asks on the terminal can read it: pkexec's own text agent,
+/// when `bigman` runs in a terminal with no graphical polkit agent. In a
+/// process group of its own it would be stopped (SIGTTIN) on its first read
+/// and wait for ever. Only the command itself is stopped on a timeout.
+pub fn run_in_terminal(cmd: &mut Command, seconds: u64, cancel: &Cancel) -> Result<Output> {
+    run_inner(cmd, &[], None, seconds, cancel, false)
 }
 
 /// Like `run_with_input`, with standard output written to `out` in full instead of
@@ -82,7 +91,7 @@ pub fn run_to_file(
     seconds: u64,
     cancel: &Cancel,
 ) -> Result<Output> {
-    run_inner(cmd, input, Some(out), seconds, cancel)
+    run_inner(cmd, input, Some(out), seconds, cancel, true)
 }
 
 fn run_inner(
@@ -91,6 +100,7 @@ fn run_inner(
     out: Option<std::fs::File>,
     seconds: u64,
     cancel: &Cancel,
+    own_group: bool,
 ) -> Result<Output> {
     if cancel.load(Ordering::Relaxed) {
         return Ok(Output {
@@ -108,8 +118,10 @@ fn run_inner(
     })
     .stdout(out.map_or_else(Stdio::piped, Stdio::from))
     .stderr(Stdio::piped())
-    .env("LC_ALL", "C")
-    .process_group(0);
+    .env("LC_ALL", "C");
+    if own_group {
+        cmd.process_group(0);
+    }
     let mut child = cmd.spawn().with_context(|| {
         format!(
             "Cannot start {:?}; install the tool or check its configuration",
@@ -117,6 +129,8 @@ fn run_inner(
         )
     })?;
     let pid = child.id() as i32;
+    // The process group to stop, or only the command when it has none of its own.
+    let target = if own_group { -pid } else { pid };
     if let Some(mut stdin) = child.stdin.take() {
         let input = input.to_vec();
         // A writer thread, so a command that never reads cannot block us.
@@ -141,7 +155,7 @@ fn run_inner(
         }
         if cancel.load(Ordering::Relaxed) || start.elapsed() >= Duration::from_secs(seconds) {
             interrupted = true;
-            let killed = unsafe { libc::kill(-pid, libc::SIGKILL) };
+            let killed = unsafe { libc::kill(target, libc::SIGKILL) };
             if killed != 0 && std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH) {
                 cancellation_note="Cancellation was requested but permission to stop the process was denied. The privileged operation may still be running; check its package-manager/service status.".into();
                 break None;
@@ -151,8 +165,10 @@ fn run_inner(
         std::thread::sleep(Duration::from_millis(30));
     };
     // Reap descendants that kept pipes open or attempted to outlive the job.
-    unsafe {
-        libc::kill(-pid, libc::SIGKILL);
+    if own_group {
+        unsafe {
+            libc::kill(-pid, libc::SIGKILL);
+        }
     }
     if status.is_none() {
         std::thread::spawn(move || {

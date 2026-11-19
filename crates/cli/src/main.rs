@@ -560,9 +560,20 @@ fn run() -> Result<()> {
                 }
                 Some(action) => {
                     let p = bigman_core::actions::preview(&action, &store)?;
+                    println!("{}\n\n{}", p.title, p.summary);
+                    if let Some(n) = &p.note {
+                        println!("\n{n}");
+                    }
+                    if !p.facts.is_empty() {
+                        println!();
+                        for f in &p.facts {
+                            println!("{}: {}", f.label, f.value);
+                        }
+                    }
                     println!(
-                        "{}\n\n{}\n\nExactly what changes:\n{}",
-                        p.title, p.summary, p.details
+                        "\n{}:\n{}",
+                        p.details_label.as_deref().unwrap_or("Exactly what changes"),
+                        p.details
                     );
                     if let Some(u) = p.undo {
                         println!("\nTo undo: {u}");
@@ -862,7 +873,13 @@ fn run() -> Result<()> {
                     for f in &p.facts {
                         println!("{}: {}", f.label, f.value);
                     }
-                    println!("\nThe commands run as root:\n{}", p.details);
+                    println!(
+                        "\n{}:\n{}",
+                        p.details_label
+                            .as_deref()
+                            .unwrap_or("The commands run as root"),
+                        p.details
+                    );
                     println!("\nNothing has changed. Run again with --apply to make this change.");
                 }
                 None
