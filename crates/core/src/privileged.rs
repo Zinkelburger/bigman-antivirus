@@ -232,7 +232,7 @@ pub fn run(op: &Op, stop: &Cancel) -> Result<Report> {
     };
     let mut cmd = Command::new(&command[0]);
     cmd.args(&command[1..]);
-    let o = runner::run(&mut cmd, 900, stop)?;
+    let o = runner::run_in_terminal(&mut cmd, 900, stop)?;
     // pkexec exits 126 when the dialog is dismissed and 127 when approval is
     // refused or cannot be asked for; bigman-admin never uses either.
     if matches!(o.code, Some(126) | Some(127)) && o.stdout.trim().is_empty() {
@@ -312,6 +312,130 @@ mod tests {
             show(&["/usr/bin/sh".into(), "-c".into(), "echo 'a b'".into()]),
             r"/usr/bin/sh -c 'echo '\''a b'\'''"
         );
+    }
+
+    /// Every Rust file of the workspace's programs.
+    fn sources() -> Vec<(PathBuf, String)> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut out = vec![];
+        for dir in [
+            "crates/core/src",
+            "crates/cli/src",
+            "crates/daemon/src",
+            "crates/native-host/src",
+            "crates/app/src-tauri/src",
+            "crates/canary-helper/src",
+        ] {
+            for e in walkdir::WalkDir::new(root.join(dir)).into_iter().flatten() {
+                if e.path().extension().is_some_and(|x| x == "rs") {
+                    let text = std::fs::read_to_string(e.path()).unwrap();
+                    out.push((e.path().to_path_buf(), text));
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn only_this_module_hands_anything_to_root() {
+        // pkexec is named here and nowhere else, and what this module runs
+        // through it is an entry-point operation (Via::EntryPoint) or the
+        // single command that operation is (Via::Command): a new action
+        // cannot reach root with a script of its own.
+        let files = sources();
+        assert!(files.len() > 50, "found the sources");
+        for (path, text) in &files {
+            if path.ends_with("privileged.rs") {
+                continue;
+            }
+            for needle in [
+                "\"pkexec\"",
+                "pkexec_script",
+                "Command::new(\"sudo\")",
+                "Command::new(\"su\")",
+                "Command::new(\"doas\")",
+            ] {
+                assert!(!text.contains(needle), "{} names {needle}", path.display());
+            }
+        }
+        let this = include_str!("privileged.rs");
+        let code = &this[..this.find("#[cfg(test)]").unwrap()];
+        assert_eq!(code.matches("system_program(\"pkexec\")").count(), 1);
+        assert!(!code.contains("\"sh\"") && !code.contains("\"-c\""));
+        assert_eq!(
+            code.matches("Command::new(").count(),
+            2,
+            "the explanation and the run"
+        );
+    }
+
+    #[test]
+    fn a_preview_renders_exactly_the_reported_steps() {
+        let op = Op::parse(&[
+            "zone-close".into(),
+            "public".into(),
+            "1025-65535/tcp".into(),
+        ])
+        .unwrap();
+        let mut report = bigman_admin::explain(&op, &bigman_admin::system::RealSystem::for_you());
+        report.steps = vec![
+            Step::Run(vec![
+                "/usr/bin/firewall-cmd".into(),
+                "--permanent".into(),
+                "--zone=public".into(),
+                "--remove-port=1025-65535/tcp".into(),
+            ]),
+            Step::Run(vec!["/usr/bin/firewall-cmd".into(), "--reload".into()]),
+        ];
+        report.outcome = Outcome::Explained;
+        report.digest = bigman_admin::plan::digest(&report.steps);
+        let command = vec![
+            "/usr/bin/pkexec".to_string(),
+            PACKAGED_PATH.into(),
+            "zone-close".into(),
+            "public".into(),
+            "1025-65535/tcp".into(),
+            format!("--expect={}", report.digest),
+        ];
+        let e = Explained {
+            op: op.clone(),
+            report: report.clone(),
+            via: Via::EntryPoint {
+                command: command.clone(),
+            },
+        };
+        let s = e.shown().unwrap();
+        assert_eq!(s.details, render(&report.steps));
+        let fact = |label: &str| s.facts.iter().find(|(l, _)| l == label).unwrap().1.clone();
+        assert_eq!(fact("Polkit action"), "org.bigman.admin.zone-close");
+        assert_eq!(fact("Command line"), show(&command));
+        // The message as polkit expands it from pkexec's command_line.
+        assert!(fact("Password prompt").ends_with(&format!(
+            "{PACKAGED_PATH} zone-close public 1025-65535/tcp --expect={}",
+            report.digest
+        )));
+        assert!(!fact("Password prompt").contains("$("));
+        let one = Explained {
+            op,
+            report: Report {
+                steps: report.steps[..1].to_vec(),
+                ..report
+            },
+            via: Via::Command {
+                command: vec![
+                    "/usr/bin/pkexec".into(),
+                    "/usr/bin/firewall-cmd".into(),
+                    "--reload".into(),
+                ],
+            },
+        };
+        let s = one.shown().unwrap();
+        assert!(s.who.contains("Polkit asks for your password"));
+        assert_eq!(
+            s.facts[0].1,
+            "Authentication is needed to run `/usr/bin/firewall-cmd --reload' as the super user"
+        );
+        assert_eq!(s.facts[1].1, "org.freedesktop.policykit.exec");
     }
 
     #[test]

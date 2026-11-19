@@ -735,6 +735,24 @@ pub mod tests {
             for s in &p.steps {
                 if let Step::Run(argv) = s {
                     assert!(argv[0].starts_with('/'), "{}: {argv:?}", a.name);
+                    // No shell, no interpreter: only the programs these changes need.
+                    let program = argv[0].rsplit('/').next().unwrap();
+                    assert!(
+                        [
+                            "systemctl",
+                            "firewall-cmd",
+                            "ufw",
+                            "sysctl",
+                            "usermod",
+                            "gpasswd",
+                            "dnf",
+                            "apt-get",
+                            "pacman"
+                        ]
+                        .contains(&program),
+                        "{}: {argv:?}",
+                        a.name
+                    );
                 }
             }
             // A plan is the same each time it is worked out.
