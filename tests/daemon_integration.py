@@ -374,9 +374,10 @@ sys.exit(1 if detected else 0)
         daemon.terminate()
         daemon.wait(timeout=10)
 
-    # Hardening over the socket, as the app does it, against a second daemon whose
-    # PATH holds stand-in systemctl, pkexec and npm (hardening_fakes.py), so the
-    # administrator change runs without root and touches nothing on this computer.
+    # Hardening over the socket, as the app does it, against a second daemon given
+    # stand-in systemctl, pkexec and npm (hardening_fakes.py) through
+    # BIGMAN_TEST_STAND_INS, never PATH, so the administrator change runs without
+    # root and touches nothing on this computer.
     hhome = root / 'harden-home'
     htools = root / 'harden-tools'
     hhome.mkdir()
