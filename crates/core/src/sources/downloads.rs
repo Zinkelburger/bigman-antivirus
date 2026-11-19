@@ -141,7 +141,24 @@ impl Downloads {
         } else if routed == route::Inspector::Installer && !script(path) {
             scan::scan(ctx.store, path, &self.stop)
         } else {
-            match route::inspect_any(ctx.store, &subject, &self.stop) {
+            match route::inspect_any_or_stopped(ctx.store, &subject, &self.stop) {
+                // An inspection stopped at its memory or time limit: the file
+                // still gets a signature scan, and the result says why it is
+                // a scan.
+                Err(e) if e.is::<crate::checks::isolated::Stopped>() => {
+                    let stopped = e
+                        .downcast::<crate::checks::isolated::Stopped>()
+                        .expect("checked");
+                    scan::scan(ctx.store, path, &self.stop).and_then(|mut r| {
+                        r.coverage.skip(
+                            stopped.label.as_str(),
+                            SkipReason::LimitReached,
+                            format!("{} The file was scanned with ClamAV instead.", stopped.why),
+                        );
+                        ctx.store.save(&r)?;
+                        Ok(r)
+                    })
+                }
                 // A file named or shaped like a package or archive that its
                 // inspector cannot read still gets a signature scan.
                 Err(e) if routed != route::Inspector::Installer => {

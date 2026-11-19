@@ -4,8 +4,9 @@
 //! `isolate_with`, `route::inspect_any` and `route::project` run each local
 //! inspection as `<program> --inspect-child ...` under an address-space, CPU
 //! and wall-clock limit; the child saves its report in the store and prints its
-//! id. If the child dies or runs out of time, the result is a saved
-//! "Incomplete" report that says so, never a crash of the daemon. Without
+//! id. If the child dies or runs out of time, the result is a `Stopped` error
+//! that callers turn into a saved "Incomplete" report saying so (the Downloads
+//! watch scans the file with ClamAV as well), never a crash of the daemon. Without
 //! `isolate_with` (the CLI, tests) inspections run in-process as before.
 use crate::{
     model::{Report, SkipReason},
@@ -169,13 +170,55 @@ fn run_with(
             }
         )
     };
-    let mut r = Report::new(label, target);
-    if Path::new(target).is_file() {
-        r.sha256 = crate::checks::archive::file_digest(Path::new(target)).ok();
+    Err(Stopped {
+        label: label.to_string(),
+        why,
     }
-    r.coverage.skip(label, SkipReason::LimitReached, why);
-    store.save(&r)?;
-    Ok(r)
+    .into())
+}
+
+/// An isolated inspection that a limit stopped (memory, processor time, wall
+/// time) or that died. Callers that have something else to offer, such as the
+/// Downloads watch's ClamAV scan, use it; `report` is the plain result.
+#[derive(Debug)]
+pub struct Stopped {
+    /// The inspector's name, as reports show it.
+    pub label: String,
+    /// Which limit it reached, for the report's coverage.
+    pub why: String,
+}
+
+impl std::fmt::Display for Stopped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.why)
+    }
+}
+
+impl std::error::Error for Stopped {}
+
+impl Stopped {
+    /// The saved "Incomplete" report that says which limit was reached.
+    pub fn report(&self, store: &Store, target: &str) -> Result<Report> {
+        let mut r = Report::new(&self.label, target);
+        if Path::new(target).is_file() {
+            r.sha256 = crate::checks::archive::file_digest(Path::new(target)).ok();
+        }
+        r.coverage
+            .skip(&self.label, SkipReason::LimitReached, &self.why);
+        store.save(&r)?;
+        Ok(r)
+    }
+}
+
+/// `result`, with a stopped inspection turned into its saved report.
+pub(crate) fn settle(result: Result<Report>, store: &Store, target: &str) -> Result<Report> {
+    match result {
+        Err(e) => match e.downcast::<Stopped>() {
+            Ok(stopped) => stopped.report(store, target),
+            Err(e) => Err(e),
+        },
+        ok => ok,
+    }
 }
 
 /// The child's side: `args` are what follows `CHILD_ARG`. Returns the exit status.
@@ -219,7 +262,9 @@ fn test_hooks() {
         Ok("allocate") => {
             let mut hold: Vec<Vec<u8>> = vec![];
             loop {
-                hold.push(vec![1u8; 64 << 20]);
+                // Zeroed pages are reserved, not touched: the address-space
+                // limit is reached without the memory being used.
+                hold.push(vec![0u8; 64 << 20]);
             }
         }
         Ok("hang") => loop {

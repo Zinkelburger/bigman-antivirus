@@ -110,6 +110,13 @@ fn starts_with(path: &Path, magic: &[u8]) -> bool {
 }
 
 pub fn inspect_any(store: &Store, target: &str, stop: &Cancel) -> Result<Report> {
+    isolated::settle(inspect_any_or_stopped(store, target, stop), store, target)
+}
+
+/// `inspect_any`, except that an isolated inspection stopped by a limit is an
+/// `isolated::Stopped` error rather than its saved report, for callers that
+/// can still offer something else, such as a ClamAV scan.
+pub fn inspect_any_or_stopped(store: &Store, target: &str, stop: &Cancel) -> Result<Report> {
     let inspector = choose(target);
     // Local files run in a child when the daemon asked for it; URLs are fetched
     // by bounded tools (curl, git) and stay here.
@@ -337,7 +344,7 @@ pub fn project(store: &Store, dir: &Path) -> Result<Report> {
         "Project inspection",
         &crate::runner::cancel(),
     ) {
-        return r;
+        return isolated::settle(r, store, &target);
     }
     let r = project_report(dir)?;
     store.save(&r)?;
