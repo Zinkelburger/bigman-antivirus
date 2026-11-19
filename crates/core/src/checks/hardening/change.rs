@@ -226,6 +226,10 @@ pub(crate) mod tests {
                 "{cmd:?}"
             );
             assert_eq!(one.resolved().unwrap().describe(), cmd[1..].join(" "));
+            // What the preview resolved runs as it is: resolving again keeps it.
+            let shown = one.resolved().unwrap();
+            assert_eq!(shown.resolved().unwrap(), shown);
+            assert_eq!(shown.admin_command().unwrap(), cmd);
         }
         // Your own changes run as you, as written.
         let mine = Change::user(vec![run(&["gsettings", "reset", "a", "b"])]);

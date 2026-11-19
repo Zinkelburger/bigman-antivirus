@@ -332,7 +332,7 @@ sys.exit(1 if detected else 0)
         # The app sends only the suggestion's id; the daemon works out the command.
         action = {'kind': 'harden', 'id': 'harden.sshd'}
         plan = value({'type': 'preview', 'action': action}, 'plan')
-        assert plan['verb'] == 'Turn off' and plan['details'] == 'systemctl disable --now sshd.service', plan
+        assert plan['verb'] == 'Turn off' and plan['details'] == f'{htools}/systemctl disable --now sshd.service', plan
         assert 'Polkit asks for your password' in plan['summary'] and hardening_fakes.pkexec_calls(htools) == []
         done = value({'type': 'apply', 'action': action}, 'done')
         assert 'new setting is in place' in done['message'], done
@@ -342,7 +342,7 @@ sys.exit(1 if detected else 0)
         assert [a['id'] for a in after['applied']] == ['harden.sshd']
         assert 'harden.sshd' not in {s['id'] for s in after['suggestions']}
         undo_plan = value({'type': 'preview', 'action': done['undo']}, 'plan')
-        assert undo_plan['details'] == 'systemctl enable --now sshd.service', undo_plan
+        assert undo_plan['details'] == f'{htools}/systemctl enable --now sshd.service', undo_plan
         value({'type': 'apply', 'action': done['undo']}, 'done')
         assert hardening_fakes.unit(htools, 'sshd.service')['active'] == 'active'
         assert value({'type': 'hardening'}, 'hardening')['applied'] == []
