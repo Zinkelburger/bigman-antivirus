@@ -4,7 +4,7 @@
 //! retyped within `/1`; new fields may be added.
 use super::{EvidenceMode, ExportSettings};
 use crate::{
-    model::{Event, Link, Severity, SkipReason, SourceId},
+    model::{clean, Closing, Event, Link, Severity, SkipReason, SourceId, Verb, BY_BIGMAND},
     sources::{Preferences, SourceStatus},
 };
 use serde::{Deserialize, Serialize};
@@ -29,6 +29,10 @@ pub enum Kind {
     SettingsChanged,
     /// A source (or export sink) stopped or started working, or was turned off or on.
     SourceChanged,
+    /// Someone dealt with an open item (or Bigman closed one that no longer applies).
+    ItemClosed,
+    /// A closed item was opened again by taking its decision back.
+    ItemReopened,
     /// Sent by `bigman export test`; never a finding.
     Test,
 }
@@ -42,6 +46,8 @@ impl Kind {
             Kind::Stopped => "stopped",
             Kind::SettingsChanged => "settings_changed",
             Kind::SourceChanged => "source_changed",
+            Kind::ItemClosed => "item_closed",
+            Kind::ItemReopened => "item_reopened",
             Kind::Test => "test",
         }
     }
@@ -166,6 +172,13 @@ pub struct Record {
     pub off: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub why: Option<SkipReason>,
+    // Item closed and reopened.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verb: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub through_event_id: Option<i64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -378,6 +391,9 @@ impl Record {
             ok: None,
             off: None,
             why: None,
+            verb: None,
+            by: None,
+            through_event_id: None,
         }
     }
 
@@ -385,7 +401,9 @@ impl Record {
     pub fn event(e: &Event, identity: &Identity, evidence: EvidenceMode) -> Record {
         let (evidence, truncated) = match evidence {
             EvidenceMode::Full => {
-                let (text, cut) = cap_evidence(&e.evidence);
+                // Redacted before it is cut, so a cut can never leave part of a
+                // secret that the whole one would have matched.
+                let (text, cut) = cap_evidence(&clean(&e.evidence));
                 (Some(text), Some(cut))
             }
             EvidenceMode::None => (None, None),
@@ -396,10 +414,10 @@ impl Record {
             rule: e.rule.clone(),
             severity: Some(e.severity),
             level: Some(level(e.severity)),
-            summary: Some(e.summary.clone()),
+            summary: Some(clean(&e.summary)),
             evidence,
             evidence_truncated: truncated,
-            key: Some(e.key.clone()),
+            key: Some(clean(&e.key)),
             first_seen: Some(e.seen_before == 0),
             seen_before: Some(e.seen_before),
             first_at: Some(rfc3339(e.first_at)),
@@ -516,6 +534,36 @@ impl Record {
         }
     }
 
+    /// A closing or reopening of an open item, from the store's closings log.
+    /// `item` is the item's newest Review or High entry the closing covered
+    /// (for a reopening, the one it opened again), when the store still has it.
+    pub fn closing(identity: &Identity, n: u64, c: &Closing, item: Option<&Event>) -> Record {
+        let who = if c.by == BY_BIGMAND {
+            "Bigman"
+        } else {
+            c.by.as_str()
+        };
+        let what = item.map_or_else(|| clean(&c.key), |e| clean(&e.summary));
+        let (kind, done) = if c.reopen {
+            (Kind::ItemReopened, "Reopened")
+        } else {
+            (Kind::ItemClosed, "Closed")
+        };
+        Record {
+            source: Some(c.source.as_str().into()),
+            key: Some(clean(&c.key)),
+            verb: Some(c.verb.as_str().into()),
+            by: Some(c.by.clone()),
+            through_event_id: (c.through > 0).then_some(c.through),
+            rule: item.and_then(|e| e.rule.clone()),
+            // The item's rating, so a collector can tell what was dealt with.
+            // No `level`: a closing is not itself a finding to compare.
+            severity: item.map(|e| e.severity),
+            summary: Some(format!("{done} by {who}, {}: {what}", verb_words(c.verb))),
+            ..Record::lifecycle(identity, kind, n, c.at)
+        }
+    }
+
     /// The record `bigman export test` sends.
     pub fn test(identity: &Identity, millis: u64) -> Record {
         Record {
@@ -527,12 +575,28 @@ impl Record {
     /// The record as one line of JSON, without the newline, never longer than
     /// `MAX_RECORD` bytes.
     pub fn to_line(&self) -> String {
+        let r = self.cleaned();
         // Serializing plain strings, numbers and maps cannot fail.
-        let line = serde_json::to_string(&Envelope { bigman: self }).unwrap_or_default();
+        let line = serde_json::to_string(&Envelope { bigman: &r }).unwrap_or_default();
         if line.len() <= MAX_RECORD {
             return line;
         }
-        self.fitted().to_line_unchecked()
+        r.fitted().to_line_unchecked()
+    }
+
+    /// The free-text fields redacted and escaped as Activity shows them
+    /// (`model::clean`). The constructors already did this; doing it again on
+    /// the way out means no record reaches a sink without it. Cleaning is
+    /// idempotent.
+    fn cleaned(&self) -> Record {
+        let mut r = self.clone();
+        for text in [&mut r.summary, &mut r.evidence, &mut r.key]
+            .into_iter()
+            .flatten()
+        {
+            *text = clean(text);
+        }
+        r
     }
 
     fn to_line_unchecked(&self) -> String {
@@ -577,7 +641,7 @@ impl Record {
     /// The same record indented for reading, fields in the order they are sent.
     pub fn to_pretty(&self) -> String {
         serde_json::to_string_pretty(&Envelope {
-            bigman: self.fitted(),
+            bigman: self.cleaned().fitted(),
         })
         .unwrap_or_default()
     }
@@ -587,17 +651,47 @@ impl Record {
     }
 
     /// The syslog priority journald files it under: 6 for Info and every
-    /// lifecycle record, 5 for Review, 4 for High.
+    /// lifecycle record (a closing included, whatever the item's rating), 5 for
+    /// Review, 4 for High.
     pub fn priority(&self) -> u8 {
-        match self.severity {
+        match self.event_severity() {
             Some(Severity::High) => 4,
             Some(Severity::Review) => 5,
             _ => 6,
         }
     }
 
+    /// The severity of a timeline entry; None for every other kind.
+    fn event_severity(&self) -> Option<Severity> {
+        self.severity.filter(|_| self.kind == Kind::Event)
+    }
+
+    /// `severity` as journald's BIGMAN_SEVERITY carries it: timeline entries only.
     pub fn severity_str(&self) -> Option<&'static str> {
-        self.severity.map(severity_str)
+        self.event_severity().map(severity_str)
+    }
+}
+
+/// How a closing record's summary names the decision.
+fn verb_words(verb: Verb) -> &'static str {
+    match verb {
+        Verb::MarkKnown => "marked as known",
+        Verb::Approve => "approved",
+        Verb::AcceptBaseline => "accepted as the baseline",
+        Verb::LeaveAsIs => "left as it is",
+        Verb::Harden => "changed as suggested",
+        Verb::Quarantine => "every flagged file quarantined",
+        Verb::Looked => "marked as reviewed",
+        Verb::NoLongerApplies => "no longer applies",
+        Verb::Seen => "marked as seen before items were tracked",
+        Verb::CarriedOver => "decided before items were tracked",
+        Verb::TakeBackMark => "mark taken back",
+        Verb::TakeBackApproval => "approval taken back",
+        Verb::RestoreBaseline => "previous baseline restored",
+        Verb::SuggestAgain => "suggested again",
+        Verb::UndoHardening => "change undone",
+        Verb::Restore => "restored from quarantine",
+        Verb::Reopen => "review taken back",
     }
 }
 
@@ -681,6 +775,25 @@ pub fn samples() -> Vec<Record> {
             last_event_id: Some(4813),
             ..health(300)
         });
+    // Mark as reviewed on the skill entry, then its Undo.
+    let reviewed = Closing {
+        id: 7,
+        at: at + 680,
+        source: first.source,
+        key: first.key.clone(),
+        verb: Verb::Looked,
+        reopen: false,
+        by: "alice".into(),
+        through: first.id,
+        subject: first.key.clone(),
+    };
+    let reopened = Closing {
+        id: 8,
+        at: at + 690,
+        verb: Verb::Reopen,
+        reopen: true,
+        ..reviewed.clone()
+    };
     let projects_off = super::changes(
         super::CHECKS,
         &Preferences::default(),
@@ -699,6 +812,8 @@ pub fn samples() -> Vec<Record> {
         Record::stopped(&identity, 18, at + 600, "signal"),
         Record::settings_changed(&identity, 19, at + 660, &projects_off[0]),
         Record::source_changed(&identity, 20, at - 7_195, &sources[1]),
+        Record::closing(&identity, 21, &reviewed, Some(&first)),
+        Record::closing(&identity, 22, &reopened, Some(&first)),
         Record::test(&identity, (at + 720) * 1_000),
     ]
 }
@@ -942,6 +1057,8 @@ mod tests {
             Kind::Stopped,
             Kind::SettingsChanged,
             Kind::SourceChanged,
+            Kind::ItemClosed,
+            Kind::ItemReopened,
             Kind::Test,
         ] {
             assert!(kinds.contains(&k), "{k:?} missing from the samples");
@@ -961,7 +1078,8 @@ mod tests {
     #[test]
     fn a_pathological_record_is_shortened_to_fit_and_says_so() {
         let mut e = event(Severity::High, 0, Some("download.desktop-file"));
-        // Control characters escape to six bytes each; quotes to two.
+        // Control characters are escaped as Activity shows them (`\u{1}`, six
+        // bytes, seven in JSON); quotes escape to two bytes.
         e.evidence = "\"".repeat(EVIDENCE_CAP);
         e.summary = "\u{1}".repeat(5_000) + "é" + &"x".repeat(40_000);
         e.key = "🦀".repeat(1_000);
@@ -978,7 +1096,11 @@ mod tests {
         assert_eq!(back.truncated, Some(true));
         assert_eq!(back.evidence.as_deref(), Some(""), "evidence goes first");
         let summary = back.summary.unwrap();
-        assert!(summary.starts_with('\u{1}') && summary.len() < e.summary.len());
+        assert!(summary.starts_with("\\u{1}") && !summary.contains('\u{1}'));
+        assert!(
+            summary.len() < clean(&e.summary).len(),
+            "the summary was cut"
+        );
         assert_eq!(
             back.key.as_deref(),
             Some(e.key.as_str()),
@@ -1051,5 +1173,144 @@ mod tests {
             .with_previous(None)
             .previous
             .is_none());
+    }
+
+    /// A GitHub token in the shape the redaction recognises (36 characters after ghp_).
+    const TOKEN: &str = "ghp_A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8";
+
+    #[test]
+    fn a_secret_in_an_entry_never_reaches_a_record() {
+        let mut e = event(Severity::High, 0, Some("download.desktop-file"));
+        e.summary = format!("Script fetches with {TOKEN}");
+        e.key = format!("download:https://x-access-token:{TOKEN}@example.org/a.sh");
+        // The token straddles the 8 KiB cap: cutting first would leave most of
+        // it, too short for the pattern to recognise.
+        e.evidence = format!("{}GITHUB_TOKEN={TOKEN} curl", "x".repeat(EVIDENCE_CAP - 20));
+        for r in [
+            Record::event(&e, &identity(None), EvidenceMode::Full),
+            Record::closing(
+                &identity(None),
+                1,
+                &Closing {
+                    id: 1,
+                    at: 0,
+                    source: e.source,
+                    key: e.key.clone(),
+                    verb: Verb::Looked,
+                    reopen: false,
+                    by: "alice".into(),
+                    through: e.id,
+                    subject: e.key.clone(),
+                },
+                Some(&e),
+            ),
+        ] {
+            let line = r.to_line();
+            assert!(!line.contains(&TOKEN[4..16]), "{line}");
+            assert!(line.contains("[redacted"), "{line}");
+            assert!(!r.to_pretty().contains(&TOKEN[4..16]));
+        }
+    }
+
+    #[test]
+    fn closings_say_who_decided_what_with_which_verb() {
+        let id = identity(Some("ab"));
+        let item = event(Severity::High, 2, Some("download.desktop-file"));
+        let closing = Closing {
+            id: 3,
+            at: 1_795_096_931,
+            source: SourceId::Download,
+            key: item.key.clone(),
+            verb: Verb::Looked,
+            reopen: false,
+            by: "alice".into(),
+            through: 7,
+            subject: item.key.clone(),
+        };
+        let r = Record::closing(&id, 12, &closing, Some(&item));
+        let v: serde_json::Value = serde_json::from_str(&r.to_line()).unwrap();
+        let b = &v["bigman"];
+        assert_eq!(b["kind"], "item_closed");
+        assert_eq!(b["id"], "ab:1000:9f3c2a7d51e04b86:item_closed:12");
+        assert_eq!(b["at"], "2026-11-19T14:02:11Z");
+        assert_eq!(
+            (b["source"].as_str(), b["key"].as_str()),
+            (Some("download"), Some(item.key.as_str()))
+        );
+        assert_eq!(
+            (b["verb"].as_str(), b["by"].as_str()),
+            (Some("looked"), Some("alice"))
+        );
+        assert_eq!(b["through_event_id"], 7);
+        assert_eq!(
+            (b["rule"].as_str(), b["severity"].as_str()),
+            (Some("download.desktop-file"), Some("high"))
+        );
+        assert_eq!(
+            b["summary"],
+            "Closed by alice, marked as reviewed: A file arrived in Downloads"
+        );
+        assert!(b.get("level").is_none() && b.get("event_id").is_none());
+        // Filed as a lifecycle record, not as the High finding it closes.
+        assert_eq!(r.priority(), 6);
+        let fields = super::super::journald::fields(&r);
+        assert!(fields.iter().all(|(k, _)| *k != "BIGMAN_SEVERITY"));
+        assert!(fields.contains(&("BIGMAN_KIND", "item_closed".into())));
+
+        // Bigman's own closing of an item whose entries are gone, then a reopening.
+        let gone = Closing {
+            verb: Verb::NoLongerApplies,
+            by: BY_BIGMAND.into(),
+            ..closing.clone()
+        };
+        let r = Record::closing(&id, 13, &gone, None);
+        assert_eq!(
+            r.summary.as_deref(),
+            Some("Closed by Bigman, no longer applies: download:/home/alice/Downloads/x")
+        );
+        assert_eq!((r.rule.as_ref(), r.severity), (None, None));
+        assert_eq!(r.by.as_deref(), Some("bigmand"));
+        let back = Closing {
+            verb: Verb::TakeBackMark,
+            reopen: true,
+            ..closing
+        };
+        let r = Record::closing(&id, 14, &back, Some(&item));
+        assert_eq!(r.kind, Kind::ItemReopened);
+        assert_eq!(
+            r.summary.as_deref(),
+            Some("Reopened by alice, mark taken back: A file arrived in Downloads")
+        );
+        assert_eq!(Record::from_line(&r.to_line()).unwrap(), r);
+    }
+
+    #[test]
+    fn every_source_is_named_in_a_record_as_the_contract_spells_it() {
+        for source in crate::model::ALL_SOURCES {
+            let mut e = event(Severity::Info, 0, None);
+            e.source = source;
+            let v: serde_json::Value = serde_json::from_str(
+                &Record::event(&e, &identity(None), EvidenceMode::None).to_line(),
+            )
+            .unwrap();
+            assert_eq!(v["bigman"]["source"], source.as_str());
+            assert_eq!(serde_json::to_value(source).unwrap(), source.as_str());
+        }
+        // docs/export.md lists every value a collector can see.
+        let docs = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/export.md"),
+        )
+        .unwrap();
+        let row = docs
+            .lines()
+            .find(|l| l.starts_with("| `source` | string | Always:"))
+            .expect("the source row");
+        for source in crate::model::ALL_SOURCES {
+            assert!(
+                row.contains(&format!("`{}`", source.as_str())),
+                "docs/export.md does not list {}",
+                source.as_str()
+            );
+        }
     }
 }

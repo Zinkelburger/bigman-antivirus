@@ -38,6 +38,8 @@ const MAX_BACKOFF: u64 = 300;
 const KEEP_QUEUED: u64 = 30 * 86_400;
 /// How long the last records may take on the way out (shutdown, a sink turned off).
 pub const FINAL_WAIT: Duration = Duration::from_secs(3);
+/// The setting holding the last closing (Db::closings) put in the export queue.
+const CLOSINGS_QUEUED: &str = "export.closings_queued";
 
 fn load_cursor(db: &Db, sink: &str) -> Option<Cursor> {
     Cursor::load(db, sink)
@@ -367,6 +369,7 @@ impl Exporter {
                 }
             }
         }
+        self.queue_closings(db, settings.enabled());
         let mut active = self.active();
         self.sync(&mut active, db, &settings, now);
         // A sink just turned on shows as working until a send says otherwise,
@@ -426,6 +429,19 @@ impl Exporter {
         self.publish(timeline);
     }
 
+    /// Queues an item_closed or item_reopened record for each closing recorded
+    /// since the last call, while anything is being sent; with export off the
+    /// position just moves on, so turning it on sends no history. Closings
+    /// reach the store first (Timeline::record_closings), and moving them into
+    /// the queue is one transaction, so each is queued once even across a crash.
+    pub fn queue_closings(&self, db: &Db, send: bool) {
+        if let Err(e) = db.queue_closings(CLOSINGS_QUEUED, send, |c, item, n| {
+            Record::closing(&self.identity, n as u64, c, item).to_line()
+        }) {
+            eprintln!("bigmand: could not queue closings for export: {e:#}");
+        }
+    }
+
     /// Queues a lifecycle record for every sink; `make` gets the record number.
     fn queue(&self, db: &Db, make: impl FnOnce(u64) -> Record) -> Result<()> {
         db.queue_export(now(), |id| make(id as u64).to_line())?;
@@ -482,6 +498,9 @@ impl Exporter {
         save: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
         let db = &timeline.db;
+        // Closings made under the old settings go out under them, before a
+        // sink being turned off is sent its last records.
+        self.queue_closings(db, old.enabled());
         // Only a change to the export itself touches the sinks; a check or a
         // notification category does not wait for a pass in progress.
         let mut active = (old != new).then(|| self.active());

@@ -112,6 +112,26 @@ fn item_last(conn: &Connection, source: SourceId, key: &str) -> Result<Option<i6
     )?)
 }
 
+/// The newest Review or High entry of an item numbered `through` or lower
+/// (any, when `through` is 0).
+fn item_entry(
+    conn: &Connection,
+    source: SourceId,
+    key: &str,
+    through: i64,
+) -> Result<Option<Event>> {
+    Ok(conn
+        .query_row(
+            "SELECT id, at, source, key, rule, severity, summary, evidence, seen_before, first_at, link
+             FROM events WHERE source = ?1 AND key = ?2 AND severity != 'info'
+               AND (?3 = 0 OR id <= ?3)
+             ORDER BY id DESC LIMIT 1",
+            params![source.as_str(), key, through],
+            event_from_row,
+        )
+        .optional()?)
+}
+
 fn closed_through(conn: &Connection, source: SourceId, key: &str) -> Result<i64> {
     Ok(conn
         .query_row(
@@ -541,7 +561,9 @@ impl Db {
              WHERE source = ?1 AND key = ?2",
             params![source.as_str(), key, last],
         )?;
-        let closing = log_closing(&tx, at, source, key, verb, true, by, 0, subject)?;
+        // `through` names the entry that is open again, so a forwarded reopening
+        // points at what the person has to look at once more.
+        let closing = log_closing(&tx, at, source, key, verb, true, by, last, subject)?;
         tx.commit()?;
         Ok(Some(closing))
     }
@@ -570,6 +592,77 @@ impl Db {
         ))?;
         let rows = stmt.query_map(params![after, limit.max(1)], closing_from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The newest Review or High entry of an item numbered `through` or lower
+    /// (any, when `through` is 0): what a closing covered.
+    pub fn item_entry(&self, source: SourceId, key: &str, through: i64) -> Result<Option<Event>> {
+        item_entry(&self.lock(), source, key, through)
+    }
+
+    /// Moves closings recorded after the position saved under `position` into
+    /// the export queue, one queued record each (`line` gets the closing, the
+    /// entry it covered and the record number), and moves the position past
+    /// them, all in one transaction: a closing is queued exactly once, and a
+    /// crash leaves it either queued or still waiting. When `send` is false, or
+    /// the position was never set (export turned on for the first time), the
+    /// position moves to the newest closing without queuing anything: export
+    /// starts from now, as it does for timeline entries. Returns how many were queued.
+    pub fn queue_closings(
+        &self,
+        position: &str,
+        send: bool,
+        line: impl Fn(&Closing, Option<&Event>, i64) -> String,
+    ) -> Result<usize> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let saved: Option<i64> = tx
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                [position],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .and_then(|v| v.parse().ok());
+        let newest: i64 = tx.query_row("SELECT coalesce(max(id), 0) FROM closings", [], |r| {
+            r.get(0)
+        })?;
+        let mut queued = 0;
+        let through = match saved {
+            Some(after) if send => {
+                let closings: Vec<Closing> = {
+                    let mut stmt = tx.prepare(&format!(
+                        "SELECT {CLOSING_COLUMNS} FROM closings WHERE id > ?1 ORDER BY id LIMIT 500"
+                    ))?;
+                    let rows = stmt.query_map([after], closing_from_row)?;
+                    rows.collect::<rusqlite::Result<_>>()?
+                };
+                for c in &closings {
+                    let item = item_entry(&tx, c.source, &c.key, c.through)?;
+                    tx.execute(
+                        "INSERT INTO export_outbox (at, line) VALUES (?1, '')",
+                        [c.at as i64],
+                    )?;
+                    let id = tx.last_insert_rowid();
+                    tx.execute(
+                        "UPDATE export_outbox SET line = ?1 WHERE id = ?2",
+                        params![line(c, item.as_ref(), id), id],
+                    )?;
+                    queued += 1;
+                }
+                closings.last().map_or(after, |c| c.id)
+            }
+            _ => newest,
+        };
+        if saved != Some(through) {
+            tx.execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![position, through.to_string()],
+            )?;
+        }
+        tx.commit()?;
+        Ok(queued)
     }
 
     /// Items whose newest closing record closed them with `verb`, with the
@@ -1481,6 +1574,63 @@ mod tests {
             )
             .unwrap();
         assert_eq!(tables, 0);
+    }
+
+    #[test]
+    fn closings_are_queued_for_export_once_and_only_while_it_is_on() {
+        let d = tempfile::tempdir().unwrap();
+        let db = Db::open(&d.path().join("events.sqlite")).unwrap();
+        let l = SourceId::Listener;
+        let line = |c: &Closing, item: Option<&Event>, n: i64| {
+            format!(
+                "{n} {} {} {}",
+                c.verb.as_str(),
+                c.through,
+                item.map_or("-".into(), |e| e.id.to_string())
+            )
+        };
+        let entry = db
+            .record(&finding(l, "listener:a", Severity::Review, 100))
+            .unwrap();
+        db.close(l, "listener:a", Verb::Looked, "sam", "", 110)
+            .unwrap();
+        // Export turned on for the first time starts after what is there.
+        assert_eq!(db.queue_closings("pos", true, line).unwrap(), 0);
+        let back = db
+            .reopen(l, "listener:a", Verb::Reopen, "sam", "", 120)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            back.through, entry.id,
+            "a reopening names the entry open again"
+        );
+        db.close(l, "listener:a", Verb::Looked, "sam", "", 130)
+            .unwrap();
+        assert_eq!(db.queue_closings("pos", true, line).unwrap(), 2);
+        assert_eq!(db.queue_closings("pos", true, line).unwrap(), 0, "once");
+        let queued: Vec<String> = db
+            .export_after(0, 10)
+            .unwrap()
+            .into_iter()
+            .map(|(_, l)| l)
+            .collect();
+        assert_eq!(
+            queued,
+            [
+                format!("1 reopen {} {}", entry.id, entry.id),
+                format!("2 looked {} {}", entry.id, entry.id)
+            ]
+        );
+        // While export is off the position moves on without queuing.
+        db.reopen(l, "listener:a", Verb::Reopen, "sam", "", 140)
+            .unwrap();
+        assert_eq!(db.queue_closings("pos", false, line).unwrap(), 0);
+        assert_eq!(db.queue_closings("pos", true, line).unwrap(), 0);
+        assert_eq!(db.export_after(0, 10).unwrap().len(), 2);
+        assert_eq!(
+            db.item_entry(l, "listener:a", 0).unwrap().map(|e| e.id),
+            Some(entry.id)
+        );
     }
 
     #[test]

@@ -152,7 +152,8 @@ pub struct Closing {
     pub reopen: bool,
     /// The account that decided, or "bigmand" for what Bigman closed itself.
     pub by: String,
-    /// The newest entry id the closing covered (0 for a reopening).
+    /// The newest entry id the closing covered; for a reopening, the newest
+    /// entry it opened again (0 in reopenings recorded before that was kept).
     pub through: i64,
     /// What the verb acted on: a row or skill key, a report or suggestion id.
     pub subject: String,

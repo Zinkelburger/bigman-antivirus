@@ -476,3 +476,87 @@ fn a_failing_journal_keeps_its_place_shows_as_a_gap_and_catches_up() {
     assert_eq!(test.len(), 1);
     assert_eq!(test[0].kind, Kind::Test);
 }
+
+#[test]
+fn closings_reach_the_sink_redacted_and_only_while_export_is_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = daemon(dir.path());
+    let file = dir.path().join("export/events.jsonl");
+    // A token-shaped secret (GitHub's format) in the item's key and summary.
+    let token = format!("ghp_{}", "Z9y8X7w6V5u4T3s2R1q0P9o8N7m6L5k4J3i2");
+    let key = format!("download:https://x:{token}@example.org/a.sh");
+    let close = |key: &str, through: i64| {
+        ask(
+            &daemon,
+            Request::CloseItem {
+                source: SourceId::Download,
+                key: key.into(),
+                through,
+            },
+        )
+    };
+    let before = observe(&daemon, "decided-before", Severity::High);
+    close("decided-before", before);
+    set_export(&daemon, file_settings(&file));
+    pass(&daemon);
+
+    let entry = observe(&daemon, &key, Severity::High);
+    close(&key, entry);
+    ask(
+        &daemon,
+        Request::ReopenItem {
+            source: SourceId::Download,
+            key: key.clone(),
+        },
+    );
+    pass(&daemon);
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        !text.contains(&token[4..]),
+        "the secret was exported: {text}"
+    );
+    let records = read(&file);
+    let closings: Vec<&Record> = records
+        .iter()
+        .filter(|r| matches!(r.kind, Kind::ItemClosed | Kind::ItemReopened))
+        .collect();
+    assert_eq!(
+        closings
+            .iter()
+            .map(|r| (r.kind, r.verb.as_deref().unwrap(), r.through_event_id))
+            .collect::<Vec<_>>(),
+        [
+            (Kind::ItemClosed, "looked", Some(entry)),
+            (Kind::ItemReopened, "reopen", Some(entry))
+        ],
+        "only closings made while export is on, each once"
+    );
+    let c = closings[0];
+    assert_eq!(c.source.as_deref(), Some("download"));
+    assert_eq!(c.by.as_deref(), Some(daemon.timeline.person.as_str()));
+    assert_eq!(c.rule.as_deref(), Some("download.desktop-file"));
+    assert_eq!((c.severity, c.level), (Some(Severity::High), None));
+    assert!(c.key.as_deref().unwrap().contains("ghp_[redacted"), "{c:?}");
+    assert!(c.summary.as_deref().unwrap().starts_with(&format!(
+        "Closed by {}, marked as reviewed: Saw download:https://x:",
+        daemon.timeline.person
+    )));
+
+    // A closing made just before the file is turned off still reaches it.
+    let last = observe(&daemon, "last", Severity::Review);
+    close("last", last);
+    set_export(&daemon, ExportSettings::default());
+    let records = read(&file);
+    let closed_at = records
+        .iter()
+        .position(|r| r.kind == Kind::ItemClosed && r.through_event_id == Some(last))
+        .expect("the closing made before the sink was turned off");
+    let off_at = records
+        .iter()
+        .rposition(|r| r.kind == Kind::SettingsChanged)
+        .unwrap();
+    assert!(
+        closed_at < off_at,
+        "queued before the change that closed the sink"
+    );
+}

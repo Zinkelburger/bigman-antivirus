@@ -2,7 +2,7 @@
 
 > Part of the [Bigman README](../README.md).
 
-For organizations whose log collector (a Wazuh agent, Fluent Bit, Vector, rsyslog, a SIEM's own agent) gathers security events. When you turn export on, bigmand writes each Activity entry, a heartbeat and a few lifecycle records as JSON, on this computer, to the system journal, a file, or both. The collector the organization already runs forwards them. Bigman itself sends nothing over the network, and export is off until someone at the keyboard turns it on and has seen a real record.
+For organizations whose log collector (a Wazuh agent, Fluent Bit, Vector, rsyslog, a SIEM's own agent) gathers security events. When you turn export on, bigmand writes each Activity entry, each time an entry to review is closed or reopened, a heartbeat and a few lifecycle records as JSON, on this computer, to the system journal, a file, or both. The collector the organization already runs forwards them. Bigman itself sends nothing over the network, and export is off until someone at the keyboard turns it on and has seen a real record.
 
 ## Turning it on
 
@@ -34,10 +34,10 @@ Records go to journald over its native protocol, as described in systemd's [Nati
 |---|---|
 | `MESSAGE` | The record: one line of JSON |
 | `SYSLOG_IDENTIFIER` | `bigman` |
-| `PRIORITY` | `6` for Info and every lifecycle record, `5` for Review, `4` for High |
+| `PRIORITY` | `6` for Info and every record that is not a timeline entry (closings included, whatever the item's rating), `5` for Review, `4` for High |
 | `BIGMAN_SCHEMA` | `bigman.event/1` |
 | `BIGMAN_KIND` | The record's `kind` |
-| `BIGMAN_RULE` | The rule ID, only when the entry has one |
+| `BIGMAN_RULE` | The rule ID, only when the record has one: a timeline entry from a rule, or a closing of such an entry |
 | `BIGMAN_SEVERITY` | `info`, `review` or `high`, only on timeline entries |
 
 `BIGMAN_RULE` and `BIGMAN_SEVERITY` are left out when the record has none, never sent empty. Bigman does not send `SYSLOG_PID`, so collectors use the `_PID` journald records itself. An entry too large for one datagram is passed in a sealed memory file, as systemd's own client does, though records are kept under 60,000 bytes (see below).
@@ -65,7 +65,7 @@ One JSON object per line, UTF-8, no newline inside a record, never longer than 6
 | Field | Type | Meaning |
 |---|---|---|
 | `schema` | string | `bigman.event/1` |
-| `kind` | string | `event` (a timeline entry), `heartbeat`, `started`, `stopped`, `settings_changed`, `source_changed`, `test` |
+| `kind` | string | `event` (a timeline entry), `heartbeat`, `started`, `stopped`, `settings_changed`, `source_changed`, `item_closed`, `item_reopened`, `test` |
 | `id` | string | Unique and stable: a collector can drop a record it already has by this. See below |
 | `at` | string | When, RFC 3339 in UTC to the second with `Z`: `2026-11-19T14:02:11Z` |
 | `host` | string | The kernel hostname |
@@ -77,7 +77,7 @@ One JSON object per line, UTF-8, no newline inside a record, never longer than 6
 | `summary` | string | One plain sentence. For a timeline entry, exactly the Activity text |
 | `truncated` | bool | Present (true) only when `summary` or `key` was shortened to keep the record under 60,000 bytes |
 
-`id` is `<host_id>:<uid>:<store_id>:<event_id>` for a timeline entry and `<host_id>:<uid>:<store_id>:<kind>:<n>` for the others, where `n` is the queued record's number for `started`, `stopped`, `settings_changed` and `source_changed`, the Unix time in seconds for `heartbeat` and in milliseconds for `test`. Without a `host_id`, the hostname takes its place.
+`id` is `<host_id>:<uid>:<store_id>:<event_id>` for a timeline entry and `<host_id>:<uid>:<store_id>:<kind>:<n>` for the others, where `n` is the queued record's number for `started`, `stopped`, `settings_changed`, `source_changed`, `item_closed` and `item_reopened`, the Unix time in seconds for `heartbeat` and in milliseconds for `test`. Without a `host_id`, the hostname takes its place.
 
 ### `event`: a timeline entry
 
@@ -86,7 +86,7 @@ Every observation is a row in Bigman's timeline with an increasing number, repea
 | Field | Type | When present |
 |---|---|---|
 | `event_id` | number | Always. Increases with each entry in this store |
-| `source` | string | Always: `network`, `listener`, `receipt`, `startup`, `canary`, `denial`, `flatpak`, `container`, `scan`, `download`, `project`, `advisory`, `extension`, `import`, `ssh`, `skill`, `running`. New sources may be added |
+| `source` | string | Always: `network`, `listener`, `receipt`, `startup`, `canary`, `denial`, `flatpak`, `container`, `scan`, `download`, `project`, `advisory`, `extension`, `import`, `ssh`, `skill`, `running`, `hardening` (a hardening suggestion rated Review or High, entered when it becomes open). New sources may be added |
 | `rule` | string | When the entry comes from a rule; the rule's stable ID, explained in [rules.md](rules.md) |
 | `severity` | string | Always: `info`, `review` or `high` |
 | `level` | number | Always: 1, 2 or 3 for the same, to compare as numbers |
@@ -145,6 +145,23 @@ One record when a source's status flips: it stops being able to read (or an expo
 
 A sink's own failure reaches the other sink at once and that sink itself once it works again.
 
+### `item_closed` and `item_reopened`
+
+An *open item* is something Activity folds together (one `source` and `key`) with an entry rated Review or High that nobody has dealt with; the app counts these as entries to review. `item_closed` is written each time one is dealt with: by the verb its view has (Mark as known, Approve, Accept as baseline, Leave as it is, the hardening change, Quarantine of every flagged file), by Mark as reviewed, or by Bigman itself when what it was about no longer applies. `item_reopened` is written when that decision is taken back. Together they let an organization see what the person at the keyboard marked as known or reviewed, and when. Decisions made with the `bigman` command, or while bigmand was not running, are recorded when bigmand next reads Bigman's records (at start, or when the command tells it), with that time.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `source` | string | The item's source, as in a timeline entry |
+| `key` | string | The item's key, as in its timeline entries |
+| `verb` | string | The decision. Closing: `mark_known`, `approve`, `accept_baseline`, `leave_as_is`, `harden`, `quarantine`, `looked` (Mark as reviewed: the person read it, not a judgement that it is harmless), `no_longer_applies` (Bigman: a later check of the same thing no longer finds it, or a hardening setting is now in place), `seen` and `carried_over` (Bigman, on upgrading: decided before items were tracked). Reopening: `take_back_mark`, `take_back_approval`, `restore_baseline`, `suggest_again`, `undo_hardening`, `restore`, `reopen` (Undo of Mark as reviewed) |
+| `by` | string | The account that decided, or `bigmand` for what Bigman closed itself |
+| `through_event_id` | number | The newest entry (`event_id`) the closing covered; an entry after it opens the item again. For `item_reopened`, the newest entry that is open again |
+| `rule` | string | The rule of that entry, when it has one |
+| `severity` | string | That entry's rating, `review` or `high`. There is no `level`: a closing is not itself a finding, and its journal `PRIORITY` is 6 |
+| `summary` | string | `Closed by <by>, <decision>: <the entry's summary>` or `Reopened by <by>, <decision>: …`, with `Bigman` for `bigmand` |
+
+They are queued like the other lifecycle records, so they have the same delivery: at least once, from when export was turned on (closings from before that are not sent), kept for 30 days while a sink is down.
+
 ### `test`
 
 `bigman export test` sends one record with `kind: "test"` and the summary "Test record from bigman export test; not a finding". It is not queued: it goes only to the sinks that are on at that moment, and the command reports each one's result.
@@ -155,14 +172,16 @@ A sink's own failure reaches the other sink at once and that sink itself once it
 - **From now.** A sink turned on starts at the newest entry; earlier Activity is not sent. A file sink pointed at another file starts afresh.
 - **Failures.** A sink that cannot write keeps its position and is retried after 2, 4, 8 … seconds, at most every five minutes. Meanwhile it shows in Setup (What is collected, and Sending records to a log collector) and in `bigman export status`, and every heartbeat carries it under `sources`. Timeline entries stay in Bigman's store, so nothing is lost while a sink is down; queued lifecycle records are kept for 30 days.
 - **Never in the way.** Sending runs on its own thread. A slow or stuck journal delays only the export (each send gives up after 2 seconds and is retried); Bigman's checks and Activity carry on.
-- **Order.** Each sink gets queued lifecycle records first, then timeline entries in `event_id` order. Use `at` for time order across kinds.
+- **Order.** Each sink gets queued lifecycle records (closings included) first, then timeline entries in `event_id` order, so an `item_closed` can arrive before the entry it covers. Use `at` for time order across kinds, and `through_event_id` to match a closing with its entry.
 - **On the way out.** At a normal stop bigmand gives each sink up to 3 seconds to take what is left, the `stopped` record included; what does not make it goes at the next start.
 - **Size.** A record longer than 60,000 bytes once encoded is shortened before it is sent: `evidence` first, then `summary`, then `key`, each cut on a character boundary, with `evidence_truncated` or `truncated` set.
 - **Filtering.** Timeline entries below `min_severity` are skipped (their position still moves on). Heartbeats and lifecycle records are always sent.
 
 ## What records contain, and how to send less
 
-Records can contain file paths (and so user and project names), file hashes, program names and command lines, network addresses and ports, package names and versions, and, in `evidence`, the lines of scripts, launchers and configuration files a rule matched. They never contain whole files, file contents beyond the evidence, or the machine ID.
+Records can contain file paths (and so user and project names), file hashes, program names and command lines, network addresses and ports, package names and versions, the account name of whoever closed an item, and, in `evidence`, the lines of scripts, launchers and configuration files a rule matched. They never contain whole files, file contents beyond the evidence, or the machine ID.
+
+Secrets are redacted in `summary`, `evidence` and `key` before a record is written, the same way as in Activity and reports ([features.md](features.md), History/export): tokens in well-known formats, passwords in URLs, credential headers, private key blocks and `NAME=value` where the name says secret, token, password, credential or key become a marker that keeps the prefix and length, such as `ghp_[redacted 40 chars]`. Evidence is redacted before it is cut to 8 KiB, so a cut never leaves part of a secret. Redaction goes by format and name; a secret in another shape stays as written, so `--evidence none` is still the way to send the least.
 
 To send less:
 
@@ -180,7 +199,7 @@ To send less:
 ## For integrators
 
 - Test against `bigman export sample` or [tests/golden/export-sample.jsonl](../tests/golden/export-sample.jsonl).
-- Match on `bigman.schema == "bigman.event/1"`; compare `bigman.level` numerically; group by `bigman.kind`; alert on `first_seen` with `level >= 2`; treat `settings_changed` with `lowered: true`, `source_changed` with `ok: false`, `started` with `previous.clean: false`, and a missing heartbeat for more than two intervals, as worth a look.
+- Match on `bigman.schema == "bigman.event/1"`; compare `bigman.level` numerically; group by `bigman.kind`; alert on `first_seen` with `level >= 2`; treat `settings_changed` with `lowered: true`, `source_changed` with `ok: false`, `started` with `previous.clean: false`, `item_closed` with `verb: "looked"` on a `high` item, and a missing heartbeat for more than two intervals, as worth a look.
 - A missing heartbeat cannot be caught by a rule that matches records, since nothing arrives; it needs a check on the collector's side (the Wazuh pack ships one).
 - Rule severities are the registry's ([rules.md](rules.md)); a few rules raise their usual severity from context (a skill that runs commands is Review, High when a command downloads and runs code), so key alerts on `level`, not on the rule ID alone.
 - De-duplicate on `bigman.id`.
