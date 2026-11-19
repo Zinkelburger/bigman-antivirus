@@ -97,27 +97,11 @@ pub fn tool_groups() -> Vec<ToolGroup> {
         .collect()
 }
 
-pub fn tool_plan(tool: &str) -> Result<Vec<String>> {
-    let os = fs::read_to_string("/etc/os-release").unwrap_or_default();
-    let fedora = os.lines().any(|l| l == "ID=fedora");
-    let debian = os.lines().any(|l| l == "ID=ubuntu" || l == "ID=debian");
-    let packages:Vec<&str>=match tool{"clamav"=>vec!["clamav"],"shellcheck"=>vec!["ShellCheck"],"sandbox"=>vec!["bubblewrap","strace"],"lynis"=>vec!["lynis"],"pdf"=>vec!["poppler-utils"],"container"=>vec!["podman"],"firewall"=>vec!["opensnitch"],_=>bail!("Install this optional tool using its upstream instructions; no verified package mapping is configured.")};
-    if !fedora && !debian {
-        bail!("Automatic package setup supports Fedora, Debian and Ubuntu. Use your distribution's package manager on this system.");
-    }
-    let mut argv = if fedora {
-        vec!["dnf", "install", "-y"]
-    } else {
-        vec!["apt-get", "install", "-y"]
-    };
-    for p in packages {
-        argv.push(if debian && p == "ShellCheck" {
-            "shellcheck"
-        } else {
-            p
-        });
-    }
-    crate::privileged::pkexec(&argv)
+/// The entry point's operation that installs tool group `tool`.
+pub fn tool_operation(tool: &str) -> Result<bigman_admin::ops::Op> {
+    bigman_admin::ops::Op::parse(&[format!("tool-install.{tool}")]).map_err(|_| {
+        anyhow::anyhow!("Install this optional tool using its upstream instructions; no verified package mapping is configured.")
+    })
 }
 /// Your login name, from the password database rather than the environment.
 pub fn login_name() -> Result<String> {
@@ -138,32 +122,19 @@ pub fn login_name() -> Result<String> {
     Ok(name)
 }
 
-/// The command that adds you to (or removes you from) systemd-journal, the group
-/// that lets the denials source read the system journal without root.
-pub fn journal_group_plan(remove: bool) -> Result<Vec<String>> {
-    let group = std::ffi::CString::new("systemd-journal")?;
-    if unsafe { libc::getgrnam(group.as_ptr()) }.is_null() {
-        bail!("This system has no systemd-journal group; the journal may use adm or wheel instead");
-    }
-    let user = login_name()?;
-    crate::privileged::pkexec(&if remove {
-        ["gpasswd", "-d", &user, "systemd-journal"]
+/// The entry point's operation that adds you to (or removes you from)
+/// systemd-journal, the group that lets the denials source read the system
+/// journal without root. The account is the one that asks, as pkexec reports it.
+pub fn journal_operation(remove: bool) -> bigman_admin::ops::Op {
+    if remove {
+        bigman_admin::ops::Op::JournalLeave
     } else {
-        ["usermod", "-aG", "systemd-journal", &user]
-    })
+        bigman_admin::ops::Op::JournalJoin
+    }
 }
 
 pub fn journal_group(remove: bool, stop: &Cancel) -> Result<String> {
-    let plan = journal_group_plan(remove)?;
-    let o = runner::run(Command::new(&plan[0]).args(&plan[1..]), 120, stop)?;
-    if !o.ok() {
-        bail!(
-            "The group change did not complete: {:?}\n{}\n{}",
-            o.code,
-            o.stdout,
-            o.stderr
-        );
-    }
+    crate::privileged::run(&journal_operation(remove), stop)?;
     Ok(if remove {
         "You are no longer in systemd-journal. Denials stop being collected from your next login."
     } else {
@@ -172,21 +143,27 @@ pub fn journal_group(remove: bool, stop: &Cancel) -> Result<String> {
     .into())
 }
 
+/// Installs a tool group through the entry point, or with `apply` false says
+/// what that would run.
 pub fn install_tool(tool: &str, apply: bool, stop: &Cancel) -> Result<String> {
-    let plan = tool_plan(tool)?;
+    let op = tool_operation(tool)?;
     if !apply {
-        return Ok(format!("Install from configured distribution repositories:\n{}\nAdministrator authentication will be handled by polkit.",plan.join(" ")));
+        let shown = crate::privileged::explain(&op)?.shown()?;
+        let facts: String = shown
+            .facts
+            .iter()
+            .map(|(label, value)| format!("{label}: {value}\n"))
+            .collect();
+        return Ok(format!(
+            "{}\n{facts}{}:\n{}",
+            shown.who, shown.details_label, shown.details
+        ));
     }
-    let o = runner::run(Command::new(&plan[0]).args(&plan[1..]), 600, stop)?;
-    if !o.ok() {
-        bail!(
-            "Installation did not complete: {:?}\n{}\n{}",
-            o.code,
-            o.stdout,
-            o.stderr
-        );
-    }
-    Ok(format!("{}\n{}", o.stdout, o.stderr))
+    let report = crate::privileged::run(&op, stop)?;
+    Ok(format!(
+        "Installed from the configured repositories: {}",
+        bigman_admin::plan::render(&report.steps)
+    ))
 }
 fn quote(s: &str) -> Result<String> {
     if s.contains(['\n', '\r', '\0']) {

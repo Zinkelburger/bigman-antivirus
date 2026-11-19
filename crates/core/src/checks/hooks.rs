@@ -1,62 +1,38 @@
 //! The opt-in pre-transaction hooks (plan Part F, "Active"): one file per package
 //! manager that makes it run `bigman receipt --preview` as root before a
-//! transaction commits. Installing one is a previewed action approved through
-//! polkit; removing it is the same file deleted.
+//! transaction commits. Installing or removing one is an operation of Bigman's
+//! administrator entry point (`hook-install`, `hook-remove`), which writes the
+//! file itself and only for the packaged `/usr/bin/bigman`.
 use super::{preview::Manager, receipt::Receipt};
 use crate::{
     ipc::{client::Client, Request, Response},
     privileged,
-    runner::{self, Cancel},
+    runner::Cancel,
 };
 use anyhow::{bail, Context, Result};
+use bigman_admin::{hook, ops::Op};
 use std::{
     os::unix::fs::{FileTypeExt, MetadataExt},
     path::{Path, PathBuf},
-    process::Command,
     time::Duration,
 };
 
+fn admin_manager(manager: Manager) -> hook::Manager {
+    match manager {
+        Manager::Dnf => hook::Manager::Dnf,
+        Manager::Apt => hook::Manager::Apt,
+        Manager::Pacman => hook::Manager::Pacman,
+    }
+}
+
 /// Where each manager reads hooks from.
 pub fn hook_path(manager: Manager) -> PathBuf {
-    PathBuf::from(match manager {
-        Manager::Dnf => "/etc/dnf/libdnf5-plugins/actions.d/bigman-preview.actions",
-        Manager::Apt => "/etc/apt/apt.conf.d/80bigman-preview",
-        Manager::Pacman => "/etc/pacman.d/hooks/bigman-preview.hook",
-    })
+    PathBuf::from(hook::path(admin_manager(manager)))
 }
 
 /// The hook file for `manager`, calling the system-wide `bigman` at `exe`.
 pub fn hook_file(manager: Manager, exe: &Path) -> String {
-    let exe = exe.display();
-    match manager {
-        // One action per incoming package records it; the last one previews them all
-        // (dnf5 gives no local path, so the archives are found in its cache).
-        Manager::Dnf => format!(
-            "# Bigman install-receipt preview (opt-in from Bigman's Setup). Delete this file to turn it off.\n\
-             pre_transaction:*:in::{exe} receipt --stage ${{pkg.full_nevra}} ${{pkg.repo_id}} ${{pkg.location}} ${{pkg.action}}\n\
-             pre_transaction:::raise_error=1:{exe} receipt --preview --manager dnf\n"
-        ),
-        Manager::Apt => format!(
-            "// Bigman install-receipt preview (opt-in from Bigman's Setup). Delete this file to turn it off.\n\
-             DPkg::Pre-Install-Pkgs {{ \"{exe} receipt --preview --manager apt\"; }};\n"
-        ),
-        Manager::Pacman => format!(
-            "# Bigman install-receipt preview (opt-in from Bigman's Setup). Delete this file to turn it off.\n\
-             [Trigger]\nOperation = Install\nOperation = Upgrade\nType = Package\nTarget = *\n\n\
-             [Action]\nDescription = Bigman install-receipt preview\nWhen = PreTransaction\n\
-             Exec = {exe} receipt --preview --manager pacman\nNeedsTargets\nAbortOnFail\n"
-        ),
-    }
-}
-
-/// The package manager this system uses, from the package database Bigman reads.
-pub fn manager() -> Option<Manager> {
-    match crate::platform::packagedb::package_db()?.manager() {
-        "rpm" if runner::available("dnf5") || runner::available("dnf") => Some(Manager::Dnf),
-        "dpkg" if runner::available("apt-get") => Some(Manager::Apt),
-        "pacman" => Some(Manager::Pacman),
-        _ => None,
-    }
+    hook::file(admin_manager(manager), exe)
 }
 
 /// The package manager runs the hook as root, so the program it calls must not be
@@ -77,72 +53,36 @@ pub fn installed() -> Option<(Manager, PathBuf)> {
         .find(|(_, p)| p.exists())
 }
 
-fn quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', r"'\''"))
-}
-
-/// The one root command that installs (or removes) the hook, shown in the
-/// preview: the manager, the hook file, its text (given to the command on
-/// standard input), and the pkexec command.
-pub fn plan(remove: bool) -> Result<(Manager, PathBuf, String, Vec<String>)> {
-    let manager = manager().context("Bigman found no dnf, apt or pacman to add a hook to")?;
-    let path = hook_path(manager);
+/// The entry point's operation for installing or removing the hook.
+pub fn operation(remove: bool) -> Op {
     if remove {
-        return Ok((
-            manager,
-            path.clone(),
-            String::new(),
-            privileged::pkexec(&["rm", "-f", "--", &path.to_string_lossy()])?,
-        ));
+        Op::HookRemove
+    } else {
+        Op::HookInstall
     }
-    let exe = runner::bigman_executable()?;
-    let exe = exe.canonicalize().unwrap_or(exe);
-    trusted_binary(&exe)?;
-    let content = hook_file(manager, &exe);
-    let mut script = String::new();
-    if manager == Manager::Dnf && !rpm_installed("libdnf5-plugin-actions") {
-        script.push_str("dnf install -y libdnf5-plugin-actions && ");
-    }
-    script.push_str(&format!(
-        "install -D -m 0644 -o root -g root /dev/stdin {}",
-        quote(&path.to_string_lossy())
-    ));
-    Ok((manager, path, content, privileged::pkexec_script(&script)?))
 }
 
-fn rpm_installed(name: &str) -> bool {
-    runner::run(
-        Command::new("rpm").args(["-q", name]),
-        10,
-        &runner::cancel(),
-    )
-    .is_ok_and(|o| o.ok())
-}
-
-/// Runs the plan through pkexec; the hook text goes in on standard input.
+/// Installs or removes the hook through the entry point.
 pub fn apply(remove: bool, stop: &Cancel) -> Result<String> {
-    let (manager, path, content, command) = plan(remove)?;
-    let mut cmd = Command::new(&command[0]);
-    cmd.args(&command[1..]);
-    let out = runner::run_with_input(&mut cmd, content.as_bytes(), 600, stop)?;
-    if !out.ok() {
-        bail!(
-            "The hook was not {}: {}",
-            if remove { "removed" } else { "installed" },
-            out.stderr.trim()
-        );
-    }
+    let report = privileged::run(&operation(remove), stop)?;
+    let paths: Vec<String> = report
+        .steps
+        .iter()
+        .filter_map(|s| match s {
+            bigman_admin::plan::Step::Write { path, .. }
+            | bigman_admin::plan::Step::Remove(path) => Some(path.display().to_string()),
+            _ => None,
+        })
+        .collect();
     Ok(if remove {
         format!(
-            "Removed {}. {} no longer asks Bigman before a transaction.",
-            path.display(),
-            manager.name()
+            "Removed {}. The package manager no longer asks Bigman before a transaction.",
+            paths.join(" and ")
         )
     } else {
         format!(
-            "Installed {}. Before each transaction {} now shows the receipt in Bigman and waits up to a minute for Continue or Abort.",
-            path.display(),
-            manager.name()
+            "Installed {}. Before each transaction the package manager now shows the receipt in Bigman and waits up to a minute for Continue or Abort.",
+            paths.join(" and ")
         )
     })
 }
@@ -253,6 +193,7 @@ pub fn ask(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runner;
 
     #[test]
     fn hook_files_call_the_given_binary() {

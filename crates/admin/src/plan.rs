@@ -334,6 +334,9 @@ pub fn plan(op: &Op, sys: &dyn System) -> Result<Plan, String> {
             steps.push(run(sys, program, &args)?);
         }
         Op::HookInstall => {
+            if !sys.exists(Path::new(PACKAGED_BIGMAN)) {
+                return Err("The package-manager hook needs the Bigman package for your distribution (.deb, .rpm or the Arch package): the package manager runs /usr/bin/bigman as root.".into());
+            }
             sys.root_only(Path::new(PACKAGED_BIGMAN)).map_err(|why| {
                 format!("The package manager runs this hook as root, so it needs the Bigman package installed: {why}.")
             })?;
@@ -369,6 +372,9 @@ pub fn plan(op: &Op, sys: &dyn System) -> Result<Plan, String> {
             }
         }
         Op::HelperOn => {
+            if !sys.exists(Path::new(PACKAGED_UNIT)) || !sys.exists(Path::new(PACKAGED_BINARY)) {
+                return Err("Reader identification needs the Bigman package for your distribution (.deb, .rpm or the Arch package), which installs its helper as a system service.".into());
+            }
             for p in [PACKAGED_UNIT, PACKAGED_BINARY] {
                 sys.root_only(Path::new(p)).map_err(|why| {
                     format!("Reader identification runs the packaged helper, and it is not usable: {why}.")
@@ -785,7 +791,21 @@ pub mod tests {
             .contains("needs the Bigman package"));
         assert!(plan(&Op::HelperOn, &sys)
             .unwrap_err()
-            .contains("packaged helper"));
+            .contains("needs the Bigman package"));
+        // A bigman or helper that another account could replace is refused too.
+        let mut mine = Fake::default()
+            .file("/var/lib/rpm/x", "")
+            .file("/usr/bin/bigman", "")
+            .file(PACKAGED_UNIT, "")
+            .file(PACKAGED_BINARY, "");
+        mine.not_root_only.insert("/usr/bin/bigman".into());
+        mine.not_root_only.insert(PACKAGED_BINARY.into());
+        assert!(plan(&Op::HookInstall, &mine)
+            .unwrap_err()
+            .contains("is not owned by root"));
+        assert!(plan(&Op::HelperOn, &mine)
+            .unwrap_err()
+            .contains("is not owned by root"));
         let pkg = Fake::default()
             .file("/usr/bin/bigman", "")
             .file("/var/lib/rpm/x", "")

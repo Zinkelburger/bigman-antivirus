@@ -1,26 +1,43 @@
-//! How Bigman hands work to root. Everything root is asked to run is a file
-//! only root could have replaced ([`bigman_canary_helper::trust::root_only`]):
-//! pkexec itself, and every program named to it, by its full path in a system
-//! directory. pkexec looks a bare program name up in the caller's PATH (polkit's
-//! pkexec.c, `g_find_program_in_path`, before it clears the environment), and a
-//! program running as you can set that PATH, so a bare name could have root run
-//! a file you own while the preview showed the system's.
+//! How Bigman hands work to root.
+//!
+//! Every root change is an operation of Bigman's administrator entry point
+//! (bigman_admin): a root-owned program the packages install at
+//! [`bigman_admin::PACKAGED_PATH`], with one polkit action per operation, so
+//! the password dialog says what will change and an organization can allow or
+//! forbid each one. The daemon uses it when it is installed there with its
+//! polkit policy and both pass the root-only rule ([`root_only`]). The preview
+//! comes from that program's own `--explain`, and the real run is given the
+//! explanation's digest and refuses if its steps differ, so what the preview
+//! shows is what runs.
+//!
+//! Without the entry point (a build from source under ~/.local), an operation
+//! that is one command still runs as that command through pkexec, every
+//! program by full path: polkit's own dialog then shows the command line. An
+//! operation of several steps is refused with the commands to run yourself,
+//! because polkit would show only `sh -c` and part of a script.
+//!
+//! Everything root runs is a file only root could have replaced: pkexec
+//! itself, and every program named to it, by its full path in a system
+//! directory. pkexec looks a bare program name up in the caller's PATH
+//! (polkit's pkexec.c, `g_find_program_in_path`, before it clears the
+//! environment), and a program running as you can set that PATH.
+use crate::runner::{self, Cancel};
 use anyhow::{bail, Context, Result};
+use bigman_admin::{
+    ops::Op,
+    plan::{render, render_for_sudo, Step},
+    system::{stand_in, stand_ins_from_env, RealSystem},
+    Outcome, Report, PACKAGED_PATH, POLICY_PATH,
+};
 use std::{
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
+    process::Command,
 };
 
-/// Where system programs live. Directories a user may add to PATH are never searched.
-const SYSTEM_DIRS: &[&str] = &["/usr/bin", "/usr/sbin", "/bin", "/sbin"];
-
-/// Tests only, and only in debug builds: a folder of stand-ins for pkexec and
-/// the programs it runs, so the integration tests exercise administrator
-/// changes without root. When it is set every program comes from it and from
-/// nowhere else, and a stand-in owned by root, or setuid or setgid (the real
-/// pkexec is both), is refused, so it can never put root behind a command.
-/// Release builds ignore it.
-pub const STAND_INS: &str = "BIGMAN_TEST_STAND_INS";
+/// Tests only, and only in debug builds that do not run as root: a folder of
+/// stand-ins for pkexec, bigman-admin and the programs they run. See
+/// [`bigman_admin::system::STAND_INS`].
+pub const STAND_INS: &str = bigman_admin::system::STAND_INS;
 
 /// Ok when nobody but root could have replaced `path`; otherwise why not.
 pub fn root_only(path: &Path) -> Result<()> {
@@ -30,89 +47,241 @@ pub fn root_only(path: &Path) -> Result<()> {
 /// The system's own copy of the program `name`, by full path: the first system
 /// directory that has it, and only when root alone could have put it there.
 pub fn system_program(name: &str) -> Result<PathBuf> {
-    // A path this lookup gave earlier is checked again rather than looked up.
-    if let Some((dir, file)) = name.rsplit_once('/') {
-        let again = system_program(file)?;
-        if again.parent() != Some(Path::new(dir)) || file.is_empty() {
-            bail!("{name} is not a system program");
+    bigman_admin::system::system_program(name, stand_ins_from_env().as_deref()).map_err(|e| {
+        if e.contains("is not installed") {
+            anyhow::anyhow!("{name} is not installed in /usr/bin or /usr/sbin, so Bigman cannot ask for administrator approval to run it")
+        } else {
+            anyhow::Error::msg(e)
         }
-        return Ok(again);
-    }
-    if name.is_empty() {
-        bail!("{name:?} is not a program name");
-    }
-    if let Some(dir) = std::env::var_os(STAND_INS).filter(|_| cfg!(debug_assertions)) {
-        return stand_in(Path::new(&dir), name);
-    }
-    let Some(path) = SYSTEM_DIRS
-        .iter()
-        .map(|d| Path::new(d).join(name))
-        .find(|p| p.exists())
-    else {
-        bail!("{name} is not installed in /usr/bin or /usr/sbin, so Bigman cannot ask for administrator approval to run it");
-    };
-    root_only(&path)?;
-    Ok(path)
+    })
 }
 
-fn stand_in(dir: &Path, name: &str) -> Result<PathBuf> {
-    let path = dir.join(name);
-    let meta = std::fs::metadata(&path)
-        .with_context(|| format!("No stand-in for {name} in {}", dir.display()))?;
-    if meta.uid() == 0 || meta.mode() & 0o6000 != 0 {
-        bail!(
-            "{} is root's or setuid, so it is not a stand-in",
-            path.display()
-        );
+/// The administrator entry point, when it can be used: the packaged program
+/// and its polkit policy, both root's alone. Debug builds given a stand-in
+/// folder use a `bigman-admin` stand-in from it, if there is one.
+pub fn entry_point() -> Option<PathBuf> {
+    if let Some(dir) = stand_ins_from_env() {
+        return stand_in(&dir, "bigman-admin").ok();
     }
-    Ok(path)
+    let (program, policy) = (Path::new(PACKAGED_PATH), Path::new(POLICY_PATH));
+    (root_only(program).is_ok() && root_only(policy).is_ok()).then(|| program.into())
 }
 
-fn text(p: PathBuf) -> String {
+/// How an explained operation reaches root.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Via {
+    /// pkexec runs the entry point; `command` is the whole command line.
+    EntryPoint { command: Vec<String> },
+    /// No entry point, one command: pkexec runs it directly.
+    Command { command: Vec<String> },
+    /// No entry point and several steps: Bigman does not run it.
+    Refused { why: String },
+}
+
+/// An operation as it would run now: the entry point's report (or the same
+/// report worked out here, without it) and how it reaches root.
+#[derive(Debug, Clone)]
+pub struct Explained {
+    pub op: Op,
+    pub report: Report,
+    pub via: Via,
+}
+
+fn text(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
 
-/// The command that runs `argv` as root through polkit, every program by full path.
-pub fn pkexec(argv: &[&str]) -> Result<Vec<String>> {
-    let Some((program, args)) = argv.split_first() else {
-        bail!("Nothing to run");
+/// The report bigman-admin printed, or why there is none.
+fn parse_report(stdout: &str, stderr: &str) -> Result<Report> {
+    serde_json::from_str(stdout.trim()).with_context(|| {
+        format!(
+            "Bigman's administrator helper did not report what it did.\n{}",
+            stderr.trim()
+        )
+    })
+}
+
+/// What `op` would do now and how it would reach root. Nothing changes.
+pub fn explain(op: &Op) -> Result<Explained> {
+    let entry = entry_point();
+    let report = match &entry {
+        Some(program) => {
+            let mut cmd = Command::new(program);
+            cmd.arg("--explain").args(op.argv());
+            let o = runner::run(&mut cmd, 60, &runner::cancel())?;
+            parse_report(&o.stdout, &o.stderr)?
+        }
+        None => bigman_admin::explain(op, &RealSystem::for_you()),
     };
-    let mut cmd = vec![
-        text(system_program("pkexec")?),
-        text(system_program(program)?),
-    ];
-    cmd.extend(args.iter().map(|a| a.to_string()));
-    Ok(cmd)
+    if report.outcome != Outcome::Explained {
+        bail!(
+            "{}",
+            report
+                .error
+                .clone()
+                .unwrap_or_else(|| "This change does not apply now.".into())
+        );
+    }
+    let pkexec = || system_program("pkexec").map(|p| text(&p));
+    let via = match (&entry, report.steps.as_slice()) {
+        (Some(program), _) => {
+            let mut command = vec![pkexec()?, text(program)];
+            command.extend(op.argv());
+            command.push(format!("--expect={}", report.digest));
+            Via::EntryPoint { command }
+        }
+        (None, [Step::Run(argv)]) => {
+            let mut command = vec![pkexec()?];
+            command.extend(argv.iter().cloned());
+            Via::Command { command }
+        }
+        (None, steps) => Via::Refused {
+            why: format!(
+                "This change takes {} steps as root. Bigman makes a change of more than one step only through its administrator helper, so that the password dialog says what will change; the helper comes with the Bigman package for your distribution (.deb, .rpm or the Arch package). Without it, you can make the change yourself with these commands:\n\n{}",
+                steps.len(),
+                render_for_sudo(steps)
+            ),
+        },
+    };
+    Ok(Explained {
+        op: op.clone(),
+        report,
+        via,
+    })
 }
 
-/// The command that runs a shell script as root through polkit, for changes
-/// that take several steps under one password prompt.
-pub fn pkexec_script(script: &str) -> Result<Vec<String>> {
-    pkexec(&["sh", "-c", script])
+/// What polkit puts in its dialog for pkexec's default action: the command
+/// line, cut to its first 38 and last 37 characters when it is longer than
+/// 80 (polkit's pkexec.c, `cmdline_short`).
+pub fn default_prompt(command_line: &str) -> String {
+    let short = if command_line.len() > 80 && command_line.is_ascii() {
+        format!(
+            "{} ... {}",
+            &command_line[..38],
+            &command_line[command_line.len() - 37..]
+        )
+    } else {
+        command_line.to_string()
+    };
+    format!("Authentication is needed to run `{short}' as the super user")
 }
 
-/// A command as a reader checks it: a script run by `sh -c` shown as written,
-/// anything else as one line quoted for /bin/sh.
-pub fn display(argv: &[String]) -> String {
-    match argv {
-        [pkexec, sh, c, script] if c == "-c" => format!("{pkexec} {sh} -c \"{script}\""),
-        _ => show(argv),
+/// What a preview shows about an explained operation.
+pub struct Shown {
+    /// One sentence: who asks for what, then who runs the commands below.
+    pub who: String,
+    pub facts: Vec<(String, String)>,
+    /// The steps, one command per line.
+    pub details: String,
+    pub details_label: String,
+}
+
+impl Explained {
+    pub fn shown(&self) -> Result<Shown> {
+        let details = render(&self.report.steps);
+        Ok(match &self.via {
+            Via::EntryPoint { command } => {
+                // pkexec's command_line: the program as given and its arguments.
+                let command_line = command[1..].join(" ");
+                Shown {
+                    who: "Polkit asks for an administrator password with the message below, then Bigman's administrator helper makes the change as root.".into(),
+                    facts: vec![
+                        ("Password prompt".into(), self.report.message.replace("$(command_line)", &command_line)),
+                        ("Polkit action".into(), self.report.action.clone()),
+                        ("Command line".into(), show(command)),
+                    ],
+                    details,
+                    details_label: "What the helper runs as root".into(),
+                }
+            }
+            Via::Command { command } => Shown {
+                who: "Polkit asks for your password, then this command runs as administrator."
+                    .into(),
+                facts: vec![
+                    (
+                        "Password prompt".into(),
+                        default_prompt(&command[1..].join(" ")),
+                    ),
+                    (
+                        "Polkit action".into(),
+                        "org.freedesktop.policykit.exec".into(),
+                    ),
+                    ("Command line".into(), show(command)),
+                ],
+                details,
+                details_label: "The command run as administrator".into(),
+            },
+            Via::Refused { why } => bail!("{why}"),
+        })
+    }
+}
+
+/// Runs `op` as root, as explained a moment before, and returns the report.
+/// An error when approval was not given or the change did not complete; the
+/// error says what, if anything, changed.
+pub fn run(op: &Op, stop: &Cancel) -> Result<Report> {
+    // Unit tests never put a password dialog on the desktop: without stand-ins
+    // nothing here runs.
+    if cfg!(test) && stand_ins_from_env().is_none() {
+        bail!("Unit tests make root changes only with stand-in programs");
+    }
+    let explained = explain(op)?;
+    let command = match &explained.via {
+        Via::EntryPoint { command } | Via::Command { command } => command.clone(),
+        Via::Refused { why } => bail!("{why}"),
+    };
+    let mut cmd = Command::new(&command[0]);
+    cmd.args(&command[1..]);
+    let o = runner::run(&mut cmd, 900, stop)?;
+    // pkexec exits 126 when the dialog is dismissed and 127 when approval is
+    // refused or cannot be asked for; bigman-admin never uses either.
+    if matches!(o.code, Some(126) | Some(127)) && o.stdout.trim().is_empty() {
+        bail!(
+            "Administrator approval was not given, so nothing changed.\n{}",
+            o.stderr.trim()
+        );
+    }
+    let report = match &explained.via {
+        Via::EntryPoint { .. } => parse_report(&o.stdout, &o.stderr)?,
+        _ => {
+            let mut r = explained.report.clone();
+            if o.ok() {
+                r.outcome = Outcome::Done;
+                r.ran = r.steps.len();
+            } else {
+                r.outcome = Outcome::Failed;
+                r.error = Some(format!(
+                    "exit {:?}\n{}\n{}",
+                    o.code,
+                    o.stdout.trim(),
+                    o.stderr.trim()
+                ));
+            }
+            r
+        }
+    };
+    match report.outcome {
+        Outcome::Done => Ok(report),
+        Outcome::Refused => bail!("Nothing changed: {}", report.error.unwrap_or_default()),
+        _ => {
+            let done = render(&report.steps[..report.ran.min(report.steps.len())]);
+            bail!(
+                "The change did not complete. {}\n{}",
+                if done.is_empty() {
+                    "Nothing had changed yet.".to_string()
+                } else {
+                    format!("These steps had run:\n{done}\n")
+                },
+                report.error.unwrap_or_default()
+            )
+        }
     }
 }
 
 /// A command as one line a reader can check, quoted for /bin/sh.
 pub fn show(argv: &[String]) -> String {
     argv.iter()
-        .map(|w| {
-            if !w.is_empty()
-                && w.chars()
-                    .all(|c| c.is_ascii_alphanumeric() || "-_./=:@%+,".contains(c))
-            {
-                w.clone()
-            } else {
-                format!("'{}'", w.replace('\'', r"'\''"))
-            }
-        })
+        .map(|w| bigman_admin::plan::quote(w))
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -137,43 +306,51 @@ mod tests {
         ] {
             assert!(system_program(bad).is_err(), "{bad}");
         }
-        // A full path it gave is accepted again, as the same file.
-        if let Ok(sh) = system_program("sh") {
-            assert_eq!(system_program(&sh.to_string_lossy()).unwrap(), sh);
-        }
-        // Stand-ins: only from their folder, never root's or setuid.
-        let d = tempfile::tempdir().unwrap();
-        std::fs::write(d.path().join("systemctl"), "").unwrap();
-        assert_eq!(
-            stand_in(d.path(), "systemctl").unwrap(),
-            d.path().join("systemctl")
-        );
-        assert!(
-            stand_in(d.path(), "pkexec").is_err(),
-            "nothing is looked up elsewhere"
-        );
-        std::os::unix::fs::symlink("/usr/bin/sh", d.path().join("sh")).unwrap();
-        if Path::new("/usr/bin/sh")
-            .metadata()
-            .is_ok_and(|m| m.uid() == 0)
-        {
-            assert!(
-                stand_in(d.path(), "sh").is_err(),
-                "a link to root's program"
-            );
-        }
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(
-            d.path().join("systemctl"),
-            std::fs::Permissions::from_mode(0o4755),
-        )
-        .unwrap();
-        assert!(stand_in(d.path(), "systemctl").is_err(), "a setuid file");
         let e = system_program("bigman-no-such-program").unwrap_err();
         assert!(e.to_string().contains("not installed in /usr/bin"), "{e}");
         assert_eq!(
             show(&["/usr/bin/sh".into(), "-c".into(), "echo 'a b'".into()]),
             r"/usr/bin/sh -c 'echo '\''a b'\'''"
         );
+    }
+
+    #[test]
+    fn the_default_prompt_is_cut_as_polkit_cuts_it() {
+        assert_eq!(
+            default_prompt("/usr/bin/systemctl disable --now sshd.service"),
+            "Authentication is needed to run `/usr/bin/systemctl disable --now sshd.service' as the super user"
+        );
+        let long = format!(
+            "/usr/bin/firewall-cmd --permanent --zone=FedoraWorkstation {}",
+            "x".repeat(60)
+        );
+        let p = default_prompt(&long);
+        assert!(
+            p.contains(&format!("{} ... {}", &long[..38], &long[long.len() - 37..])),
+            "{p}"
+        );
+    }
+
+    #[test]
+    fn without_the_entry_point_several_steps_are_refused_with_the_commands() {
+        if stand_ins_from_env().is_some() || entry_point().is_some() {
+            return;
+        }
+        // Explaining changes nothing and needs nothing installed beyond what
+        // it reads; a sysctl change is a file and a command.
+        let op = Op::parse(&["sysctl-set.kptr-restrict".to_string()]).unwrap();
+        if let Ok(e) = explain(&op) {
+            let Via::Refused { why } = &e.via else {
+                panic!("{:?}", e.via)
+            };
+            assert!(why.contains("Bigman package"), "{why}");
+            assert!(
+                why.contains("| sudo tee /etc/sysctl.d/90-bigman-kptr-restrict.conf"),
+                "{why}"
+            );
+            assert!(e.shown().is_err());
+            // And it never reaches pkexec.
+            assert!(run(&op, &runner::cancel()).is_err());
+        }
     }
 }

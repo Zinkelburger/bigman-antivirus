@@ -361,6 +361,7 @@ name = "bigman-core"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "bigman-admin",
  "bigman-canary-helper",
  "flate2",
  "fs2",
