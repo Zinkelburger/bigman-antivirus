@@ -1,0 +1,222 @@
+#!/usr/bin/python3
+"""Report, for each logged-in user, whether Bigman's daemon is still reporting.
+
+Wazuh rules only run when a record arrives, so they cannot notice that
+bigmand's heartbeats have stopped. The Wazuh agent runs this script as root
+every few minutes (wodle "command", see bigman-heartbeat-check.xml) and sends
+each line it prints to the manager, where rules 117370-117372 in
+bigman_rules.xml turn "missing" into an alert.
+
+For every user with a login session (a /run/user/<uid> folder, which systemd
+creates at the first login and removes at the last logout) and a uid of at
+least --min-uid, it finds the newest heartbeat, started or stopped record
+bigmand wrote, and prints one JSON line:
+
+  {"bigman_heartbeat_check": {"status": "ok" | "missing" | "error" | "waiting",
+    "sink": "journald" | "file", "user": "alice", "uid": 1000,
+    "last_at": "2026-11-19T14:02:11Z" | "never", "last_kind": "heartbeat",
+    "age_secs": 312, "max_age_secs": 960, "error": "..."}}
+
+  missing  no record for longer than --max-age seconds.
+  waiting  no record for that long, but the computer was suspended since the
+           previous run or the session is younger than --max-age, so bigmand
+           has not had a full interval to report; checked again next run.
+  error    the journal or the file could not be read.
+
+Sinks:
+  journald (default): reads the system journal with journalctl, counting only
+    entries whose _EXE is --exe (default /usr/bin/bigmand) and whose _UID is
+    the user's. Both are set by journald, so another program cannot fake a
+    heartbeat this way.
+  file: uses the modification time of the user's export file (--file-path,
+    default %h/.local/state/bigman/export/events.jsonl, %h = home folder),
+    which must be a regular file the user owns (not a symlink). The user can
+    still touch it, so this is weaker.
+
+Suspend: the age of the last record is wall-clock time, which keeps running
+while a laptop sleeps. To avoid an alert on every resume, the script keeps the
+total time the computer has been suspended (CLOCK_BOOTTIME minus
+CLOCK_MONOTONIC) in --state from one run to the next; if it grew, the computer
+slept since the previous run and no user is reported missing on this run. Run
+the check less often than bigmand's heartbeat interval, plus a margin (the
+default 10 minutes against Bigman's default 5).
+
+Python 3.6 or later, standard library only. Exit status is 0 unless the
+arguments are wrong; problems are reported as "error" lines.
+"""
+
+import argparse
+import json
+import os
+import pwd
+import stat
+import subprocess
+import sys
+import time
+
+RECORD_KINDS = ("heartbeat", "started", "stopped")
+
+
+def parse_args(argv):
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--sink", choices=("journald", "file"), default="journald")
+    p.add_argument("--max-age", type=int, default=960, metavar="SECONDS",
+                   help="report a user missing after this long without a record "
+                        "(default 960: three of Bigman's default 300-second heartbeats, plus a minute)")
+    p.add_argument("--exe", default="/usr/bin/bigmand",
+                   help="journald sink: the daemon's executable, as journald records it in _EXE")
+    p.add_argument("--file-path", default="%h/.local/state/bigman/export/events.jsonl",
+                   help="file sink: the export file; %%h is the home folder, %%u the user name")
+    p.add_argument("--min-uid", type=int, default=1000)
+    p.add_argument("--run-user", default="/run/user", help=argparse.SUPPRESS)
+    p.add_argument("--state", default="/run/bigman-heartbeat-check.state",
+                   help="where to keep the suspended time between runs")
+    p.add_argument("--session-grace", type=int, default=None, metavar="SECONDS",
+                   help="do not report a user whose session started less than this long ago "
+                        "(default: --max-age; needs loginctl, otherwise no grace)")
+    return p.parse_args(argv)
+
+
+def utc(ts):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts))
+
+
+def suspended_secs():
+    return time.clock_gettime(time.CLOCK_BOOTTIME) - time.clock_gettime(time.CLOCK_MONOTONIC)
+
+
+def slept_since_last_run(state_path):
+    """True if the computer was suspended since the previous run this boot.
+    False on the first run after boot, when there is nothing to compare."""
+    now = suspended_secs()
+    previous = None
+    try:
+        with open(state_path) as f:
+            saved = json.load(f)
+        if saved.get("boot_id") == boot_id():
+            previous = float(saved["suspended_secs"])
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    try:
+        tmp = state_path + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump({"boot_id": boot_id(), "suspended_secs": now}, f)
+        os.replace(tmp, state_path)
+    except OSError:
+        pass
+    if previous is None:
+        return False
+    # Clock noise is far below a second; a real suspend is longer.
+    return now - previous > 2.0
+
+
+_boot_id = None
+
+
+def boot_id():
+    global _boot_id
+    if _boot_id is None:
+        try:
+            with open("/proc/sys/kernel/random/boot_id") as f:
+                _boot_id = f.read().strip()
+        except OSError:
+            _boot_id = ""
+    return _boot_id
+
+
+def session_users(run_user, min_uid):
+    try:
+        names = os.listdir(run_user)
+    except OSError:
+        return []
+    uids = sorted(int(n) for n in names if n.isdigit() and int(n) >= min_uid)
+    users = []
+    for uid in uids:
+        try:
+            users.append(pwd.getpwuid(uid))
+        except KeyError:
+            continue
+    return users
+
+
+def session_age(uid):
+    """Seconds since the user's first current session began, or None if unknown."""
+    try:
+        out = subprocess.run(
+            ["loginctl", "show-user", str(uid), "--property=TimestampMonotonic", "--value"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10, check=True,
+            universal_newlines=True).stdout.strip()
+        started = int(out) / 1e6
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    if started <= 0:
+        return None
+    return time.clock_gettime(time.CLOCK_MONOTONIC) - started
+
+
+def last_journal_record(uid, exe):
+    """(unix time, kind) of the newest record bigmand wrote for uid, or (None, None)."""
+    cmd = ["journalctl", "--quiet", "--no-pager", "--output=json", "--lines=1",
+           "--output-fields=__REALTIME_TIMESTAMP,BIGMAN_KIND",
+           "_UID=%d" % uid, "SYSLOG_IDENTIFIER=bigman", "_EXE=" + exe]
+    cmd += ["BIGMAN_KIND=" + k for k in RECORD_KINDS]
+    out = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60,
+                         universal_newlines=True)
+    if out.returncode != 0:
+        raise RuntimeError("journalctl failed: " + (out.stderr.strip() or "exit %d" % out.returncode))
+    lines = [line for line in out.stdout.splitlines() if line.strip()]
+    if not lines:
+        return None, None
+    entry = json.loads(lines[-1])
+    return int(entry["__REALTIME_TIMESTAMP"]) / 1e6, entry.get("BIGMAN_KIND")
+
+
+def last_file_record(user, template):
+    path = template.replace("%h", user.pw_dir).replace("%u", user.pw_name)
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return None, None
+    # A symlink would let the user borrow another file's modification time.
+    if not stat.S_ISREG(st.st_mode) or st.st_uid != user.pw_uid:
+        raise RuntimeError("%s is not a regular file owned by %s" % (path, user.pw_name))
+    return st.st_mtime, None
+
+
+def main(argv):
+    args = parse_args(argv)
+    grace = args.max_age if args.session_grace is None else args.session_grace
+    slept = slept_since_last_run(args.state)
+    now = time.time()
+    for user in session_users(args.run_user, args.min_uid):
+        out = {"status": "ok", "sink": args.sink, "user": user.pw_name, "uid": user.pw_uid,
+               "max_age_secs": args.max_age}
+        try:
+            if args.sink == "journald":
+                last, kind = last_journal_record(user.pw_uid, args.exe)
+            else:
+                last, kind = last_file_record(user, args.file_path)
+        except Exception as e:  # report and carry on with the next user
+            out.update(status="error", error=str(e)[:500])
+            print(json.dumps({"bigman_heartbeat_check": out}, sort_keys=True))
+            continue
+        out["last_at"] = utc(last) if last is not None else "never"
+        if kind:
+            out["last_kind"] = kind
+        age = None if last is None else max(0, int(now - last))
+        if age is not None:
+            out["age_secs"] = age
+        if age is None or age > args.max_age:
+            young = session_age(user.pw_uid)
+            if slept or (young is not None and young < grace):
+                out["status"] = "waiting"
+            else:
+                out["status"] = "missing"
+        print(json.dumps({"bigman_heartbeat_check": out}, sort_keys=True))
+    sys.stdout.flush()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

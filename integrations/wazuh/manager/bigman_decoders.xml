@@ -1,0 +1,28 @@
+<!--
+  Bigman decoder for Wazuh 4.14
+  =============================
+
+  Install as /var/ossec/etc/decoders/bigman_decoders.xml on every manager node
+  (owner wazuh:wazuh, mode 0660), next to rules/bigman_rules.xml.
+
+  Why this file exists
+  ====================
+  It is needed only for the journald path. The Wazuh agent turns each journal
+  entry into a syslog-style line, "<time> <host> bigman[<pid>]: <MESSAGE>".
+  The manager's pre-decoder then sets program_name to "bigman", and from that
+  point Wazuh 4.14 tries only decoders that name a program_name, so its
+  built-in "json" decoder (which names none) is never tried and the JSON in
+  MESSAGE stays undecoded. This decoder names the program and hands the rest
+  of the line, which is exactly MESSAGE, to the same JSON decoder plugin. The
+  fields come out with the same names as on the file path (bigman.kind,
+  bigman.severity, ...), so one set of rules serves both paths.
+
+  The program name comes from SYSLOG_IDENTIFIER, which any local program can
+  set. The agent-side filter on _EXE (agent/bigman-journald.xml) is what keeps
+  other programs' entries out; this decoder does not try to.
+-->
+
+<decoder name="bigman">
+  <program_name>^bigman$</program_name>
+  <plugin_decoder>JSON_Decoder</plugin_decoder>
+</decoder>

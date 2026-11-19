@@ -1,0 +1,574 @@
+<!--
+  Bigman rules for Wazuh 4.14
+  ===========================
+
+  Install as /var/ossec/etc/rules/bigman_rules.xml on every manager node
+  (owner wazuh:wazuh, mode 0660), then restart the manager. See
+  integrations/wazuh/README.md for the agent side.
+
+  What these rules read
+  =====================
+  Bigman writes one JSON object per record, everything under a top-level
+  "bigman" key (schema bigman.event/1). Wazuh's JSON decoder flattens nested
+  keys with dots, so the record's severity is the field bigman.severity, its
+  rule ID is bigman.rule, and so on. Records arrive by one of two paths:
+
+  - the file path (agent log_format json): decoded by Wazuh's built-in "json"
+    decoder;
+  - the journald path (agent log_format journald): the agent sends a
+    syslog-style line "<time> <host> bigman[<pid>]: <MESSAGE>", which only the
+    "bigman" decoder in bigman_decoders.xml decodes (see that file for why).
+
+  Both produce the same field names, so everything below rule 117303 serves
+  both paths.
+
+  Bigman never says something is malicious. Its results are findings for a
+  person to review, so every description below says what Bigman observed,
+  never what it means.
+
+  Rule IDs
+  ========
+  This pack uses 117300-117399 only, inside the range Wazuh leaves to local
+  rules (100000-120000; Wazuh 4.14.10 ships no rule there apart from the
+  example 100001 in local_rules.xml). If any of these IDs is already taken in
+  your installation, renumber every rule in this file with one substitution,
+  for example: sed -i 's/\b1173\([0-9][0-9]\)\b/1184\1/g' bigman_rules.xml
+  IDs are stable: a rule keeps its ID across versions of this pack.
+
+  117300-117309  schema
+  117310-117329  events: one rule per severity, plus first seen
+  117330-117359  events from rule families with an ATT&CK mapping
+  117360-117369  lifecycle records (heartbeat, started, stopped, settings_changed)
+  117370-117379  the missing-heartbeat check (agent/bigman-heartbeat-check)
+  117380-117384  source_changed: a source or export sink changed status
+  117385-117389  test records from "bigman export test"
+
+  Levels
+  ======
+  Bigman severity    seen before    Wazuh level
+  info (level 1)     either          3
+  review (level 2)   yes             5
+  review (level 2)   no (first)      8
+  high (level 3)     yes            10
+  high (level 3)     no (first)     12
+
+  Groups: every alert from this pack carries "bigman". Events add
+  "bigman_event" and "bigman_info" / "bigman_review" / "bigman_high", first
+  sightings add "bigman_first_seen", lifecycle records add "bigman_lifecycle",
+  records the pack cannot place add "bigman_unknown". A Wazuh alert carries
+  only the groups of the rule that made it (and of the enclosing <group>
+  element), not those of its parent rules, so each rule lists all of its own.
+
+  How Wazuh picks the rule: it tries a rule's children from the highest level
+  down and takes the first that matches, then that rule's children, and so
+  on; the alert comes from the last rule that matched. A parent's level
+  therefore only counts when no child matches. The children of each rule
+  here are written to be mutually exclusive, so the result does not depend on
+  that order.
+
+  All field conditions use PCRE2 (type="pcre2"). Wazuh presents every decoded
+  value as text: numbers as integers ("3"), booleans as "true" / "false".
+-->
+
+<group name="bigman,">
+
+  <!-- ===================================================== schema ====== -->
+
+  <!-- Any Bigman record, of any schema version, from the file path (Wazuh's
+       built-in "json" decoder). Level 0: on its own it makes no alert; the
+       children below decide. -->
+  <rule id="117300" level="0">
+    <decoded_as>json</decoded_as>
+    <field name="bigman.schema" type="pcre2">^bigman\.event/</field>
+    <description>Bigman record (file)</description>
+  </rule>
+
+  <!-- The same from the journald path (the "bigman" decoder). -->
+  <rule id="117301" level="0">
+    <decoded_as>bigman</decoded_as>
+    <field name="bigman.schema" type="pcre2">^bigman\.event/</field>
+    <description>Bigman record (journald)</description>
+  </rule>
+
+  <!-- A schema version this pack was not written for. Bigman only changes the
+       version when it renames or retypes a field, so the rules below might
+       misread it. The record is kept as a low alert so it is not lost; update
+       this pack. -->
+  <rule id="117302" level="3">
+    <if_sid>117300, 117301</if_sid>
+    <field name="bigman.schema" type="pcre2" negate="yes">^bigman\.event/1$</field>
+    <description>Bigman record in schema $(bigman.schema), which this rule pack does not know: update the Bigman Wazuh pack</description>
+    <group>bigman_unknown,</group>
+  </rule>
+
+  <!-- Schema bigman.event/1: the parent of every rule below. A Wazuh alert
+       comes from the deepest rule that matches, so this rule's level only
+       counts when none of its children match: a record without a kind, for
+       example. It is level 3 so such a record is kept as an alert instead of
+       vanishing. (A <field> condition on a field the record lacks never
+       matches, not even with negate="yes", so a missing field can only be
+       caught this way.) -->
+  <rule id="117303" level="3">
+    <if_sid>117300, 117301</if_sid>
+    <field name="bigman.schema" type="pcre2">^bigman\.event/1$</field>
+    <description>Bigman record that this rule pack could not classify</description>
+    <group>bigman_unknown,</group>
+  </rule>
+
+  <!-- ===================================================== events ====== -->
+
+  <!-- A timeline event. The severity rules below replace this one; it only
+       makes the alert itself when level or first_seen is missing or has a
+       value schema 1 does not allow. -->
+  <rule id="117310" level="3">
+    <if_sid>117303</if_sid>
+    <field name="bigman.kind" type="pcre2">^event$</field>
+    <description>Bigman event this rule pack could not classify (level or first_seen missing or invalid): $(bigman.summary)</description>
+    <group>bigman_event,bigman_unknown,</group>
+  </rule>
+
+  <!-- Info (bigman.level 1): something new or worth knowing, not a finding,
+       for example a program's first network connection or a file arriving in
+       Downloads. Level 3 is the lowest level Wazuh writes to alerts.json by
+       default, so these are kept but stay out of the way. -->
+  <rule id="117311" level="3">
+    <if_sid>117310</if_sid>
+    <field name="bigman.level" type="pcre2">^1$</field>
+    <field name="bigman.first_seen" type="pcre2">^false$</field>
+    <description>Bigman noted again: $(bigman.summary)</description>
+    <group>bigman_event,bigman_info,</group>
+  </rule>
+
+  <rule id="117312" level="3">
+    <if_sid>117310</if_sid>
+    <field name="bigman.level" type="pcre2">^1$</field>
+    <field name="bigman.first_seen" type="pcre2">^true$</field>
+    <description>Bigman noted for the first time: $(bigman.summary)</description>
+    <group>bigman_event,bigman_info,bigman_first_seen,</group>
+  </rule>
+
+  <!-- Review (bigman.level 2): a finding a person should look at. The first
+       sighting of a thing is level 8; later sightings of the same thing (same
+       bigman.key) are level 5, so a finding the user has not dealt with does
+       not keep alerting at the same level. -->
+  <rule id="117313" level="5">
+    <if_sid>117310</if_sid>
+    <field name="bigman.level" type="pcre2">^2$</field>
+    <field name="bigman.first_seen" type="pcre2">^false$</field>
+    <description>Bigman finding to review, seen before: $(bigman.summary)</description>
+    <group>bigman_event,bigman_review,</group>
+  </rule>
+
+  <rule id="117314" level="8">
+    <if_sid>117310</if_sid>
+    <field name="bigman.level" type="pcre2">^2$</field>
+    <field name="bigman.first_seen" type="pcre2">^true$</field>
+    <description>Bigman finding to review, first seen: $(bigman.summary)</description>
+    <group>bigman_event,bigman_review,bigman_first_seen,</group>
+  </rule>
+
+  <!-- High (bigman.level 3): a finding Bigman rates as needing prompt review,
+       for example a new SSH key that can log in or a decoy file being opened.
+       First sightings are level 12, which is Wazuh's default threshold for
+       email alerts; repeats are level 10. -->
+  <rule id="117315" level="10">
+    <if_sid>117310</if_sid>
+    <field name="bigman.level" type="pcre2">^3$</field>
+    <field name="bigman.first_seen" type="pcre2">^false$</field>
+    <description>Bigman high-severity finding to review, seen before: $(bigman.summary)</description>
+    <group>bigman_event,bigman_high,</group>
+  </rule>
+
+  <rule id="117316" level="12">
+    <if_sid>117310</if_sid>
+    <field name="bigman.level" type="pcre2">^3$</field>
+    <field name="bigman.first_seen" type="pcre2">^true$</field>
+    <description>Bigman high-severity finding to review, first seen: $(bigman.summary)</description>
+    <group>bigman_event,bigman_high,bigman_first_seen,</group>
+  </rule>
+
+  <!-- =================================== events with an ATT&CK mapping ====
+
+       These rules refine the severity rules above for Bigman rule IDs whose
+       observation corresponds directly to one MITRE ATT&CK technique. Each
+       comes as a pair, one under the "seen before" rule and one under the
+       "first seen" rule, so the level is the same as the severity rule it
+       refines; only the MITRE tag and the description change. A Bigman rule
+       that is not listed here (most of them) keeps the plain severity rule.
+       Rules were left without a mapping where the link to a technique would
+       be a guess: package install scripts, project autoruns, AI tool skills,
+       advisories, hardening findings, startup file changes in general. -->
+
+  <!-- ssh.key.added (high): a key was added to ~/.ssh/authorized_keys. -->
+  <rule id="117330" level="10">
+    <if_sid>117315</if_sid>
+    <field name="bigman.rule" type="pcre2">^ssh\.key\.added$</field>
+    <description>Bigman: a new SSH key can log in to $(bigman.user)'s account, seen before: $(bigman.summary)</description>
+    <group>bigman_event,bigman_high,</group>
+    <mitre><id>T1098.004</id></mitre>
+  </rule>
+  <rule id="117331" level="12">
+    <if_sid>117316</if_sid>
+    <field name="bigman.rule" type="pcre2">^ssh\.key\.added$</field>
+    <description>Bigman: a new SSH key can log in to $(bigman.user)'s account: $(bigman.summary)</description>
+    <group>bigman_event,bigman_high,bigman_first_seen,</group>
+    <mitre><id>T1098.004</id></mitre>
+  </rule>
+
+  <!-- canary.event (high): a decoy credential file Bigman planted was opened
+       or changed. -->
+  <rule id="117332" level="10">
+    <if_sid>117315</if_sid>
+    <field name="bigman.rule" type="pcre2">^canary\.event$</field>
+    <description>Bigman: a decoy credential file was opened or changed again: $(bigman.summary)</description>
+    <group>bigman_event,bigman_high,</group>
+    <mitre><id>T1552.001</id></mitre>
+  </rule>
+  <rule id="117333" level="12">
+    <if_sid>117316</if_sid>
+    <field name="bigman.rule" type="pcre2">^canary\.event$</field>
+    <description>Bigman: a decoy credential file was opened or changed: $(bigman.summary)</description>
+    <group>bigman_event,bigman_high,bigman_first_seen,</group>
+    <mitre><id>T1552.001</id></mitre>
+  </rule>
+
+  <!-- hidden.process, hidden.module, hidden.net-socket, hidden.libc-view
+       (high): two views of the system that should agree do not, which is how
+       rootkits show up. -->
+  <rule id="117334" level="10">
+    <if_sid>117315</if_sid>
+    <field name="bigman.rule" type="pcre2">^hidden\.(process|module|net-socket|libc-view)$</field>
+    <description>Bigman: two views of the system disagree, seen before: $(bigman.summary)</description>
+    <group>bigman_event,bigman_high,</group>
+    <mitre><id>T1014</id></mitre>
+  </rule>
+  <rule id="117335" level="12">
+    <if_sid>117316</if_sid>
+    <field name="bigman.rule" type="pcre2">^hidden\.(process|module|net-socket|libc-view)$</field>
+    <description>Bigman: two views of the system disagree: $(bigman.summary)</description>
+    <group>bigman_event,bigman_high,bigman_first_seen,</group>
+    <mitre><id>T1014</id></mitre>
+  </rule>
+
+  <!-- linker.preload-present (high): /etc/ld.so.preload loads a library into
+       every program. -->
+  <rule id="117336" level="10">
+    <if_sid>117315</if_sid>
+    <field name="bigman.rule" type="pcre2">^linker\.preload-present$</field>
+    <description>Bigman: a library is loaded into every program, seen before: $(bigman.summary)</description>
+    <group>bigman_event,bigman_high,</group>
+    <mitre><id>T1574.006</id></mitre>
+  </rule>
+  <rule id="117337" level="12">
+    <if_sid>117316</if_sid>
+    <field name="bigman.rule" type="pcre2">^linker\.preload-present$</field>
+    <description>Bigman: a library is loaded into every program: $(bigman.summary)</description>
+    <group>bigman_event,bigman_high,bigman_first_seen,</group>
+    <mitre><id>T1574.006</id></mitre>
+  </rule>
+
+  <!-- process.fake-kernel-thread (high): a user program is named like a
+       kernel thread. -->
+  <rule id="117338" level="10">
+    <if_sid>117315</if_sid>
+    <field name="bigman.rule" type="pcre2">^process\.fake-kernel-thread$</field>
+    <description>Bigman: a program is named like a kernel thread, seen before: $(bigman.summary)</description>
+    <group>bigman_event,bigman_high,</group>
+    <mitre><id>T1036</id></mitre>
+  </rule>
+  <rule id="117339" level="12">
+    <if_sid>117316</if_sid>
+    <field name="bigman.rule" type="pcre2">^process\.fake-kernel-thread$</field>
+    <description>Bigman: a program is named like a kernel thread: $(bigman.summary)</description>
+    <group>bigman_event,bigman_high,bigman_first_seen,</group>
+    <mitre><id>T1036</id></mitre>
+  </rule>
+
+  <!-- process.shell-socket (high): a shell or interpreter has a network
+       connection as its input or output. -->
+  <rule id="117340" level="10">
+    <if_sid>117315</if_sid>
+    <field name="bigman.rule" type="pcre2">^process\.shell-socket$</field>
+    <description>Bigman: a shell is wired to a network connection, seen before: $(bigman.summary)</description>
+    <group>bigman_event,bigman_high,</group>
+    <mitre><id>T1059.004</id></mitre>
+  </rule>
+  <rule id="117341" level="12">
+    <if_sid>117316</if_sid>
+    <field name="bigman.rule" type="pcre2">^process\.shell-socket$</field>
+    <description>Bigman: a shell is wired to a network connection: $(bigman.summary)</description>
+    <group>bigman_event,bigman_high,bigman_first_seen,</group>
+    <mitre><id>T1059.004</id></mitre>
+  </rule>
+
+  <!-- persistence.shadowed-command (high): a program in the user's own bin
+       folder takes precedence over a system command of the same name. -->
+  <rule id="117342" level="10">
+    <if_sid>117315</if_sid>
+    <field name="bigman.rule" type="pcre2">^persistence\.shadowed-command$</field>
+    <description>Bigman: a program in a personal bin folder hides a system command, seen before: $(bigman.summary)</description>
+    <group>bigman_event,bigman_high,</group>
+    <mitre><id>T1574.007</id></mitre>
+  </rule>
+  <rule id="117343" level="12">
+    <if_sid>117316</if_sid>
+    <field name="bigman.rule" type="pcre2">^persistence\.shadowed-command$</field>
+    <description>Bigman: a program in a personal bin folder hides a system command: $(bigman.summary)</description>
+    <group>bigman_event,bigman_high,bigman_first_seen,</group>
+    <mitre><id>T1574.007</id></mitre>
+  </rule>
+
+  <!-- ssh.login.remote (review): someone logged in to this computer over
+       SSH. -->
+  <rule id="117350" level="5">
+    <if_sid>117313</if_sid>
+    <field name="bigman.rule" type="pcre2">^ssh\.login\.remote$</field>
+    <description>Bigman: a network login over SSH, seen before: $(bigman.summary)</description>
+    <group>bigman_event,bigman_review,</group>
+    <mitre><id>T1021.004</id></mitre>
+  </rule>
+  <rule id="117351" level="8">
+    <if_sid>117314</if_sid>
+    <field name="bigman.rule" type="pcre2">^ssh\.login\.remote$</field>
+    <description>Bigman: a network login over SSH: $(bigman.summary)</description>
+    <group>bigman_event,bigman_review,bigman_first_seen,</group>
+    <mitre><id>T1021.004</id></mitre>
+  </rule>
+
+  <!-- ssh.tunnel.reverse (review): SSH forwards connections from elsewhere
+       back to this computer. -->
+  <rule id="117352" level="5">
+    <if_sid>117313</if_sid>
+    <field name="bigman.rule" type="pcre2">^ssh\.tunnel\.reverse$</field>
+    <description>Bigman: SSH forwards connections back to this computer, seen before: $(bigman.summary)</description>
+    <group>bigman_event,bigman_review,</group>
+    <mitre><id>T1572</id></mitre>
+  </rule>
+  <rule id="117353" level="8">
+    <if_sid>117314</if_sid>
+    <field name="bigman.rule" type="pcre2">^ssh\.tunnel\.reverse$</field>
+    <description>Bigman: SSH forwards connections back to this computer: $(bigman.summary)</description>
+    <group>bigman_event,bigman_review,bigman_first_seen,</group>
+    <mitre><id>T1572</id></mitre>
+  </rule>
+
+  <!-- ssh.key.stray (review): an SSH private key is stored outside ~/.ssh. -->
+  <rule id="117354" level="5">
+    <if_sid>117313</if_sid>
+    <field name="bigman.rule" type="pcre2">^ssh\.key\.stray$</field>
+    <description>Bigman: an SSH private key is stored outside ~/.ssh, seen before: $(bigman.summary)</description>
+    <group>bigman_event,bigman_review,</group>
+    <mitre><id>T1552.004</id></mitre>
+  </rule>
+  <rule id="117355" level="8">
+    <if_sid>117314</if_sid>
+    <field name="bigman.rule" type="pcre2">^ssh\.key\.stray$</field>
+    <description>Bigman: an SSH private key is stored outside ~/.ssh: $(bigman.summary)</description>
+    <group>bigman_event,bigman_review,bigman_first_seen,</group>
+    <mitre><id>T1552.004</id></mitre>
+  </rule>
+
+  <!-- process.daemon-name (review): a program carries a system service's name
+       and runs from somewhere else. -->
+  <rule id="117356" level="5">
+    <if_sid>117313</if_sid>
+    <field name="bigman.rule" type="pcre2">^process\.daemon-name$</field>
+    <description>Bigman: a program has a system service's name and runs from elsewhere, seen before: $(bigman.summary)</description>
+    <group>bigman_event,bigman_review,</group>
+    <mitre><id>T1036</id></mitre>
+  </rule>
+  <rule id="117357" level="8">
+    <if_sid>117314</if_sid>
+    <field name="bigman.rule" type="pcre2">^process\.daemon-name$</field>
+    <description>Bigman: a program has a system service's name and runs from elsewhere: $(bigman.summary)</description>
+    <group>bigman_event,bigman_review,bigman_first_seen,</group>
+    <mitre><id>T1036</id></mitre>
+  </rule>
+
+  <!-- ================================================== lifecycle ====== -->
+
+  <!-- Every record kind carries "summary", one plain sentence written by
+       Bigman, which the descriptions below repeat. -->
+
+  <!-- heartbeat: bigmand is running; sent every interval_secs (default 300).
+       Level 0, so no alert: a heartbeat is a sign of life, not news. Whether
+       heartbeats stop arriving is checked on the agent by
+       agent/bigman-heartbeat-check (rules 117370-117379), because Wazuh rules
+       only run when a record arrives and cannot notice one that does not.
+       The record still reaches the manager and is in archives.json when
+       logall_json is on. To see every heartbeat as an alert, copy this rule
+       into your local rules with overwrite="yes" and level="3". -->
+  <rule id="117360" level="0">
+    <if_sid>117303</if_sid>
+    <field name="bigman.kind" type="pcre2">^heartbeat$</field>
+    <description>Bigman heartbeat from $(bigman.user) on $(bigman.host)</description>
+    <group>bigman_lifecycle,bigman_heartbeat,</group>
+  </rule>
+
+  <!-- started: bigmand started with export on. The record carries the same
+       body as a heartbeat, so the alert shows which checks are on
+       (data.bigman.checks), what the export sends (data.bigman.export) and
+       whether a policy file is in force (data.bigman.managed). -->
+  <rule id="117361" level="3">
+    <if_sid>117303</if_sid>
+    <field name="bigman.kind" type="pcre2">^started$</field>
+    <description>Bigman $(bigman.version) started for $(bigman.user) on $(bigman.host) (managed: $(bigman.managed))</description>
+    <group>bigman_lifecycle,</group>
+  </rule>
+
+  <!-- started after an unclean stop: previous.clean is false, so the last
+       time bigmand ran it did not stop normally. It was killed, crashed, or
+       the computer lost power or was reset; previous.at is when it was last
+       seen running. A user who kills bigmand and starts it again later shows
+       up here even if the heartbeat check missed the gap. -->
+  <rule id="117365" level="5">
+    <if_sid>117361</if_sid>
+    <field name="bigman.previous.clean" type="pcre2">^false$</field>
+    <description>Bigman started for $(bigman.user) on $(bigman.host) after it last stopped without a normal shutdown (last seen running $(bigman.previous.at))</description>
+    <group>bigman_lifecycle,</group>
+  </rule>
+
+  <!-- stopped: bigmand stopped normally, because it was asked to (reason
+       "request") or got a signal (reason "signal", which includes every
+       logout and shutdown). Level 3 because this happens at every logout; a
+       daemon that is stopped while its user is still logged in shows up as
+       a missing heartbeat (rule 117371). A kill or crash writes no stopped
+       record; see rule 117365. -->
+  <rule id="117362" level="3">
+    <if_sid>117303</if_sid>
+    <field name="bigman.kind" type="pcre2">^stopped$</field>
+    <description>Bigman stopped for $(bigman.user) on $(bigman.host) (reason: $(bigman.reason))</description>
+    <group>bigman_lifecycle,</group>
+  </rule>
+
+  <!-- stopped with reason "error": bigmand stopped because part of it
+       failed, not because anyone asked. -->
+  <rule id="117367" level="5">
+    <if_sid>117362</if_sid>
+    <field name="bigman.reason" type="pcre2">^error$</field>
+    <description>Bigman stopped because of an error for $(bigman.user) on $(bigman.host)</description>
+    <group>bigman_lifecycle,</group>
+  </rule>
+
+  <!-- settings_changed: one setting changed. lowered is false: the change
+       does not reduce what is checked, shown or sent (something turned on,
+       min_severity lowered, a shorter heartbeat). -->
+  <rule id="117363" level="3">
+    <if_sid>117303</if_sid>
+    <field name="bigman.kind" type="pcre2">^settings_changed$</field>
+    <field name="bigman.lowered" type="pcre2">^false$</field>
+    <description>Bigman setting $(bigman.setting) changed for $(bigman.user) on $(bigman.host): $(bigman.summary)</description>
+    <group>bigman_lifecycle,bigman_settings,</group>
+  </rule>
+
+  <!-- settings_changed with lowered true: a check or notification category
+       turned off, an export sink turned off or its file cleared,
+       min_severity raised, evidence set to none, or heartbeats made less
+       frequent. This computer now reports less. -->
+  <rule id="117364" level="7">
+    <if_sid>117303</if_sid>
+    <field name="bigman.kind" type="pcre2">^settings_changed$</field>
+    <field name="bigman.lowered" type="pcre2">^true$</field>
+    <description>Bigman setting $(bigman.setting) changed so that less is checked or reported for $(bigman.user) on $(bigman.host): $(bigman.summary)</description>
+    <group>bigman_lifecycle,bigman_settings,</group>
+    <mitre><id>T1562.001</id></mitre>
+  </rule>
+
+  <!-- A record kind this pack does not know. New kinds may be added within
+       schema 1 (a policy_changed kind is planned); this keeps them visible
+       until the pack is updated. -->
+  <rule id="117366" level="3">
+    <if_sid>117303</if_sid>
+    <field name="bigman.kind" type="pcre2" negate="yes">^(event|heartbeat|started|stopped|settings_changed|source_changed|test)$</field>
+    <description>Bigman record of kind $(bigman.kind), which this rule pack does not know: $(bigman.summary)</description>
+    <group>bigman_unknown,</group>
+  </rule>
+
+  <!-- ============================================ source changes ====== -->
+
+  <!-- source_changed: one of Bigman's sources (what it reads, such as
+       "denials" or "downloads") or one of its export sinks
+       ("export_journald", "export_file") changed status. Sent once per
+       change; heartbeats keep the full list. The three rules cover the
+       three states and exclude each other. -->
+
+  <!-- Works again (ok, not off), or was turned back on. -->
+  <rule id="117380" level="3">
+    <if_sid>117303</if_sid>
+    <field name="bigman.kind" type="pcre2">^source_changed$</field>
+    <field name="bigman.ok" type="pcre2">^true$</field>
+    <field name="bigman.off" type="pcre2">^false$</field>
+    <description>Bigman is collecting $(bigman.name) again for $(bigman.user) on $(bigman.host): $(bigman.summary)</description>
+    <group>bigman_lifecycle,bigman_source,</group>
+  </rule>
+
+  <!-- Stopped working: Bigman can no longer read this source, or can no
+       longer write this export sink (why: tool_missing, permission_denied,
+       failed, ...). Until it comes back, this computer reports nothing from
+       it, or nothing through that sink. -->
+  <rule id="117381" level="7">
+    <if_sid>117303</if_sid>
+    <field name="bigman.kind" type="pcre2">^source_changed$</field>
+    <field name="bigman.ok" type="pcre2">^false$</field>
+    <field name="bigman.off" type="pcre2">^false$</field>
+    <description>Bigman stopped collecting $(bigman.name) for $(bigman.user) on $(bigman.host) ($(bigman.why)): $(bigman.summary)</description>
+    <group>bigman_lifecycle,bigman_source,</group>
+  </rule>
+
+  <!-- Turned off by a setting. The settings_changed record for the same
+       change makes the level 7 alert (117364); this one is a notch lower. -->
+  <rule id="117382" level="5">
+    <if_sid>117303</if_sid>
+    <field name="bigman.kind" type="pcre2">^source_changed$</field>
+    <field name="bigman.off" type="pcre2">^true$</field>
+    <description>Bigman source $(bigman.name) turned off for $(bigman.user) on $(bigman.host): $(bigman.summary)</description>
+    <group>bigman_lifecycle,bigman_source,</group>
+  </rule>
+
+  <!-- ======================================================= test ====== -->
+
+  <!-- test: written by "bigman export test" to check that records arrive.
+       Not a finding. -->
+  <rule id="117385" level="3">
+    <if_sid>117303</if_sid>
+    <field name="bigman.kind" type="pcre2">^test$</field>
+    <description>Bigman export test record from $(bigman.user) on $(bigman.host), not a finding</description>
+    <group>bigman_test,</group>
+  </rule>
+
+  <!-- ======================================== missing heartbeat ====== -->
+
+  <!-- Output of agent/bigman-heartbeat-check, which the Wazuh agent runs as
+       root on each computer (wodle "command" with tag "bigman-heartbeat").
+       It prints one JSON line per user who has a login session, under the
+       key bigman_heartbeat_check. The location condition keeps lines from
+       any other source, such as a user-writable file, from being read as the
+       check's output: the wodle's events have the location
+       "command_bigman-heartbeat", which the manager sees as
+       "(<agent name>) <agent ip>->command_bigman-heartbeat". \x3e is ">". -->
+  <rule id="117370" level="0">
+    <decoded_as>json</decoded_as>
+    <location type="pcre2">(^|-\x3e)command_bigman-heartbeat</location>
+    <field name="bigman_heartbeat_check.status" type="pcre2">.</field>
+    <description>Bigman heartbeat check</description>
+    <group>bigman_heartbeat_check,</group>
+  </rule>
+
+  <!-- The user has a session but bigmand has not reported for longer than the
+       allowed age (or never has, for as long as the journal or file goes
+       back). bigmand runs as the user, so this is what it looks like when the
+       user stops it or it crashes while they are logged in. -->
+  <rule id="117371" level="9">
+    <if_sid>117370</if_sid>
+    <field name="bigman_heartbeat_check.status" type="pcre2">^missing$</field>
+    <description>Bigman has not reported for $(bigman_heartbeat_check.user) on this computer for more than $(bigman_heartbeat_check.max_age_secs) seconds while they are logged in (last record: $(bigman_heartbeat_check.last_at))</description>
+  </rule>
+
+  <!-- The check could not read the journal or the export file. -->
+  <rule id="117372" level="5">
+    <if_sid>117370</if_sid>
+    <field name="bigman_heartbeat_check.status" type="pcre2">^error$</field>
+    <description>The Bigman heartbeat check could not run for $(bigman_heartbeat_check.user): $(bigman_heartbeat_check.error)</description>
+  </rule>
+
+</group>
