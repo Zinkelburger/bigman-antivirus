@@ -133,7 +133,7 @@ describe("Setup when an organization manages Bigman", () => {
     const panel = (await screen.findByRole("heading", { name: "Managed by your organization" })).closest("li");
     if (!panel) throw new Error("managed panel missing");
     expect(panel.parentElement?.firstElementChild).toBe(panel);
-    const text = panel.textContent ?? "";
+    const text = panel.textContent;
     expect(text).toMatch(/Your organization manages Bigman on this computer\./);
     expect(text).toMatch(/Checks that run on their own: it keeps Check new downloads and Check for security updates on\./);
     expect(text).toMatch(/Notifications: it keeps Findings to review on\./);
