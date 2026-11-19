@@ -1,0 +1,263 @@
+//! Performing the steps as root. Files are written by this program, never by
+//! a shell: a new file is created next to the old one with O_EXCL and
+//! O_NOFOLLOW, filled, made root's with mode 0644 and renamed into place, in a
+//! folder only root can change.
+use crate::{plan::Step, system::command};
+use std::{
+    ffi::CString,
+    fs,
+    io::Write,
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{DirBuilderExt, OpenOptionsExt},
+    },
+    path::{Path, PathBuf},
+};
+
+/// How the steps run: as root, folders and files must be root's alone; the
+/// debug-only test mode (stand-ins, not root) skips that one check, since
+/// nothing it writes is root's.
+pub struct Exec {
+    pub check: fn(&Path) -> Result<(), String>,
+    pub chown_root: bool,
+}
+
+impl Exec {
+    pub fn as_root() -> Self {
+        Self {
+            check: |p| bigman_canary_helper::trust::root_only(p),
+            chown_root: true,
+        }
+    }
+}
+
+fn short(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let text = text.trim();
+    if text.len() > 2000 {
+        let mut end = 2000;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        format!("{}…", &text[..end])
+    } else {
+        text.to_string()
+    }
+}
+
+fn parent(path: &Path) -> Result<&Path, String> {
+    path.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| format!("{} has no folder", path.display()))
+}
+
+fn chown_root(path: &Path) -> Result<(), String> {
+    let c = CString::new(path.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
+    if unsafe { libc::lchown(c.as_ptr(), 0, 0) } != 0 {
+        return Err(format!(
+            "Cannot make {} root's: {}",
+            path.display(),
+            std::io::Error::last_os_error()
+        ));
+    }
+    Ok(())
+}
+
+impl Exec {
+    fn write(&self, path: &Path, content: &str) -> Result<(), String> {
+        let dir = parent(path)?;
+        (self.check)(dir)?;
+        let name = path
+            .file_name()
+            .ok_or_else(|| format!("{} has no file name", path.display()))?;
+        let temp: PathBuf = dir.join(format!(".{}.bigman-new", name.to_string_lossy()));
+        let _ = fs::remove_file(&temp);
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o644)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&temp)
+            .map_err(|e| format!("Cannot create {}: {e}", temp.display()))?;
+        let done = (|| {
+            f.write_all(content.as_bytes())
+                .and_then(|_| f.sync_all())
+                .map_err(|e| format!("Cannot write {}: {e}", temp.display()))?;
+            use std::os::unix::fs::PermissionsExt;
+            f.set_permissions(fs::Permissions::from_mode(0o644))
+                .map_err(|e| e.to_string())?;
+            if self.chown_root {
+                chown_root(&temp)?;
+            }
+            fs::rename(&temp, path).map_err(|e| format!("Cannot replace {}: {e}", path.display()))
+        })();
+        if done.is_err() {
+            let _ = fs::remove_file(&temp);
+        }
+        done
+    }
+
+    fn make_dir(&self, path: &Path) -> Result<(), String> {
+        let mut at = PathBuf::new();
+        for part in path.components() {
+            at.push(part);
+            match at.symlink_metadata() {
+                Ok(m) if m.is_dir() => (self.check)(&at)?,
+                Ok(_) => return Err(format!("{} is not a folder", at.display())),
+                Err(_) => {
+                    fs::DirBuilder::new()
+                        .mode(0o755)
+                        .create(&at)
+                        .map_err(|e| format!("Cannot create {}: {e}", at.display()))?;
+                    if self.chown_root {
+                        chown_root(&at)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn remove(&self, path: &Path) -> Result<(), String> {
+        (self.check)(parent(path)?)?;
+        match path.symlink_metadata() {
+            Err(_) => Ok(()),
+            Ok(m) if m.is_dir() => Err(format!("{} is a folder", path.display())),
+            Ok(_) => {
+                fs::remove_file(path).map_err(|e| format!("Cannot delete {}: {e}", path.display()))
+            }
+        }
+    }
+
+    fn remove_dir(&self, path: &Path) -> Result<(), String> {
+        (self.check)(parent(path)?)?;
+        match fs::remove_dir(path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) if e.raw_os_error() == Some(libc::ENOTEMPTY) => Ok(()),
+            Err(e) => Err(format!("Cannot delete {}: {e}", path.display())),
+        }
+    }
+
+    fn run(&self, argv: &[String]) -> Result<(), String> {
+        let (program, args) = argv.split_first().ok_or("A step with no program")?;
+        let o = command(Path::new(program))
+            .args(args)
+            .output()
+            .map_err(|e| format!("Cannot run {program}: {e}"))?;
+        if !o.status.success() {
+            let mut why = format!("{} exited with {}", argv.join(" "), o.status);
+            for part in [short(&o.stderr), short(&o.stdout)] {
+                if !part.is_empty() {
+                    why.push('\n');
+                    why.push_str(&part);
+                }
+            }
+            return Err(why);
+        }
+        Ok(())
+    }
+
+    /// Performs the steps in order and stops at the first that fails: Ok with
+    /// how many ran, or how many ran before the one that failed, and why.
+    pub fn steps(&self, steps: &[Step]) -> Result<usize, (usize, String)> {
+        for (n, step) in steps.iter().enumerate() {
+            let done = match step {
+                Step::Run(argv) => self.run(argv),
+                Step::Write { path, content } => self.write(path, content),
+                Step::Remove(p) => self.remove(p),
+                Step::MakeDir(p) => self.make_dir(p),
+                Step::RemoveDir(p) => self.remove_dir(p),
+            };
+            done.map_err(|e| (n, e))?;
+        }
+        Ok(steps.len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    fn mine() -> Exec {
+        Exec {
+            check: |_| Ok(()),
+            chown_root: false,
+        }
+    }
+
+    #[test]
+    fn files_are_replaced_whole_and_links_are_not_followed() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("etc/sysctl.d/90-x.conf");
+        let steps = vec![
+            Step::MakeDir(d.path().join("etc/sysctl.d")),
+            Step::Write {
+                path: file.clone(),
+                content: "a = 1\n".into(),
+            },
+        ];
+        assert_eq!(mine().steps(&steps), Ok(2));
+        assert_eq!(fs::read_to_string(&file).unwrap(), "a = 1\n");
+        assert_eq!(file.metadata().unwrap().mode() & 0o7777, 0o644);
+        assert_eq!(
+            d.path().join("etc").metadata().unwrap().mode() & 0o777,
+            0o755
+        );
+        // A link at the path is replaced, and what it pointed at is untouched.
+        let target = d.path().join("target");
+        fs::write(&target, "keep").unwrap();
+        fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(&target, &file).unwrap();
+        mine().steps(&steps[1..]).unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "keep");
+        assert!(!file.symlink_metadata().unwrap().file_type().is_symlink());
+        // Removing it, a missing file, and an empty and a full folder.
+        let dir = d.path().join("etc/sysctl.d");
+        let rm = vec![
+            Step::Remove(file.clone()),
+            Step::Remove(file.clone()),
+            Step::RemoveDir(d.path().join("etc")),
+            Step::RemoveDir(dir.clone()),
+        ];
+        assert_eq!(mine().steps(&rm), Ok(4));
+        assert!(!file.exists() && !dir.exists() && d.path().join("etc").exists());
+    }
+
+    #[test]
+    fn a_failing_step_stops_the_rest_and_says_why() {
+        let d = tempfile::tempdir().unwrap();
+        let after = d.path().join("after");
+        let fail = if Path::new("/usr/bin/false").exists() {
+            "/usr/bin/false"
+        } else {
+            "/bin/false"
+        };
+        let steps = vec![
+            Step::Run(vec![fail.into()]),
+            Step::Write {
+                path: after.clone(),
+                content: String::new(),
+            },
+        ];
+        let (n, why) = mine().steps(&steps).unwrap_err();
+        assert_eq!(n, 0);
+        assert!(why.contains("exited with"), "{why}");
+        assert!(!after.exists());
+        // A folder anyone can change is refused before anything is written there.
+        let open = d.path().join("open");
+        fs::create_dir(&open).unwrap();
+        fs::set_permissions(&open, fs::Permissions::from_mode(0o777)).unwrap();
+        let strict = Exec {
+            check: |p| bigman_canary_helper::trust::root_only(p),
+            chown_root: false,
+        };
+        let w = vec![Step::Write {
+            path: open.join("x"),
+            content: String::new(),
+        }];
+        assert!(strict.steps(&w).is_err());
+        assert!(!open.join("x").exists());
+    }
+}

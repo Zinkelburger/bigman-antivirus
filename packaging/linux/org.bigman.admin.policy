@@ -1,0 +1,562 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!-- Bigman's administrator entry point: one action per operation of
+     /usr/libexec/bigman/bigman-admin, which prints this file itself. The
+     action IDs are stable; docs/organizations.md lists them. -->
+<policyconfig>
+  <vendor>Bigman</vendor>
+  <vendor_url>https://github.com/Zinkelburger/bigman-antivirus</vendor_url>
+
+  <action id="org.bigman.admin.service-off.sshd">
+    <description>Turn off the SSH server</description>
+    <message>Bigman asks to turn off the SSH server (sshd.service, sshd.socket, ssh.service or ssh.socket) on this computer and keep it from starting at boot. Nobody can log in to this computer from another one with ssh until it is turned on again.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/bigman/bigman-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">service-off.sshd</annotate>
+  </action>
+
+  <action id="org.bigman.admin.service-on.sshd">
+    <description>Turn the SSH server back on</description>
+    <message>Bigman asks to turn the SSH server (sshd.service, sshd.socket, ssh.service or ssh.socket) back on, as it was before Bigman turned it off. It accepts connections from other computers again.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/bigman/bigman-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">service-on.sshd</annotate>
+  </action>
+
+  <action id="org.bigman.admin.service-off.cups-browsed">
+    <description>Turn off cups-browsed</description>
+    <message>Bigman asks to turn off cups-browsed (cups-browsed.service) on this computer and keep it from starting at boot. Printers announced on the network are no longer added to the printer list by themselves.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/bigman/bigman-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">service-off.cups-browsed</annotate>
+  </action>
+
+  <action id="org.bigman.admin.service-on.cups-browsed">
+    <description>Turn cups-browsed back on</description>
+    <message>Bigman asks to turn cups-browsed (cups-browsed.service) back on, as it was before Bigman turned it off. It accepts connections from other computers again.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/bigman/bigman-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">service-on.cups-browsed</annotate>
+  </action>
+
+  <action id="org.bigman.admin.service-off.rpcbind">
+    <description>Turn off rpcbind</description>
+    <message>Bigman asks to turn off rpcbind (rpcbind.service or rpcbind.socket) on this computer and keep it from starting at boot. NFS version 3 shares and NIS stop working.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/bigman/bigman-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">service-off.rpcbind</annotate>
+  </action>
+
+  <action id="org.bigman.admin.service-on.rpcbind">
+    <description>Turn rpcbind back on</description>
+    <message>Bigman asks to turn rpcbind (rpcbind.service or rpcbind.socket) back on, as it was before Bigman turned it off. It accepts connections from other computers again.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/bigman/bigman-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">service-on.rpcbind</annotate>
+  </action>
+
+  <action id="org.bigman.admin.service-off.samba">
+    <description>Turn off Samba file sharing</description>
+    <message>Bigman asks to turn off Samba file sharing (smb.service, nmb.service, smbd.service or nmbd.service) on this computer and keep it from starting at boot. Folders shared from this computer stop being reachable.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/bigman/bigman-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">service-off.samba</annotate>
+  </action>
+
+  <action id="org.bigman.admin.service-on.samba">
+    <description>Turn Samba file sharing back on</description>
+    <message>Bigman asks to turn Samba file sharing (smb.service, nmb.service, smbd.service or nmbd.service) back on, as it was before Bigman turned it off. It accepts connections from other computers again.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/bigman/bigman-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">service-on.samba</annotate>
+  </action>
+
+  <action id="org.bigman.admin.service-off.vsftpd">
+    <description>Turn off the vsftpd FTP server</description>
+    <message>Bigman asks to turn off the vsftpd FTP server (vsftpd.service) on this computer and keep it from starting at boot. Nobody can fetch files from this computer over FTP.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/bigman/bigman-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">service-off.vsftpd</annotate>
+  </action>
+
+  <action id="org.bigman.admin.service-on.vsftpd">
+    <description>Turn the vsftpd FTP server back on</description>
+    <message>Bigman asks to turn the vsftpd FTP server (vsftpd.service) back on, as it was before Bigman turned it off. It accepts connections from other computers again.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/bigman/bigman-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">service-on.vsftpd</annotate>
+  </action>
+
+  <action id="org.bigman.admin.service-off.telnet">
+    <description>Turn off the telnet server</description>
+    <message>Bigman asks to turn off the telnet server (telnet.socket) on this computer and keep it from starting at boot. Telnet logins to this computer stop.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/bigman/bigman-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">service-off.telnet</annotate>
+  </action>
+
+  <action id="org.bigman.admin.service-on.telnet">
+    <description>Turn the telnet server back on</description>
+    <message>Bigman asks to turn the telnet server (telnet.socket) back on, as it was before Bigman turned it off. It accepts connections from other computers again.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/bigman/bigman-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">service-on.telnet</annotate>
+  </action>
+
+  <action id="org.bigman.admin.service-off.xrdp">
+    <description>Turn off the xrdp remote desktop server</description>
+    <message>Bigman asks to turn off the xrdp remote desktop server (xrdp.service) on this computer and keep it from starting at boot. Remote desktop connections to this computer stop.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/bigman/bigman-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">service-off.xrdp</annotate>
+  </action>
+
+  <action id="org.bigman.admin.service-on.xrdp">
+    <description>Turn the xrdp remote desktop server back on</description>
+    <message>Bigman asks to turn the xrdp remote desktop server (xrdp.service) back on, as it was before Bigman turned it off. It accepts connections from other computers again.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/bigman/bigman-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">service-on.xrdp</annotate>
+  </action>
+
+  <action id="org.bigman.admin.service-off.cockpit">
+    <description>Turn off the Cockpit web console</description>
+    <message>Bigman asks to turn off the Cockpit web console (cockpit.socket) on this computer and keep it from starting at boot. The Cockpit website on port 9090 stops answering.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/bigman/bigman-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">service-off.cockpit</annotate>
+  </action>
+
+  <action id="org.bigman.admin.service-on.cockpit">
+    <description>Turn the Cockpit web console back on</description>
+    <message>Bigman asks to turn the Cockpit web console (cockpit.socket) back on, as it was before Bigman turned it off. It accepts connections from other computers again.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/bigman/bigman-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">service-on.cockpit</annotate>
+  </action>
+
+  <action id="org.bigman.admin.firewall-on.firewalld">
+    <description>Turn on the firewalld firewall</description>
+    <message>Bigman asks to turn on the firewalld firewall and start it at every boot. Programs that accept connections from other computers stop being reachable until they are allowed.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/bigman/bigman-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">firewall-on.firewalld</annotate>
+  </action>
+
+  <action id="org.bigman.admin.firewall-off.firewalld">
+    <description>Turn off the firewalld firewall</description>
+    <message>Bigman asks to turn off the firewalld firewall, as it was before Bigman turned it on. Every program that listens for connections becomes reachable from other computers.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/bigman/bigman-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">firewall-off.firewalld</annotate>
+  </action>
+
+  <action id="org.bigman.admin.firewall-on.ufw">
+    <description>Turn on the ufw firewall</description>
+    <message>Bigman asks to turn on the ufw firewall and start it at every boot. Programs that accept connections from other computers stop being reachable until they are allowed.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/bigman/bigman-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">firewall-on.ufw</annotate>
+  </action>
+
+  <action id="org.bigman.admin.firewall-off.ufw">
+    <description>Turn off the ufw firewall</description>
+    <message>Bigman asks to turn off the ufw firewall, as it was before Bigman turned it on. Every program that listens for connections becomes reachable from other computers.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/bigman/bigman-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">firewall-off.ufw</annotate>
+  </action>
+
+  <action id="org.bigman.admin.zone-close">
+    <description>Close wide port ranges in a firewalld zone</description>
+    <message>Bigman asks to close port ranges of 1000 or more ports above 1024 in a firewalld zone, so programs listening on them stop being reachable from other computers. Zone and ranges, in this command: $(command_line)</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/bigman/bigman-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">zone-close</annotate>
+  </action>
+
+  <action id="org.bigman.admin.zone-reopen">
+    <description>Open wide port ranges in a firewalld zone again</description>
+    <message>Bigman asks to open port ranges above 1024 in a firewalld zone again, as they were before Bigman closed them. Programs listening on those ports become reachable from other computers. Zone and ranges, in this command: $(command_line)</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/bigman/bigman-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">zone-reopen</annotate>
+  </action>
+
+  <action id="org.bigman.admin.sysctl-set.ptrace-scope">
+    <description>Set kernel.yama.ptrace_scope to 1</description>
+    <message>Bigman asks to set the kernel setting kernel.yama.ptrace_scope to 1, now and at every boot, so programs can no longer read the memory of programs they did not start.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/bigman/bigman-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">sysctl-set.ptrace-scope</annotate>
+  </action>
+
+  <action id="org.bigman.admin.sysctl-reset.ptrace-scope">
+    <description>Set kernel.yama.ptrace_scope back to 0</description>
+    <message>Bigman asks to set the kernel setting kernel.yama.ptrace_scope back to 0 and delete the file Bigman wrote for it, so programs can again read the memory of every other program running as the same account.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/bigman/bigman-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">sysctl-reset.ptrace-scope</annotate>
+  </action>
+
+  <action id="org.bigman.admin.sysctl-set.kptr-restrict">
+    <description>Set kernel.kptr_restrict to 1</description>
+    <message>Bigman asks to set the kernel setting kernel.kptr_restrict to 1, now and at every boot, which hides kernel memory addresses from programs.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/bigman/bigman-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">sysctl-set.kptr-restrict</annotate>
+  </action>
+
+  <action id="org.bigman.admin.sysctl-reset.kptr-restrict">
+    <description>Set kernel.kptr_restrict back to 0</description>
+    <message>Bigman asks to set the kernel setting kernel.kptr_restrict back to 0 and delete the file Bigman wrote for it, which shows kernel memory addresses to every program again.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/bigman/bigman-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">sysctl-reset.kptr-restrict</annotate>
+  </action>
+
+  <action id="org.bigman.admin.sysctl-set.dmesg-restrict">
+    <description>Set kernel.dmesg_restrict to 1</description>
+    <message>Bigman asks to set the kernel setting kernel.dmesg_restrict to 1, now and at every boot, so only administrators can read the kernel log.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/bigman/bigman-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">sysctl-set.dmesg-restrict</annotate>
+  </action>
+
+  <action id="org.bigman.admin.sysctl-reset.dmesg-restrict">
+    <description>Set kernel.dmesg_restrict back to 0</description>
+    <message>Bigman asks to set the kernel setting kernel.dmesg_restrict back to 0 and delete the file Bigman wrote for it, so every program can read the kernel log again.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/bigman/bigman-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">sysctl-reset.dmesg-restrict</annotate>
+  </action>
+
+  <action id="org.bigman.admin.llmnr-off">
+    <description>Stop asking the local network for computer names</description>
+    <message>Bigman asks to stop systemd-resolved from asking the local network for computer names (LLMNR), and to restart systemd-resolved.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/bigman/bigman-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">llmnr-off</annotate>
+  </action>
+
+  <action id="org.bigman.admin.llmnr-on">
+    <description>Ask the local network for computer names again</description>
+    <message>Bigman asks to let systemd-resolved ask the local network for computer names again (LLMNR), as it did before Bigman turned this off, and to restart systemd-resolved.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/bigman/bigman-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">llmnr-on</annotate>
+  </action>
+
+  <action id="org.bigman.admin.docker-leave">
+    <description>Leave the docker group</description>
+    <message>Bigman asks to remove the account that asked from the docker group. That account then needs sudo for docker commands, from its next login.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/bigman/bigman-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">docker-leave</annotate>
+  </action>
+
+  <action id="org.bigman.admin.docker-join">
+    <description>Join the docker group again</description>
+    <message>Bigman asks to add the account that asked back to the docker group, as it was before Bigman removed it. Members of docker can get full administrator rights without a password.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/bigman/bigman-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">docker-join</annotate>
+  </action>
+
+  <action id="org.bigman.admin.journal-join">
+    <description>Join systemd-journal</description>
+    <message>Bigman asks to add the account that asked to the systemd-journal group, so it can read the system journal, which includes other system logs.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/bigman/bigman-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">journal-join</annotate>
+  </action>
+
+  <action id="org.bigman.admin.journal-leave">
+    <description>Leave systemd-journal</description>
+    <message>Bigman asks to remove the account that asked from the systemd-journal group.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/bigman/bigman-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">journal-leave</annotate>
+  </action>
+
+  <action id="org.bigman.admin.tool-install.clamav">
+    <description>Install ClamAV</description>
+    <message>Bigman asks to install ClamAV from this computer's configured package repositories.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/bigman/bigman-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">tool-install.clamav</annotate>
+  </action>
+
+  <action id="org.bigman.admin.tool-install.shellcheck">
+    <description>Install ShellCheck</description>
+    <message>Bigman asks to install ShellCheck from this computer's configured package repositories.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/bigman/bigman-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">tool-install.shellcheck</annotate>
+  </action>
+
+  <action id="org.bigman.admin.tool-install.sandbox">
+    <description>Install Bubblewrap and strace</description>
+    <message>Bigman asks to install Bubblewrap and strace from this computer's configured package repositories.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/bigman/bigman-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">tool-install.sandbox</annotate>
+  </action>
+
+  <action id="org.bigman.admin.tool-install.pdf">
+    <description>Install Poppler utilities</description>
+    <message>Bigman asks to install Poppler utilities from this computer's configured package repositories.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/bigman/bigman-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">tool-install.pdf</annotate>
+  </action>
+
+  <action id="org.bigman.admin.tool-install.container">
+    <description>Install Podman</description>
+    <message>Bigman asks to install Podman from this computer's configured package repositories.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/bigman/bigman-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">tool-install.container</annotate>
+  </action>
+
+  <action id="org.bigman.admin.tool-install.lynis">
+    <description>Install Lynis</description>
+    <message>Bigman asks to install Lynis from this computer's configured package repositories.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/bigman/bigman-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">tool-install.lynis</annotate>
+  </action>
+
+  <action id="org.bigman.admin.tool-install.firewall">
+    <description>Install OpenSnitch</description>
+    <message>Bigman asks to install OpenSnitch from this computer's configured package repositories.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/bigman/bigman-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">tool-install.firewall</annotate>
+  </action>
+
+  <action id="org.bigman.admin.hook-install">
+    <description>Add Bigman's package-manager hook</description>
+    <message>Bigman asks to add a hook that makes the package manager run /usr/bin/bigman as root before each install or upgrade, to show the packages to the person logged in first.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/bigman/bigman-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">hook-install</annotate>
+  </action>
+
+  <action id="org.bigman.admin.hook-remove">
+    <description>Remove Bigman's package-manager hook</description>
+    <message>Bigman asks to remove its package-manager hook, so installs and upgrades no longer wait for Bigman.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/bigman/bigman-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">hook-remove</annotate>
+  </action>
+
+  <action id="org.bigman.admin.helper-on">
+    <description>Turn on reader identification</description>
+    <message>Bigman asks to turn on its reader-identification service, /usr/bin/bigman-canary-helper running as root, which names the process and account behind each access to a person's own decoy files.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/bigman/bigman-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">helper-on</annotate>
+  </action>
+
+  <action id="org.bigman.admin.helper-off">
+    <description>Turn off reader identification</description>
+    <message>Bigman asks to turn off its reader-identification service and delete what it set up for it, including the list of accounts it may lock.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/bigman/bigman-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">helper-off</annotate>
+  </action>
+
+  <action id="org.bigman.admin.lock-allow">
+    <description>Allow account locking</description>
+    <message>Bigman asks to let its reader-identification service lock the account that asked when one of that account's decoy files is touched by that account. Until an administrator unlocks it, the account then cannot log in or use sudo.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/bigman/bigman-admin</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">lock-allow</annotate>
+  </action>
+</policyconfig>

@@ -1,0 +1,20 @@
+[package]
+name = "bigman-admin"
+description = "Bigman's administrator entry point: a closed set of named root operations behind one polkit action each"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+publish = false
+
+# Runs as root, so it depends on as little as possible: no store, no network,
+# no shell. The canary helper crate brings the one trust rule and the helper's
+# fixed paths, and nothing heavier than this list.
+[dependencies]
+bigman-canary-helper.workspace = true
+libc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
