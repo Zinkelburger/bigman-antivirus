@@ -747,17 +747,38 @@ fn handle(path: &Path) -> Option<(i32, String)> {
 
 /// The file handles an inotify descriptor watches, from its fdinfo text.
 pub fn parse_inotify(fdinfo: &str) -> Vec<(i32, String)> {
-    fdinfo
-        .lines()
-        .filter(|l| l.starts_with("inotify "))
-        .filter_map(|l| {
-            let field = |name: &str| l.split_whitespace().find_map(|f| f.strip_prefix(name));
-            Some((
-                i32::from_str_radix(field("fhandle-type:")?, 16).ok()?,
-                field("f_handle:")?.to_string(),
-            ))
-        })
-        .collect()
+    fdinfo.lines().filter_map(inotify_watch).collect()
+}
+
+/// One `inotify wd:… f_handle:…` line of an fdinfo table.
+fn inotify_watch(l: &str) -> Option<(i32, String)> {
+    if !l.starts_with("inotify ") {
+        return None;
+    }
+    let field = |name: &str| l.split_whitespace().find_map(|f| f.strip_prefix(name));
+    Some((
+        i32::from_str_radix(field("fhandle-type:")?, 16).ok()?,
+        field("f_handle:")?.to_string(),
+    ))
+}
+
+/// The file handles an inotify descriptor watches, read from its fdinfo a line
+/// at a time: an editor or file indexer can watch hundreds of thousands of
+/// files, tens of megabytes of text, and a stop request ends the read.
+fn inotify_handles(fdinfo: &Path, stop: &Cancel) -> Vec<(i32, String)> {
+    use std::io::BufRead;
+    let Ok(file) = fs::File::open(fdinfo) else {
+        return vec![];
+    };
+    let mut out = vec![];
+    for (n, line) in std::io::BufReader::new(file).lines().enumerate() {
+        let Ok(line) = line else { break };
+        if n % 4_096 == 0 && stop.load(Ordering::Relaxed) {
+            break;
+        }
+        out.extend(inotify_watch(&line));
+    }
+    out
 }
 
 /// Folders and files that hold credentials, which few programs have a reason to watch.
@@ -877,7 +898,9 @@ pub fn net_capable(status: &str) -> bool {
         .any(|caps| caps & NET_CAPS != 0)
 }
 
-fn walk(uid: u32, home: &Path) -> Walk {
+/// Every process of yours, and the others' names. Stops between processes once
+/// `stop` is set; the caller then discards the partial result.
+fn walk(uid: u32, home: &Path, stop: &Cancel) -> Walk {
     let mut out = Walk {
         processes: vec![],
         holders: HashMap::new(),
@@ -906,6 +929,11 @@ fn walk(uid: u32, home: &Path) -> Walk {
     let me = std::process::id();
     let pids = pids_kernel().unwrap_or_default();
     for pid in pids {
+        // Reading each process's descriptors and inotify tables is the long part
+        // of a run (seconds on a busy machine): a stop must not wait for all of it.
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
         let dir = PathBuf::from(format!("/proc/{pid}"));
         let (Ok(meta), Ok(stat)) = (fs::metadata(&dir), fs::read_to_string(dir.join("stat")))
         else {
@@ -990,6 +1018,11 @@ fn walk(uid: u32, home: &Path) -> Walk {
             }
         }
         for fd in fds.into_iter().flatten().flatten() {
+            // One program can hold thousands of descriptors and inotify tables
+            // of hundreds of thousands of watches (editors, file indexers).
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
             let Ok(target) = fs::read_link(fd.path()) else {
                 continue;
             };
@@ -1006,10 +1039,7 @@ fn walk(uid: u32, home: &Path) -> Walk {
                 });
             } else if target == "anon_inode:inotify" && !ours {
                 let Some(n) = number else { continue };
-                let Ok(info) = fs::read_to_string(dir.join(format!("fdinfo/{n}"))) else {
-                    continue;
-                };
-                for h in parse_inotify(&info) {
+                for h in inotify_handles(&dir.join(format!("fdinfo/{n}")), stop) {
                     let hit = if let Some(path) = credentials.get(&h) {
                         Some((path.clone(), WatchKind::Credentials))
                     } else {
@@ -1222,20 +1252,45 @@ pub fn gather(stop: &Cancel) -> Snapshot {
     } else {
         checked.push("Process list, module list, socket tables and /etc/ld.so.preload: the C library's reading against the kernel's".into());
     }
+    // Each step reads a large kernel table; a stop between them returns what was
+    // read so far, which the caller discards (sources::Running).
+    let stopped = || stop.load(Ordering::Relaxed);
+    let partial = |gaps, checked| Snapshot {
+        uid,
+        home: home.display().to_string(),
+        gaps,
+        checked,
+        ..Snapshot::default()
+    };
     let pids = pid_views(&mut gaps, &mut checked, stop);
+    if stopped() {
+        return Snapshot {
+            pids,
+            ..partial(gaps, checked)
+        };
+    }
     let (modules, bpf) = module_views(&mut gaps, &mut checked);
     if bpf.is_some() {
         checked.push("BPF program names in the kernel's symbol list".into());
     }
+    if stopped() {
+        return partial(gaps, checked);
+    }
     let sockets = socket_views(&mut gaps, &mut checked);
     let preload = preload(&mut gaps);
-    let walked = walk(uid, &home);
+    if stopped() {
+        return partial(gaps, checked);
+    }
+    let walked = walk(uid, &home, stop);
     checked.push(
         "Your programs: executable file, standard input and output, preloaded libraries".into(),
     );
     checked.push("Inotify watches on credential folders and on a program's own file".into());
     let (packet_sockets, raw_sockets) = packet_and_raw(&walked.holders, &mut gaps, &mut checked);
     let bus_names = bus_names(&mut gaps, &mut checked, stop);
+    if stopped() {
+        return partial(gaps, checked);
+    }
     Snapshot {
         uid,
         home: home.display().to_string(),
@@ -1403,6 +1458,22 @@ mod tests {
         );
     }
 
+    /// A stop request ends a run between kernel tables and between processes,
+    /// so bigmand does not wait for a whole pass before it can stop. Counted in
+    /// work skipped, not in seconds.
+    #[test]
+    fn a_stop_skips_the_long_reads() {
+        let stop = runner::cancel();
+        stop.store(true, Ordering::Relaxed);
+        let s = gather(&stop);
+        assert!(s.modules.is_none() && s.sockets.is_none() && s.preload.is_none());
+        assert!(s.processes.is_empty() && s.bus_names.is_none());
+        let home = crate::store::home();
+        assert!(walk(unsafe { libc::getuid() }, &home, &stop)
+            .processes
+            .is_empty());
+    }
+
     /// On a computer that hides nothing, every pair of views agrees. This is
     /// the test that the comparisons do not report ordinary activity.
     #[test]
@@ -1451,7 +1522,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         fs::remove_file(&copy).unwrap();
-        let walked = walk(unsafe { libc::getuid() }, d.path());
+        let walked = walk(unsafe { libc::getuid() }, d.path(), &runner::cancel());
         let _ = child.kill();
         let _ = child.wait();
         let p = walked

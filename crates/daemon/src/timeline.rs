@@ -404,14 +404,21 @@ pub fn start(
         daemon.timeline.set_status(source.name(), None, None);
         daemon.timeline.fresh.lock().unwrap().insert(source.name());
         let (daemon, stop) = (daemon.clone(), stop.clone());
-        threads.push(std::thread::spawn(move || loop {
-            daemon
-                .timeline
-                .run_source(source.as_mut(), &daemon.store, now());
-            if !wait(&stop, source.interval()) {
-                break;
-            }
-        }));
+        // Named, so a stop that has to leave one behind can say which.
+        let thread = std::thread::Builder::new()
+            .name(format!("source {}", source.name()))
+            .spawn(move || loop {
+                daemon
+                    .timeline
+                    .run_source(source.as_mut(), &daemon.store, now());
+                if !wait(&stop, source.interval()) {
+                    break;
+                }
+            });
+        match thread {
+            Ok(t) => threads.push(t),
+            Err(e) => eprintln!("bigmand: could not start a source: {e}"),
+        }
     }
     let (daemon, stop) = (daemon.clone(), stop.clone());
     threads.push(std::thread::spawn(move || {

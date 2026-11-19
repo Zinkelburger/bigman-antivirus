@@ -46,6 +46,34 @@ pub enum Setting {
     Export(ExportSettings),
 }
 
+/// How long a stop waits for collectors to finish what they are doing. Each one
+/// checks the stop flag in its long loops and kills the programs it runs within
+/// a moment, so this is only reached by work that cannot be interrupted (one
+/// large read of a kernel table on a very busy machine). What is left is ended
+/// with the process; every store write is a transaction, so nothing is half done.
+pub const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(4);
+
+/// Joins `threads`, waiting at most `wait` in all. Returns the names of those
+/// still running then, which are left to end with the process.
+pub fn join_within(
+    threads: Vec<std::thread::JoinHandle<()>>,
+    wait: std::time::Duration,
+) -> Vec<String> {
+    let deadline = std::time::Instant::now() + wait;
+    let mut left = vec![];
+    for thread in threads {
+        while !thread.is_finished() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        if thread.is_finished() {
+            let _ = thread.join();
+        } else {
+            left.push(thread.thread().name().unwrap_or("a collector").to_string());
+        }
+    }
+    left
+}
+
 pub fn error(message: impl ToString) -> Response {
     Response::Error(ErrorBody {
         message: message.to_string(),

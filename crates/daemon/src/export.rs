@@ -626,7 +626,7 @@ pub fn start(
     stop: &bigman_core::runner::Cancel,
 ) -> std::thread::JoinHandle<()> {
     let (daemon, stop) = (daemon.clone(), stop.clone());
-    std::thread::spawn(move || {
+    let forward = move || {
         while !stop.load(std::sync::atomic::Ordering::Relaxed) {
             daemon.exporter.pass(
                 &daemon.timeline,
@@ -636,7 +636,11 @@ pub fn start(
             );
             daemon.exporter.sleep(Duration::from_secs(1));
         }
-    })
+    };
+    std::thread::Builder::new()
+        .name("export".into())
+        .spawn(forward)
+        .expect("a thread for the export forwarder")
 }
 
 #[cfg(test)]

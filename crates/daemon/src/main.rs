@@ -70,7 +70,11 @@ fn run() -> Result<()> {
         &stop,
     );
     let (store, halt) = (daemon.store.clone(), stop.clone());
-    collectors.push(std::thread::spawn(move || canary::supervise(&store, &halt)));
+    collectors.push(
+        std::thread::Builder::new()
+            .name("canary monitor".into())
+            .spawn(move || canary::supervise(&store, &halt))?,
+    );
     daemon
         .exporter
         .started(&daemon.timeline, daemon.started, previous);
@@ -81,8 +85,12 @@ fn run() -> Result<()> {
     // while a source finishes its current run.
     drop(socket);
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
-    for thread in collectors {
-        let _ = thread.join();
+    let left = bigman_daemon::join_within(collectors, bigman_daemon::STOP_WAIT);
+    if !left.is_empty() {
+        eprintln!(
+            "bigmand: stopping without waiting longer for {}",
+            left.join(", ")
+        );
     }
     // The stop is itself a record, and the sinks get one last chance at what is left.
     let reason = match &served {
