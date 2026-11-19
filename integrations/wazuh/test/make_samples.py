@@ -1,24 +1,32 @@
 #!/usr/bin/env python3
-"""Build samples.jsonl from the exporter's golden records.
+"""Build the pack's sample records from the exporter's golden records.
 
-golden-export-sample.jsonl is a copy of tests/golden/export-sample.jsonl from
-Bigman's export code (what `bigman export sample` prints): one record of each
-kind, exactly as bigmand writes it. It is the source of truth for field names,
-order and types. samples.jsonl starts with those records unchanged and adds
+tests/golden/export-sample.jsonl, in this repository, holds what
+`bigman export sample` prints: one record of each kind, exactly as bigmand
+writes it. It is the single source of truth for field names, order and types;
+the pack keeps no copy. The samples are those records unchanged, followed by
 edge cases, each made by copying a golden record and changing only what the
 case needs, so every sample keeps the exporter's shapes.
 
-Run after replacing golden-export-sample.jsonl, then update expected.json for
-any new or changed record (run.py refuses to run when the two disagree):
+run.py builds the samples with build() each time it runs. To look at them:
 
-  integrations/wazuh/test/make_samples.py
+  integrations/wazuh/test/make_samples.py [OUT.jsonl]     # default: stdout
+
+When the golden file gains a kind or a field, add cases here and their
+expectations to expected.json; run.py refuses to run while a sample has none.
 """
 
 import copy
 import json
 import os
+import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
+GOLDEN = os.path.join(REPO, "tests", "golden", "export-sample.jsonl")
+
+# A policy hash that is not the golden one, for "a different policy".
+OTHER_POLICY = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
 
 def load(path):
@@ -26,8 +34,9 @@ def load(path):
         return [line.rstrip("\n") for line in f if line.strip()]
 
 
-def main():
-    golden_lines = load(os.path.join(HERE, "golden-export-sample.jsonl"))
+def build():
+    """The sample lines: the golden records unchanged, then the edge cases."""
+    golden_lines = load(GOLDEN)
     golden = [json.loads(line)["bigman"] for line in golden_lines]
     by_kind = {}
     for rec in golden:
@@ -154,31 +163,89 @@ def main():
     assert len(json.dumps({"bigman": big}, ensure_ascii=False, separators=(",", ":")).encode()) == 60000
 
     started, stopped = by_kind["started"][0], by_kind["stopped"][0]
-    settings, source = by_kind["settings_changed"][0], by_kind["source_changed"][0]
+    settings = next(r for r in by_kind["settings_changed"] if r.get("by") == "user")
+    source, policy = by_kind["source_changed"][0], by_kind["policy_changed"][0]
+    closed, reopened = by_kind["item_closed"][0], by_kind["item_reopened"][0]
+    heartbeat = by_kind["heartbeat"][0]
+    golden_policy = policy["policy_sha256"]
+    next_n[0] = 1 + max(int(r["id"].rsplit(":", 1)[1]) for r in golden
+                        if r["kind"] not in ("event", "heartbeat", "test"))
     body = {k: v for k, v in started.items() if k in (
         "interval_secs", "uptime_secs", "managed", "checks", "export", "sources", "last_event_id")}
-    life(started, "2026-11-19T14:22:10Z", "Bigman started", **body,
+    managed = dict(body, managed=True, policy_sha256=golden_policy)
+    # started, stopped
+    life(started, "2026-11-19T14:22:10Z", "Bigman started", **managed,
+         previous={"at": "2026-11-19T14:12:11Z", "clean": True})
+    life(started, "2026-11-19T14:22:12Z", "Bigman started", **dict(managed, policy_sha256=OTHER_POLICY),
+         previous={"at": "2026-11-19T14:12:11Z", "clean": True})
+    life(started, "2026-11-19T14:22:14Z", "Bigman started", **dict(body, policy_error="untrusted"),
+         previous={"at": "2026-11-19T14:12:11Z", "clean": True})
+    life(started, "2026-11-19T14:22:16Z", "Bigman started",
+         **dict(managed, policy_unknown=["checks.watch_everything", "telemetry"]),
          previous={"at": "2026-11-19T14:12:11Z", "clean": True})
     life(stopped, "2026-11-19T14:22:20Z", "Bigman stopped (request)", reason="request")
     life(stopped, "2026-11-19T14:22:30Z", "Bigman stopped (error)", reason="error")
+    # A heartbeat in a policy error state still makes no alert.
+    hb = copy.deepcopy(heartbeat)
+    hb["id"] = hb["id"].rsplit(":", 1)[0] + ":1795097531"
+    hb["at"] = "2026-11-19T14:22:35Z"
+    hb.update(managed=False, policy_error="invalid")
+    hb.pop("policy_sha256", None)
+    extra.append(hb)
+    # settings_changed: values of each type, lowered or not, by user or policy
     life(settings, "2026-11-19T14:22:40Z", "Changed checks.watch_projects from false to true",
-         setting="checks.watch_projects", **{"from": False, "to": True}, lowered=False)
+         setting="checks.watch_projects", **{"from": False, "to": True}, lowered=False, by="user")
     life(settings, "2026-11-19T14:22:50Z", "Changed export.min_severity from info to high",
-         setting="export.min_severity", **{"from": "info", "to": "high"}, lowered=True)
+         setting="export.min_severity", **{"from": "info", "to": "high"}, lowered=True, by="user")
     life(settings, "2026-11-19T14:23:00Z",
          "Changed export.file to /home/alice/.local/state/bigman/export/events.jsonl",
-         setting="export.file", to="/home/alice/.local/state/bigman/export/events.jsonl", lowered=False)
+         setting="export.file", to="/home/alice/.local/state/bigman/export/events.jsonl", lowered=False, by="user")
     life(settings, "2026-11-19T14:23:10Z", "Changed export.heartbeat_secs from 300 to 900",
-         setting="export.heartbeat_secs", **{"from": 300, "to": 900}, lowered=True)
+         setting="export.heartbeat_secs", **{"from": 300, "to": 900}, lowered=True, by="user")
+    life(settings, "2026-11-19T14:23:15Z", "The policy changed notifications.findings from true to false",
+         setting="notifications.findings", **{"from": True, "to": False}, lowered=True, by="policy")
+    # source_changed: each state
     life(source, "2026-11-19T14:23:20Z", "SELinux and AppArmor denials: collected again",
          name="denials", ok=True, off=False)
     life(source, "2026-11-19T14:23:30Z", "Project folders: turned off", name="projects", ok=True, off=True)
     life(source, "2026-11-19T14:23:40Z", "Export to a file: not written", name="export_file", ok=False,
          off=False, why="failed")
+    # policy_changed: going away, unusable, a test path, refused and unknown keys, another policy
+    life(policy, "2026-11-19T14:23:42Z", "No policy is in force any more", **{"from": golden_policy},
+         locked=[], lowered=True, managed=False)
+    life(policy, "2026-11-19T14:23:44Z", "Policy /etc/bigman/policy.toml is not used: it is not owned by root",
+         **{"from": golden_policy}, locked=[], lowered=True, managed=False, policy_error="untrusted")
+    life(policy, "2026-11-19T14:23:46Z", "Policy /tmp/try.toml is read for testing; not managed",
+         to=OTHER_POLICY, locked=["export.journald"], lowered=False, managed=False,
+         policy_path="/tmp/try.toml")
+    life(policy, "2026-11-19T14:23:48Z", "Policy /etc/bigman/policy.toml is in force and locks 5 settings; 1 value refused",
+         **{"from": golden_policy, "to": golden_policy}, locked=policy["locked"], lowered=False,
+         managed=True, policy_sha256=golden_policy, policy_invalid=["export.heartbeat_secs"])
+    life(policy, "2026-11-19T14:23:49Z", "Policy /etc/bigman/policy.toml is in force and locks 1 setting",
+         **{"from": golden_policy, "to": OTHER_POLICY}, locked=["export.journald"], lowered=True,
+         managed=True, policy_sha256=OTHER_POLICY)
+    # item_closed: by the user, High and Review, a fix, no severity; by Bigman
+    item = {k: closed[k] for k in ("source", "rule", "severity", "key", "by", "verb", "through_event_id")}
+    life(closed, "2026-11-19T14:24:01Z", "Closed by alice, marked as known: A new SSH key can log in to your account: ci@build-7",
+         **dict(item, source="ssh", rule="ssh.key.added", severity="high", key="ssh:key:SHA256:9f3c",
+                verb="mark_known", through_event_id=4823))
+    life(closed, "2026-11-19T14:24:02Z", "Closed by alice, quarantined: Inspected invoice.pdf.desktop: a program launcher is made to look like a file",
+         **dict(item, source="download", rule="desktop.masquerade", severity="high", key="download:4825",
+                verb="quarantine", through_event_id=4825))
+    life(closed, "2026-11-19T14:24:03Z", "Closed by Bigman, no longer applies: The container API is open on the network: dockerd on 0.0.0.0:2375",
+         **dict(item, source="listener", rule="net.listener.docker_api", severity="high",
+                key="listener:0.0.0.0:2375", by="bigmand", verb="no_longer_applies", through_event_id=4827))
+    unknown_sev = life(closed, "2026-11-19T14:24:04Z", "Closed by alice, approved: an item from before ratings were recorded",
+                       **dict(item, source="skill", key="skill:claude:/home/alice/.claude/skills/old",
+                              verb="approve", through_event_id=4700))
+    del unknown_sev["rule"], unknown_sev["severity"]
+    life(reopened, "2026-11-19T14:24:05Z", "Reopened by alice, mark taken back: A new SSH key can log in to your account: ci@build-7",
+         **dict(item, source="ssh", rule="ssh.key.added", severity="high", key="ssh:key:SHA256:9f3c",
+                verb="take_back_mark", through_event_id=4823))
     # Records the pack must keep visible although it cannot place them.
-    unknown = life(settings, "2026-11-19T14:23:50Z", "Policy file changed", policy_sha256="0" * 64)
-    unknown["kind"] = "policy_changed"
-    unknown["id"] = unknown["id"].replace(":settings_changed:", ":policy_changed:")
+    unknown = life(settings, "2026-11-19T14:23:50Z", "Inventory taken", items=3)
+    unknown["kind"] = "inventory"
+    unknown["id"] = unknown["id"].replace(":settings_changed:", ":inventory:")
     v2 = event(review_event, "2026-11-19T14:24:00Z", "scan", "review", "Scanned setup.sh: downloads remote content",
                rule="shell.download", evidence="wget -q https://example.invalid/a")
     v2["schema"] = "bigman.event/2"
@@ -187,15 +254,23 @@ def main():
                    evidence="tcp LISTEN *:3000 node (pid 4410)")
     del broken["first_seen"], broken["seen_before"]
 
-    with open(os.path.join(HERE, "samples.jsonl"), "w", encoding="utf-8") as f:
-        for line in golden_lines:
-            f.write(line + "\n")
-        for rec in extra:
-            line = json.dumps({"bigman": rec}, ensure_ascii=False, separators=(",", ":"))
-            assert "\n" not in line and len(line.encode()) <= 60000
-            f.write(line + "\n")
-    print("%d golden + %d edge cases" % (len(golden_lines), len(extra)))
+    lines = list(golden_lines)
+    for rec in extra:
+        line = json.dumps({"bigman": rec}, ensure_ascii=False, separators=(",", ":"))
+        assert "\n" not in line and len(line.encode()) <= 60000
+        lines.append(line)
+    return lines
+
+
+def main(argv):
+    lines = build()
+    if argv:
+        with open(argv[0], "w", encoding="utf-8") as f:
+            f.write("".join(l + "\n" for l in lines))
+    else:
+        sys.stdout.write("".join(l + "\n" for l in lines))
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main(sys.argv[1:]))
