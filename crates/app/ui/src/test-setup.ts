@@ -1,4 +1,11 @@
 import "@testing-library/jest-dom/vitest";
+import { configure } from "@testing-library/react";
+
+// findBy and waitFor wait for React to render after the fixture daemon answers.
+// That takes milliseconds on an idle machine and can take seconds on a loaded
+// one; one second (the default) made correct tests fail under load. A real
+// failure still fails, after this long.
+configure({ asyncUtilTimeout: 15_000 });
 
 // jsdom has no canvas; charts detect this and render their text summary only.
 HTMLCanvasElement.prototype.getContext = () => null;

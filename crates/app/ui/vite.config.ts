@@ -16,5 +16,12 @@ export default defineConfig({
     globals: true,
     setupFiles: ["./src/test-setup.ts"],
     css: false,
+    // A hang guard, not a speed check: these tests click through whole pages
+    // against the fixture daemon (which answers at once), so their time is
+    // processor work, and on a machine busy with other builds that work takes
+    // several times longer than 5 seconds of wall clock. Speed is asserted
+    // where it matters, in processor time (timeline.test.ts).
+    testTimeout: 60_000,
+    hookTimeout: 60_000,
   },
 });

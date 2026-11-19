@@ -41,9 +41,12 @@ describe("life-list folding", () => {
 describe("large timelines", () => {
   it("lays out 10,000 entries in well under a frame budget", () => {
     const many = Array.from({ length: 10_000 }, (_, i) => occurrence(`k${i}`, now - i * 60, i % 7));
-    const started = performance.now();
+    // Processor time this process spent, not wall time: on a machine busy with
+    // other work the wall clock says more about the machine than about layout.
+    const started = process.cpuUsage();
     const rows = layout(fold(many), now);
+    const spent = process.cpuUsage(started);
     expect(rows.filter((r) => r.kind === "entry")).toHaveLength(10_000);
-    expect(performance.now() - started).toBeLessThan(500);
+    expect((spent.user + spent.system) / 1000).toBeLessThan(500);
   });
 });
