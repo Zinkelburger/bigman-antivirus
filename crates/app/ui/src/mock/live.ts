@@ -393,6 +393,11 @@ export function sourceStatuses(scenario: string, preferences: Preferences): Sour
     switched("projects", "New project folders", preferences.watch_projects),
     switched("updates", "Security updates, daily and after package changes", preferences.check_updates),
     ok("traffic", "Traffic by program"),
+    // The sources behind the running-system, skill and hardening entries above,
+    // as bigmand lists them (sources::label).
+    ok("skills", "AI skills and plugins, as they are installed or change"),
+    ok("running", "Running programs, kernel modules and sockets, every ten minutes"),
+    ok("hardening", "Hardening suggestions, every ten minutes"),
   ];
 }
 
