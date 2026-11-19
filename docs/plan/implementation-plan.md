@@ -567,6 +567,8 @@ Made on 2026-11-19 by the owner:
 Open, ask the owner when reached:
 
 1. Tab count. Seven is the plan; if Sandboxes feels like one too many after milestone 8, Denials can move into Activity and the audits into Protect.
+2. Policy-enabled export and product principle 5 (raised at integration, 2026-11-19). PRODUCT.md principle 5 says nothing leaves the machine unless the user configured it and saw what will be sent. An administrator's policy (`[export]` in `/etc/bigman/policy.toml`) can now turn export on without the employee confirming a preview: Setup's managed panel says what is sent and where, but nobody at the keyboard approved it. Either the principle gains an exception for a root-owned policy, or a policy that turns export on must wait for the employee to see the preview once. The principle's wording is unchanged until the owner decides.
+3. Settings that must hold against the employee (from the organization contract): the policy is enforced by the per-user daemon, so it is not a control against a determined insider. A root-owned enforcer, following the canary helper's opt-in file, is out of scope until the owner decides.
 
 ---
 

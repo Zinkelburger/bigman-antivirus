@@ -145,6 +145,13 @@ From the records you already collect:
 
 What a policy cannot do at all: nothing in it runs a command, changes the system, or hides anything from the employee.
 
+## Open decisions
+
+These are recorded as open owner decisions in the implementation plan (Part K) and are not settled by this release:
+
+- **A policy can turn export on without the employee confirming it.** Bigman's product principle 5 says nothing leaves the machine unless the user configured it and saw what will be sent. When `[export]` in the policy turns a sink on, the employee is told in Setup what is sent and where, but does not confirm a preview first. Whether that is an accepted exception for a root-owned policy, or the employee must see the preview once, is undecided.
+- **Nothing enforces settings against the employee.** See the limit above: a root-owned enforcer is not part of Bigman.
+
 ## Trying a policy without root
 
 `bigmand --policy-path FILE` reads another file instead of `/etc/bigman/policy.toml`, and accepts one the employee's own account owns as well as root (every folder above it still must not be writable by group or others). It is enforced exactly the same way, which is what Bigman's own tests use. It cannot pass for your policy: every heartbeat and `started` record then carries `policy_path` with that file, and `managed` is always `false`, so a laptop running with it looks unmanaged in your SIEM. Setup says a test file is in use.
