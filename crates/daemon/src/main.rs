@@ -1,6 +1,6 @@
 use anyhow::Result;
 use bigman_core::{
-    checks::{canary, setup},
+    checks::{canary, isolated, setup},
     ipc, model,
     platform::linux::NotifySend,
     sources,
@@ -22,6 +22,10 @@ struct Args {
 }
 
 fn main() {
+    // One inspection in a child process, started by this daemon (see run below).
+    if std::env::args().nth(1).as_deref() == Some(isolated::CHILD_ARG) {
+        std::process::exit(isolated::child_main(std::env::args().skip(2)));
+    }
     if let Err(e) = run() {
         if let Some(running) = e.downcast_ref::<server::AlreadyRunning>() {
             eprintln!("bigmand: {running}; nothing to do.");
@@ -35,6 +39,10 @@ fn main() {
 fn run() -> Result<()> {
     let args = Args::parse();
     let store = Store::open(args.state)?;
+    // Files from Downloads and new projects are parsed in a child with memory
+    // and time limits, so one that defeats a parser cannot stop this process
+    // and the canary monitor in it.
+    isolated::isolate_with(isolated::Limits::new(std::env::current_exe()?));
     let socket = server::bind(&match args.socket {
         Some(p) => p,
         None => ipc::socket_path()?,

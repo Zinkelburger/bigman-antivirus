@@ -2,8 +2,8 @@
 //! have to. Deterministic: URL scheme, file name and the first bytes, nothing else.
 use crate::{
     checks::{
-        archive, desktop, gitremote, inspect, langpkg, lockfile, packages, pdf, pkgfile, repo,
-        skills,
+        archive, desktop, gitremote, inspect, isolated, langpkg, lockfile, packages, pdf, pkgfile,
+        repo, skills,
     },
     model::Report,
     runner::Cancel,
@@ -110,7 +110,15 @@ fn starts_with(path: &Path, magic: &[u8]) -> bool {
 }
 
 pub fn inspect_any(store: &Store, target: &str, stop: &Cancel) -> Result<Report> {
-    match choose(target) {
+    let inspector = choose(target);
+    // Local files run in a child when the daemon asked for it; URLs are fetched
+    // by bounded tools (curl, git) and stay here.
+    if !target.starts_with("https://") {
+        if let Some(r) = isolated::run(store, isolated::Job::Any, target, inspector.label(), stop) {
+            return r;
+        }
+    }
+    match inspector {
         Inspector::Installer => inspect::inspect(store, target, stop),
         Inspector::Lockfile => {
             let r = lockfile::lockfile(Path::new(target), None)?;
@@ -317,6 +325,16 @@ fn read_build_script(path: &Path, stop: &Cancel, listing: &mut archive::Listing)
 
 /// A project folder: its package scripts and what the tree could run on open.
 pub fn project(store: &Store, dir: &Path) -> Result<Report> {
+    let target = dir.to_string_lossy();
+    if let Some(r) = isolated::run(
+        store,
+        isolated::Job::Project,
+        &target,
+        "Project inspection",
+        &crate::runner::cancel(),
+    ) {
+        return r;
+    }
     let r = project_report(dir)?;
     store.save(&r)?;
     Ok(r)
