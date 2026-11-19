@@ -239,8 +239,18 @@ pub fn inventory(path: &Path) -> Result<Report> {
             }
             let lock = root.join("package-lock.json");
             if lock.exists() {
+                // The lockfile inspector's limit; past it, or unreadable, the
+                // lockfile is named and the rest of the inventory stands.
                 let v: serde_json::Value =
-                    serde_json::from_slice(&read_file(&lock, 32 * MAX_INPUT)?)?;
+                    match read_file(&lock, crate::checks::lockfile::MAX_LOCKFILE)
+                        .and_then(|b| Ok(serde_json::from_slice(&b)?))
+                    {
+                        Ok(v) => v,
+                        Err(e) => {
+                            r.errors.push(format!("{e:#}"));
+                            serde_json::Value::Null
+                        }
+                    };
                 if let Some(pkgs) = v["packages"].as_object() {
                     for (name, meta) in pkgs {
                         if meta["hasInstallScript"] == true
@@ -607,6 +617,37 @@ mod tests {
                 assert!(r.is_incomplete());
                 let text = format!("{:?}", r.coverage.skipped);
                 assert!(text.contains("long name"), "{text}");
+            },
+        );
+    }
+
+    #[test]
+    fn a_package_lock_is_read_up_to_the_lockfile_limit() {
+        // It was read up to 256 MiB and parsed whole; past the lockfile
+        // inspector's 32 MiB it is now named, and the rest still stands.
+        crate::testing::bounded(
+            crate::test_name!("a_package_lock_is_read_up_to_the_lockfile_limit"),
+            16 << 20,
+            60,
+            || {
+                let d = tempfile::tempdir().unwrap();
+                fs::write(
+                    d.path().join("package.json"),
+                    r#"{"name":"p","version":"1.0.0","scripts":{"postinstall":"node x.js"}}"#,
+                )
+                .unwrap();
+                fs::File::create(d.path().join("package-lock.json"))
+                    .unwrap()
+                    .set_len(crate::checks::lockfile::MAX_LOCKFILE + 1)
+                    .unwrap();
+                let r = inventory(d.path()).unwrap();
+                assert!(r.is_incomplete());
+                assert!(
+                    r.errors.iter().any(|e| e.contains("package-lock.json")),
+                    "{:?}",
+                    r.errors
+                );
+                assert!(r.findings.iter().any(|f| f.rule == "package.lifecycle"));
             },
         );
     }
