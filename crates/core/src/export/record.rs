@@ -690,11 +690,32 @@ impl Record {
     /// idempotent.
     fn cleaned(&self) -> Record {
         let mut r = self.clone();
-        for text in [&mut r.summary, &mut r.evidence, &mut r.key]
+        for text in [
+            &mut r.summary,
+            &mut r.evidence,
+            &mut r.key,
+            &mut r.reason,
+            &mut r.policy_path,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            *text = clean(text);
+        }
+        // Settings values (an export file's path) and the keys a policy file
+        // named, which an administrator wrote and the record repeats.
+        for value in [&mut r.from, &mut r.to].into_iter().flatten() {
+            if let serde_json::Value::String(text) = value {
+                *text = clean(text);
+            }
+        }
+        for list in [&mut r.policy_unknown, &mut r.policy_invalid, &mut r.locked]
             .into_iter()
             .flatten()
         {
-            *text = clean(text);
+            for text in list.iter_mut() {
+                *text = clean(text);
+            }
         }
         r
     }
@@ -1621,5 +1642,24 @@ mod tests {
                 source.as_str()
             );
         }
+    }
+
+    #[test]
+    fn a_secret_in_policy_and_settings_records_is_redacted() {
+        let id = identity(Some("ab"));
+        let file = format!("/srv/export/{TOKEN}/events.jsonl");
+        let change = super::super::Change {
+            setting: "export.file".into(),
+            from: None,
+            to: Some(serde_json::Value::String(file.clone())),
+            lowered: false,
+            by: By::Policy,
+        };
+        let mut policy = Record::settings_changed(&id, 1, 0, &change);
+        policy.policy_unknown = Some(vec![format!("contact.token={TOKEN}")]);
+        policy.policy_path = Some(format!("/home/alice/{TOKEN}.toml"));
+        let line = policy.to_line();
+        assert!(!line.contains(&TOKEN[4..16]), "{line}");
+        assert!(line.contains("[redacted"), "{line}");
     }
 }
