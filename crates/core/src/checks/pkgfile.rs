@@ -721,21 +721,32 @@ fn arrays(text: &str) -> Vec<(String, Vec<String>)> {
     static START: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?m)^\s*([A-Za-z_][A-Za-z0-9_]*)=\(").expect("valid regex"));
     let mut out = vec![];
+    // Where the last array ended: a match inside it is not an assignment, and
+    // skipping it keeps an unclosed array from being read to the end once per line.
+    let mut done = 0;
     for cap in START.captures_iter(text) {
+        let whole = cap.get(0).unwrap();
+        if whole.start() < done {
+            continue;
+        }
         let name = cap[1].to_string();
-        let body = &text[cap.get(0).unwrap().end()..];
+        let body = &text[whole.end()..];
         let mut words = vec![];
         let mut word = String::new();
         let mut quote = None;
         let mut chars = body.chars();
         let mut comment = false;
+        done = text.len();
         while let Some(c) = chars.next() {
             if comment {
                 comment = c != '\n';
                 continue;
             }
             match (quote, c) {
-                (None, ')') => break,
+                (None, ')') => {
+                    done = text.len() - chars.as_str().len();
+                    break;
+                }
                 (None, '#') if word.is_empty() => comment = true,
                 (None, '\'' | '"') => quote = Some(c),
                 (Some(q), c) if c == q => quote = None,
@@ -886,13 +897,17 @@ fn code(text: &str) -> String {
     });
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
+    // The end of the last value looked at, kept or not, so no part of the text
+    // is scanned for a value's end twice.
+    let mut seen = 0;
     for cap in ASSIGN.captures_iter(text) {
         let m = cap.get(0).expect("whole match");
         let base = cap[1].split('_').next().unwrap_or("");
-        if m.start() < at || !METADATA.contains(&base) {
+        if m.start() < seen || !METADATA.contains(&base) {
             continue;
         }
         let end = value_end(text, m.end());
+        seen = end;
         let value = &text[m.end()..end];
         if value.contains("$(") || value.contains('`') {
             continue;
@@ -918,13 +933,16 @@ pub fn assess_pkgbuild(r: &mut Report, text: &str, install: Option<(&str, &str)>
         r.findings.push(f);
     }
     r.errors.extend(scan.errors);
-    let arrays = arrays(text);
+    // As bash reads it, the last assignment of each array is the one that counts;
+    // that also keeps the pairing below linear in the number of arrays.
+    let arrays: std::collections::BTreeMap<String, Vec<String>> =
+        arrays(text).into_iter().collect();
     let mut skipped = Group::default();
     for (name, sources) in arrays.iter().filter(|(n, _)| n.starts_with("source")) {
         let suffix = &name["source".len()..];
-        for (sums, values) in arrays
+        for (sums, values) in SUMS
             .iter()
-            .filter(|(n, _)| SUMS.iter().any(|s| n.strip_prefix(s) == Some(suffix)))
+            .filter_map(|s| arrays.get_key_value(&format!("{s}{suffix}")))
         {
             for (source, sum) in sources.iter().zip(values) {
                 let signature = [".sig", ".asc", ".sign", ".gpg"]
@@ -1433,6 +1451,23 @@ mod tests {
             assert!(r.is_incomplete(), "{install}");
             assert!(!r.coverage.checked.iter().any(|c| c.contains(install)));
         }
+    }
+
+    #[test]
+    fn unclosed_pkgbuild_arrays_take_linear_time() {
+        // Each `a=(` without a closing bracket was scanned to the end of the file.
+        crate::testing::bounded(
+            crate::test_name!("unclosed_pkgbuild_arrays_take_linear_time"),
+            256 << 20,
+            30,
+            || {
+                let text = "a=(\n".repeat(250_000);
+                let start = std::time::Instant::now();
+                let mut r = Report::new("t", "t");
+                assess_pkgbuild(&mut r, &text, None);
+                assert!(start.elapsed() < std::time::Duration::from_secs(20));
+            },
+        );
     }
 
     #[test]
