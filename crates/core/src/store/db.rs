@@ -340,6 +340,17 @@ impl Db {
         item_last(&self.lock(), source, key)
     }
 
+    /// When an entry was made (its `at`, Unix seconds).
+    pub fn entry_at(&self, id: i64) -> Result<Option<u64>> {
+        Ok(self
+            .lock()
+            .query_row("SELECT at FROM events WHERE id = ?1", [id], |r| {
+                r.get::<_, i64>(0)
+            })
+            .optional()?
+            .map(|at| at as u64))
+    }
+
     /// The id of the newest Review or High entry that links to this report or receipt.
     pub fn last_linking(&self, link: &Link) -> Result<Option<i64>> {
         Ok(self.lock().query_row(

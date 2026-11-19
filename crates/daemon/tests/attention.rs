@@ -196,6 +196,14 @@ fn a_later_run_of_the_same_check_replaces_an_earlier_finding() {
     ]);
     daemon.timeline.run_source(&mut source, &daemon.store, 410);
     assert_eq!(attention(&daemon).open, 1);
+    // Saved in the same second, entered in either order: which came first is
+    // unknown, so the finding is not replaced.
+    source.0.lock().unwrap().extend([
+        entry("review", Severity::Review, 500),
+        entry("clear", Severity::Info, 500),
+    ]);
+    daemon.timeline.run_source(&mut source, &daemon.store, 500);
+    assert_eq!(attention(&daemon).open, 1);
 }
 
 fn suggestion(id: &str, kept: bool) -> Suggestion {

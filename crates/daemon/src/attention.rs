@@ -127,14 +127,17 @@ impl Timeline {
                 .iter()
                 .filter(|o| **o != "clear" && **o != outcome)
                 .map(|o| (e.source, format!("report:{thing}:{o}")))
-                // Only what came before it: entries of one run arrive together,
-                // oldest first, and a later finding is not replaced by an earlier clear run.
+                // Only what came before it, by time: reports saved in the same
+                // second reach the timeline in no reliable order, and a finding is
+                // never replaced by a clear run that may have come first.
                 .filter(|(s, k)| {
                     self.db
                         .last_entry(*s, k)
                         .ok()
                         .flatten()
-                        .is_some_and(|last| last < e.id)
+                        .filter(|last| *last < e.id)
+                        .and_then(|last| self.db.entry_at(last).ok().flatten())
+                        .is_some_and(|at| at < e.at)
                 })
                 .collect();
             let subject = match &e.link {
