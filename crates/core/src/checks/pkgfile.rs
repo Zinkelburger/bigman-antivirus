@@ -7,6 +7,7 @@ use crate::{
         archive::{self, file_digest, Entry, Group, Kind as EntryKind, Want},
         receipt, shell,
     },
+    limits::{self, Budget},
     model::{Report, Severity, SkipReason},
     runner::Cancel,
     store::{read_file, Store, MAX_INPUT},
@@ -23,6 +24,8 @@ use std::{
 
 /// Install scripts and control files are read up to this size.
 const MAX_SCRIPT: u64 = 1024 * 1024;
+/// Files listed from one package, as for archives.
+const MAX_FILES: usize = 100_000;
 /// Script text shown in a finding; the rest is counted.
 const SHOWN_LINES: usize = 60;
 
@@ -493,6 +496,14 @@ impl Header {
         if count > 100_000 || size > 64 * 1024 * 1024 {
             bail!("The .rpm header is implausibly large");
         }
+        // Nothing is allocated for a header the file is too short to hold.
+        let left = file
+            .metadata()?
+            .len()
+            .saturating_sub(file.stream_position()?);
+        if count * 16 + size > left {
+            bail!("The .rpm is damaged: its header runs past the end of the file");
+        }
         let mut index = vec![0u8; (count * 16) as usize];
         file.read_exact(&mut index)?;
         let mut store = vec![0u8; size as usize];
@@ -634,20 +645,52 @@ fn rpm(path: &Path) -> Result<Package> {
     }
     let modes = h.ints(1030);
     let links = h.strings(1036);
-    let names: Vec<String> = if h.has(1117) {
+    // Each name is a directory plus a base name, and one directory may serve
+    // every file, so names are charged before they are built, not by the header.
+    let mut budget = Budget::new(limits::MAX_NAMES);
+    let mut fits = |len: usize, i: usize, p: &mut Package| {
+        let target = links.get(i).map_or(0, String::len);
+        if i >= MAX_FILES {
+            p.truncated = Some(format!("Stopped after {MAX_FILES} files."));
+            false
+        } else if !budget.take((len + target) as u64) {
+            p.truncated = Some(format!(
+                "Stopped after {} of file names and link targets.",
+                limits::size(limits::MAX_NAMES)
+            ));
+            false
+        } else {
+            true
+        }
+    };
+    let mut names: Vec<String> = vec![];
+    if h.has(1117) {
         let dirs = h.strings(1118);
         let index = h.ints(1116);
-        h.strings(1117)
-            .into_iter()
-            .enumerate()
-            .map(|(i, base)| {
-                let dir = index.get(i).and_then(|d| dirs.get(*d as usize));
-                format!("{}{base}", dir.map(String::as_str).unwrap_or(""))
-            })
-            .collect()
+        for (i, base) in h.strings(1117).into_iter().enumerate() {
+            let dir = match index.get(i) {
+                Some(d) => dirs.get(*d as usize).with_context(|| {
+                    format!(
+                        "The .rpm is damaged: file {} names directory {d} of {}",
+                        i + 1,
+                        dirs.len()
+                    )
+                })?,
+                None => "",
+            };
+            if !fits(dir.len() + base.len(), i, &mut p) {
+                break;
+            }
+            names.push(format!("{dir}{base}"));
+        }
     } else {
-        h.strings(1027)
-    };
+        for (i, name) in h.strings(1027).into_iter().enumerate() {
+            if !fits(name.len(), i, &mut p) {
+                break;
+            }
+            names.push(name);
+        }
+    }
     p.files = names
         .into_iter()
         .enumerate()
@@ -1282,6 +1325,63 @@ mod tests {
                 "pkg.setuid"
             ]
         );
+    }
+
+    /// An rpm whose `count` file names all join one directory of `dir_len` bytes.
+    fn shared_dir_rpm(path: &Path, count: u32, dir_len: usize, index: u32) {
+        let mut file = vec![0xed, 0xab, 0xee, 0xdb];
+        file.resize(96, 0);
+        file.extend(header(&[]));
+        while file.len() % 8 != 0 {
+            file.push(0);
+        }
+        let mut dir = vec![b'd'; dir_len];
+        dir.insert(0, b'/');
+        dir.push(0);
+        file.extend(header(&[
+            (1000, 6, 1, b"fixture\0".to_vec()),
+            (
+                1116,
+                4,
+                count,
+                vec![0; count as usize * 4]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, b)| if i % 4 == 3 { index as u8 } else { b })
+                    .collect(),
+            ),
+            (1117, 8, count, b"b\0".repeat(count as usize)),
+            (1118, 8, 1, dir),
+        ]));
+        std::fs::write(path, file).unwrap();
+    }
+
+    #[test]
+    fn rpm_names_that_repeat_one_directory_stop_at_a_total() {
+        // P1-4: each name was the directory string again, so a few hundred names
+        // of a large directory needed gigabytes.
+        crate::testing::bounded(
+            crate::test_name!("rpm_names_that_repeat_one_directory_stop_at_a_total"),
+            (crate::limits::MAX_NAMES + (48 << 20)) as usize,
+            60,
+            || {
+                let d = tempfile::tempdir().unwrap();
+                let path = d.path().join("fixture-1.0-1.x86_64.rpm");
+                shared_dir_rpm(&path, 1000, 4 << 20, 0);
+                let p = rpm(&path).unwrap();
+                assert!(p.files.len() < 1000);
+                assert!(p.truncated.unwrap().contains("names"));
+            },
+        );
+    }
+
+    #[test]
+    fn an_rpm_directory_index_out_of_range_is_damage() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("fixture-1.0-1.x86_64.rpm");
+        shared_dir_rpm(&path, 2, 4, 9);
+        let e = rpm(&path).unwrap_err();
+        assert!(format!("{e:#}").contains("damaged"), "{e:#}");
     }
 
     #[test]
