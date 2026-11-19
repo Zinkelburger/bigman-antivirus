@@ -16,6 +16,12 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0004_attention.sql"),
 ];
 
+/// A table each migration from 3 on creates, checked whenever the store opens.
+/// Two development branches each numbered their first migration 3 (the export
+/// queue and the attention tables) and the version number is all `schema_version`
+/// keeps, so a store one of those builds wrote could otherwise be taken for
+/// another schema and migrated wrongly. No release shipped either.
+const MIGRATION_TABLES: &[(u32, &str)] = &[(3, "export_outbox"), (4, "attention"), (4, "closings")];
 
 /// How many program, address and port combinations a traffic report lists.
 pub const FLOW_LIMIT: usize = 2_000;
@@ -165,7 +171,8 @@ impl Db {
         let db = Db {
             conn: Mutex::new(conn),
         };
-        db.migrate()?;
+        db.migrate()
+            .with_context(|| format!("Cannot use the event store {}", path.display()))?;
         Ok(db)
     }
 
@@ -183,6 +190,16 @@ impl Db {
             .unwrap_or(0);
         if current > SCHEMA_VERSION {
             bail!("The event store was written by a newer Bigman (schema {current}); this version understands up to {SCHEMA_VERSION}");
+        }
+        for &(version, table) in MIGRATION_TABLES.iter().filter(|(v, _)| *v <= current) {
+            let present: i64 = conn.query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                [table],
+                |r| r.get(0),
+            )?;
+            if present == 0 {
+                bail!("The event store says it is at schema {current}, but the {table} table that schema {version} adds is missing. A development build that numbered its migrations differently wrote it; move events.sqlite aside and bigmand starts a new one");
+            }
         }
         for (index, sql) in MIGRATIONS.iter().enumerate().skip(current as usize) {
             let tx = conn.transaction()?;
@@ -1395,6 +1412,75 @@ mod tests {
             !db.announce(&recur).unwrap(),
             "already announced before the upgrade"
         );
+    }
+
+    /// A store at `version` with the given migrations applied in that order, and
+    /// one Review entry.
+    fn store_with(path: &Path, version: u32, applied: &[&str]) {
+        let conn = Connection::open(path).unwrap();
+        conn.execute_batch("CREATE TABLE schema_version (version INTEGER NOT NULL);")
+            .unwrap();
+        for (n, sql) in applied.iter().enumerate() {
+            conn.execute_batch(sql).unwrap();
+            conn.execute(
+                "INSERT INTO schema_version (version) VALUES (?1)",
+                [n as u32 + 1],
+            )
+            .unwrap();
+        }
+        assert_eq!(applied.len() as u32, version);
+        conn.execute(
+            "INSERT INTO events (id, at, source, key, rule, severity, summary, evidence, seen_before, first_at, link)
+             VALUES (1, 1, 'listener', 'listener:a', NULL, 'review', 's', '', 0, 1, NULL)",
+            [],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_store_from_the_previous_release_gains_the_export_queue_and_attention() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("events.sqlite");
+        store_with(&path, 2, &MIGRATIONS[..2]);
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), 4);
+        assert_eq!(db.queue_export(5, |id| format!("record {id}")).unwrap(), 1);
+        assert_eq!(db.attention().unwrap(), Attention { open: 1, high: 0 });
+    }
+
+    #[test]
+    fn a_store_at_the_export_migration_gains_attention() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("events.sqlite");
+        store_with(&path, 3, &MIGRATIONS[..3]);
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), 4);
+        assert_eq!(db.attention().unwrap(), Attention { open: 1, high: 0 });
+        db.queue_export(5, |id| format!("record {id}")).unwrap();
+    }
+
+    #[test]
+    fn a_store_whose_third_migration_was_attention_is_refused_untouched() {
+        // A development build of the attention branch numbered its migration 3.
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("events.sqlite");
+        store_with(&path, 3, &[MIGRATIONS[0], MIGRATIONS[1], MIGRATIONS[3]]);
+        let err = format!("{:#}", Db::open(&path).err().expect("refused"));
+        assert!(err.contains("export_outbox"), "{err}");
+        assert!(err.contains(&path.display().to_string()), "{err}");
+        let conn = Connection::open(&path).unwrap();
+        let version: u32 = conn
+            .query_row("SELECT max(version) FROM schema_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 3, "nothing was applied");
+        let tables: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name = 'export_outbox'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(tables, 0);
     }
 
     #[test]
