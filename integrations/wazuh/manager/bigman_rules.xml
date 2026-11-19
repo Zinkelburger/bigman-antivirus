@@ -36,12 +36,15 @@
   IDs are stable: a rule keeps its ID across versions of this pack.
 
   117300-117309  schema
-  117310-117329  events: one rule per severity, plus first seen
+  117310-117319  events: one rule per severity, plus first seen
+  117320-117329  policy_changed, and the policy state in started records
+                 (117326-117327 are in bigman_site_policy.xml)
   117330-117359  events from rule families with an ATT&CK mapping
   117360-117369  lifecycle records (heartbeat, started, stopped, settings_changed)
   117370-117379  the missing-heartbeat check (agent/bigman-heartbeat-check)
   117380-117384  source_changed: a source or export sink changed status
   117385-117389  test records from "bigman export test"
+  117390-117399  item_closed and item_reopened
 
   Levels
   ======
@@ -474,12 +477,23 @@
     <mitre><id>T1562.001</id></mitre>
   </rule>
 
+  <!-- The same, but by "policy": the policy file locking, changing or
+       releasing the setting moved the value in effect. That is the
+       administrator's own change (the policy_changed record just before it
+       says what changed in the file), so it stays at level 3. A lowering by
+       "user", or by a value this pack does not know, keeps level 7. -->
+  <rule id="117368" level="3">
+    <if_sid>117364</if_sid>
+    <field name="bigman.by" type="pcre2">^policy$</field>
+    <description>The Bigman policy changed $(bigman.setting) for $(bigman.user) on $(bigman.host), so less is checked or reported: $(bigman.summary)</description>
+    <group>bigman_lifecycle,bigman_settings,bigman_policy,</group>
+  </rule>
+
   <!-- A record kind this pack does not know. New kinds may be added within
-       schema 1 (a policy_changed kind is planned); this keeps them visible
-       until the pack is updated. -->
+       schema 1; this keeps them visible until the pack is updated. -->
   <rule id="117366" level="3">
     <if_sid>117303</if_sid>
-    <field name="bigman.kind" type="pcre2" negate="yes">^(event|heartbeat|started|stopped|settings_changed|source_changed|test)$</field>
+    <field name="bigman.kind" type="pcre2" negate="yes">^(event|heartbeat|started|stopped|settings_changed|source_changed|test|item_closed|item_reopened|policy_changed)$</field>
     <description>Bigman record of kind $(bigman.kind), which this rule pack does not know: $(bigman.summary)</description>
     <group>bigman_unknown,</group>
   </rule>
@@ -535,6 +549,140 @@
     <description>Bigman export test record from $(bigman.user) on $(bigman.host), not a finding</description>
     <group>bigman_test,</group>
   </rule>
+
+  <!-- ==================================== closed and reopened items ====== -->
+
+  <!-- item_closed: an open item (a Review or High entry nobody had dealt
+       with, one source and key) was dealt with. by is "user" when the person
+       at the keyboard decided, "bigmand" when Bigman closed it itself
+       because what it was about no longer applies (verb no_longer_applies)
+       or on upgrading (seen, carried_over). The record has no level of its
+       own, on purpose: it is not a finding. It carries the item's rule and
+       severity when known.
+
+       Levels: closed by Bigman, 3. Closed by the user, 5; when the item was
+       High, 8, because a person set aside something Bigman rated High. The
+       user's verbs harden and quarantine carry out what Bigman suggested,
+       so those stay at 3 whatever the severity. -->
+  <rule id="117390" level="3">
+    <if_sid>117303</if_sid>
+    <field name="bigman.kind" type="pcre2">^item_closed$</field>
+    <description>Bigman item closed for $(bigman.user) on $(bigman.host): $(bigman.summary)</description>
+    <group>bigman_items,</group>
+  </rule>
+
+  <rule id="117391" level="5">
+    <if_sid>117390</if_sid>
+    <field name="bigman.by" type="pcre2">^user$</field>
+    <description>$(bigman.user) closed a Bigman item on $(bigman.host) ($(bigman.verb)): $(bigman.summary)</description>
+    <group>bigman_items,bigman_user_closing,</group>
+  </rule>
+
+  <rule id="117392" level="8">
+    <if_sid>117391</if_sid>
+    <field name="bigman.severity" type="pcre2">^high$</field>
+    <field name="bigman.verb" type="pcre2" negate="yes">^(harden|quarantine)$</field>
+    <description>$(bigman.user) closed a high-severity Bigman item on $(bigman.host) ($(bigman.verb)): $(bigman.summary)</description>
+    <group>bigman_items,bigman_user_closing,</group>
+  </rule>
+
+  <rule id="117393" level="3">
+    <if_sid>117391</if_sid>
+    <field name="bigman.verb" type="pcre2">^(harden|quarantine)$</field>
+    <description>$(bigman.user) acted on a Bigman item on $(bigman.host) ($(bigman.verb)): $(bigman.summary)</description>
+    <group>bigman_items,</group>
+  </rule>
+
+  <!-- item_reopened: a closing was taken back, so the item is open again
+       and its next entries count as to review. Informational. -->
+  <rule id="117395" level="3">
+    <if_sid>117303</if_sid>
+    <field name="bigman.kind" type="pcre2">^item_reopened$</field>
+    <description>Bigman item reopened for $(bigman.user) on $(bigman.host): $(bigman.summary)</description>
+    <group>bigman_items,</group>
+  </rule>
+
+  <!-- No frequency rule for "many closings in a short time". Wazuh would
+       count per agent (it does unless global_frequency is set), but closings
+       arrive in bursts that do not reflect how fast anyone acted: decisions
+       made with the bigman command or while bigmand was stopped are recorded
+       together at its next start, and a sink that was down sends its backlog
+       at once, while the alert time is the arrival time. Each user closing
+       already makes its own alert. -->
+
+  <!-- ===================================================== policy ====== -->
+
+  <!-- policy_changed: what the administrator's policy file
+       (/etc/bigman/policy.toml) says changed: it appeared, changed,
+       disappeared, or became unusable or usable again. from and to are the
+       SHA-256 of the policy before and after (absent when there was or is
+       none), locked lists the settings now locked. Each setting whose value
+       moved also gets a settings_changed record with by "policy" right
+       after (117363 / 117368). -->
+  <rule id="117320" level="3">
+    <if_sid>117303</if_sid>
+    <field name="bigman.kind" type="pcre2">^policy_changed$</field>
+    <description>Bigman policy changed for $(bigman.user) on $(bigman.host): $(bigman.summary)</description>
+    <group>bigman_policy,</group>
+  </rule>
+
+  <!-- lowered: a setting the policy locked before is not locked now,
+       including the policy going away or becoming unusable. When the
+       administrator changed the file this is expected; otherwise someone
+       with root on the laptop did. -->
+  <rule id="117321" level="5">
+    <if_sid>117320</if_sid>
+    <field name="bigman.lowered" type="pcre2">^true$</field>
+    <description>The Bigman policy for $(bigman.user) on $(bigman.host) locks less than before: $(bigman.summary)</description>
+    <group>bigman_policy,</group>
+  </rule>
+
+  <!-- The policy state Bigman reports when it starts (started) and when the
+       policy changes (policy_changed). These rules are children of both, so
+       a laptop in one of these states alerts at each start of bigmand
+       (normally each login) and at each change, not at every heartbeat.
+       Several can apply to one record; Wazuh takes the highest level. -->
+
+  <!-- policy_error: a policy file is there but not in force (untrusted: it
+       or a folder above it is not owned by root or is writable by others;
+       symlink; unreadable; invalid: not TOML). managed is false. -->
+  <rule id="117322" level="8">
+    <if_sid>117361, 117320</if_sid>
+    <field name="bigman.policy_error" type="pcre2">.</field>
+    <description>Bigman on $(bigman.host) for $(bigman.user) is not following its policy file: the file is $(bigman.policy_error)</description>
+    <group>bigman_policy,</group>
+  </rule>
+
+  <!-- policy_path: bigmand was started with another policy file
+       (bigman daemon run with policy-path set, for trying a file). Such a
+       daemon always reports managed false, whatever the file says. -->
+  <rule id="117323" level="8">
+    <if_sid>117361, 117320</if_sid>
+    <field name="bigman.policy_path" type="pcre2">.</field>
+    <description>Bigman on $(bigman.host) for $(bigman.user) reads the policy file $(bigman.policy_path) instead of /etc/bigman/policy.toml, so it is not managed</description>
+    <group>bigman_policy,</group>
+  </rule>
+
+  <!-- policy_invalid: keys whose value bigmand refused; those settings stay
+       the user's choice. -->
+  <rule id="117324" level="5">
+    <if_sid>117361, 117320</if_sid>
+    <field name="bigman.policy_invalid" type="pcre2">\w</field>
+    <description>Bigman on $(bigman.host) ignores values in its policy file it cannot use: $(bigman.policy_invalid)</description>
+    <group>bigman_policy,</group>
+  </rule>
+
+  <!-- policy_unknown: keys this Bigman version does not know, ignored. -->
+  <rule id="117325" level="5">
+    <if_sid>117361, 117320</if_sid>
+    <field name="bigman.policy_unknown" type="pcre2">\w</field>
+    <description>Bigman on $(bigman.host) ignores keys in its policy file it does not know: $(bigman.policy_unknown)</description>
+    <group>bigman_policy,</group>
+  </rule>
+
+  <!-- 117326 and 117327 (a laptop that should be managed but is not, and a
+       policy other than the one deployed) are in bigman_site_policy.xml,
+       which an administrator installs and sets up separately. -->
 
   <!-- ======================================== missing heartbeat ====== -->
 

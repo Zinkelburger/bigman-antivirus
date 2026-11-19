@@ -1,0 +1,60 @@
+<!--
+  Bigman rules for an organization that deploys a policy file
+  ============================================================
+
+  Optional. Install this file only if every laptop that sends Bigman records
+  should have /etc/bigman/policy.toml in force. It holds two rules that need
+  to know what you deployed, so it is yours to edit and is kept apart from
+  bigman_rules.xml, which a pack upgrade replaces.
+
+  Install as /var/ossec/etc/rules/bigman_site_policy.xml (owner wazuh:wazuh,
+  mode 0660) next to bigman_rules.xml. Wazuh loads rule files in order of
+  their names, and this one must load after bigman_rules.xml, whose rules it
+  extends: keep a name that sorts after it.
+
+  Setting it up: replace the value of BIGMAN_POLICY_SHA256 below with the
+  SHA-256 of the policy file you deploy (sha256sum /etc/bigman/policy.toml),
+  in lowercase. During a rollout from one policy to another, list both,
+  separated by a vertical bar: aaaa...|bbbb... Then run wazuh-analysisd -t
+  and restart the manager.
+
+  Left as shipped, the value matches any SHA-256, so rule 117327 never fires;
+  rule 117326 works as soon as the file is installed.
+
+  Why this file looks different from bigman_rules.xml: in a rules file that
+  defines a variable, Wazuh reads every dollar sign in a rule as the start of
+  a variable name and refuses the whole file when the name is unknown. So the
+  descriptions here cannot quote record fields (the alert's data has them),
+  and the patterns end with \z instead of a dollar sign.
+
+  Both rules fire on started records (each start of bigmand, normally each
+  login) and on policy_changed records, not on heartbeats, so a laptop in one
+  of these states alerts about once a session instead of every five minutes.
+-->
+
+<var name="BIGMAN_POLICY_SHA256">[0-9a-f]{64}</var>
+
+<group name="bigman,">
+
+  <!-- Not managed: no policy file in force although one should be. Covers a
+       laptop where the file was never installed, was removed, or is not
+       usable (then 117322 or 117323 in bigman_rules.xml may say why; Wazuh
+       keeps the alert of the rule listed first among equal levels, which is
+       the one there). -->
+  <rule id="117326" level="8">
+    <if_sid>117361, 117320</if_sid>
+    <field name="bigman.managed" type="pcre2">^false\z</field>
+    <description>Bigman has no policy file in force on this computer, although this organization deploys one (see data.bigman.user and data.bigman.summary)</description>
+    <group>bigman_policy,</group>
+  </rule>
+
+  <!-- Managed by a policy other than the one deployed. A hash is always 64
+       characters, so matching ^<value> means equal to one listed value. -->
+  <rule id="117327" level="8">
+    <if_sid>117361, 117320</if_sid>
+    <field name="bigman.policy_sha256" type="pcre2" negate="yes">^$BIGMAN_POLICY_SHA256</field>
+    <description>Bigman on this computer follows a policy file other than the one this organization deploys (see data.bigman.policy_sha256)</description>
+    <group>bigman_policy,</group>
+  </rule>
+
+</group>
