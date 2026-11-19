@@ -26,11 +26,15 @@ import {
   type SkillItem,
   type Attention,
   type OpenItem,
+  type PastDecision,
+  type Readiness,
+  type SignatureState,
+  type ToolGroup,
   type Transport,
   type Verb,
 } from "@/ipc";
 import rules from "@/ipc/generated/rules.json";
-import { checkup, history, NOW, report, scanWithFinding, statusScenarios } from "./fixtures";
+import { checkup, history, NOW, report, scanWithFinding, startupReport, statusScenarios } from "./fixtures";
 import { exportDone, exportPlan, exportSources, exportStatus, seedExport } from "./export";
 import { MockHardening } from "./hardening";
 import { keepStored, overlay, refusal, seedPolicy } from "./policy";
@@ -80,7 +84,16 @@ class MockDaemon {
   notifications: NotificationSettings = { findings: true, new_connections: false, new_listeners: false, packages: false, denials: false, paused_until: null };
   subscribers = new Set<(live: Live) => void>();
   hook = false;
-  preferences: Preferences = { check_updates: true, watch_downloads: true, watch_projects: true };
+  preferences: Preferences = { check_updates: true, watch_downloads: true, watch_projects: true, update_signatures: true };
+  /** Every closing and reopening, oldest first, as the daemon's closings table keeps them. */
+  log: { id: number; at: number; source: Event["source"]; key: string; verb: Verb; reopen: boolean; by: string; subject: string; through: number }[] = [];
+  /** When the startup files were last marked as known, and the one before (for Take back). */
+  baseline: number | null = null;
+  baselineBefore: number | null = null;
+  services: boolean;
+  signatures: SignatureState | null;
+  /** Optional tools installed during this session. */
+  installed = new Set<string>();
   exportSettings: ExportSettings;
   /** The administrator's policy: settings below are your stored choice, and every reply shows them under its locks. */
   policy: PolicyStatus;
@@ -107,8 +120,14 @@ class MockDaemon {
     this.policy = seedPolicy(scenario);
     this.exportFailing = scenario === "incomplete";
     this.runningRows = seedRunning(scenario);
-    this.monitor = (statusScenarios[scenario] ?? statusScenarios.findings)?.monitor != null && scenario !== "empty";
+    const status = statusScenarios[scenario] ?? statusScenarios.findings;
+    this.monitor = status?.monitor != null && scenario !== "empty";
+    this.services = status?.services ?? false;
+    this.signatures = status?.signatures ?? null;
     this.reports = scenario === "empty" ? [] : history(scenario);
+    // The daemon's schedule has compared the startup files: a first list to mark,
+    // or, on a machine already set up, the comparison with the list marked before.
+    if (scenario === "calm" || scenario === "incomplete") this.baseline = NOW - 20 * 86_400;
     // A calm machine has its daily security-updates check on record.
     if (scenario === "calm") {
       this.reports = [...this.reports, securityUpdates("calm", "3f6c2a1e-0000-4000-8000-500000000001", NOW - 3 * 3_600)].sort((a, b) => b.created - a.created);
@@ -116,7 +135,20 @@ class MockDaemon {
     this.events = seedEvents(scenario, this.reports);
     // One listener was marked as reviewed already, so a closed item shows too.
     const beam = this.events.find((e) => e.key === "listener:beam.smp:0.0.0.0:4000");
-    if (beam) this.closed.set(itemId(beam), { through: beam.id, verb: "looked", subject: beam.key });
+    if (beam) {
+      this.closed.set(itemId(beam), { through: beam.id, verb: "looked", subject: beam.key });
+      this.log.push({ id: 1, at: NOW - 2 * 86_400, source: beam.source, key: beam.key, verb: "looked", reopen: false, by: "sam", subject: beam.key, through: beam.id });
+    }
+    // The schedule has also checked the running system and the AI skills once.
+    // (Its startup list enters no entry here, so the fixture counts stay put.)
+    if (scenario !== "empty") {
+      this.reports = [startupReport(scenario, "3f6c2a1e-0000-4000-8000-600000000001", NOW - 25 * 60), ...this.reports].sort((a, b) => b.created - a.created);
+      const running = runningReport(this.runningRows, "3f6c2a1e-0000-4000-8000-600000000002", NOW - 4 * 60, scenario);
+      this.runningItems.set(running.id, this.runningRows);
+      const skills = skillsReport(this.skills, "3f6c2a1e-0000-4000-8000-600000000003", NOW - 60);
+      this.skillItems.set(skills.id, this.skills);
+      this.reports = [skills, running, ...this.reports];
+    }
     this.items.set(scanWithFinding.id, [
       { path: "/home/sam/Downloads/invoice-copy.zip", hash: "275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f", detected: true, signature: "Win.Test.EICAR_HDB-1" },
       { path: "/home/sam/Downloads/notes.txt", hash: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", detected: false, signature: "" },
@@ -223,6 +255,7 @@ class MockDaemon {
       if (closes && !closed) this.closed.set(id, { through: Math.min(last.id, through), verb, subject });
       else if (!closes && closed) this.closed.delete(id);
       else continue;
+      this.log.push({ id: this.log.length + 1, at: now(), source: last.source, key: last.key, verb, reopen: !closes, by: "sam", subject, through: last.id });
       changed = true;
     }
     if (changed) this.push({ type: "attention", value: this.attention() });
@@ -272,6 +305,99 @@ class MockDaemon {
     return [...this.latest().values()].filter((e) => e.key.startsWith("report:Persistence changes:")).map(itemId);
   }
 
+  /** Past decisions, newest first, grouped and offered back as the daemon's past_decisions does. */
+  decisions(limit: number): PastDecision[] {
+    const last = new Map<string, number>();
+    for (const c of this.log) last.set(itemId(c), c.id);
+    const groups: (typeof this.log)[] = [];
+    for (const c of [...this.log].reverse()) {
+      const g = groups.at(-1);
+      const head = g?.[0];
+      if (g && head && head.at === c.at && head.verb === c.verb && head.by === c.by && head.subject === c.subject && head.reopen === c.reopen) g.push(c);
+      else if (groups.length < limit) groups.push([c]);
+      else break;
+    }
+    let newestBaseline = true;
+    return groups.map((g) => {
+      const first = g[0] as (typeof this.log)[number];
+      const holds = g.every((c) => last.get(itemId(c)) === c.id);
+      const decided = !first.reopen && first.by !== "bigmand" && holds;
+      const undo: Action | null = !decided
+        ? null
+        : first.verb === "mark_known"
+          ? { kind: "forget_known", key: first.subject }
+          : first.verb === "approve"
+            ? { kind: "revoke_skill_approval", key: first.subject }
+            : first.verb === "accept_baseline" && newestBaseline
+              ? { kind: "restore_previous_baseline" }
+              : first.verb === "leave_as_is"
+                ? { kind: "keep_setting", id: first.subject, keep: false }
+                : first.verb === "harden"
+                  ? { kind: "undo_hardening", id: first.subject }
+                  : null;
+      if (first.verb === "accept_baseline" && !first.reopen) newestBaseline = false;
+      return {
+        id: first.id,
+        at: first.at,
+        verb: first.verb,
+        reopen: first.reopen,
+        by: first.by,
+        subject: first.subject,
+        items: g.map((c) => {
+          const entry = [...this.events].reverse().find((e) => e.source === c.source && e.key === c.key && e.id <= c.through && e.severity !== "info");
+          return { source: c.source, key: c.key, summary: entry?.summary ?? null, severity: entry?.severity ?? null };
+        }),
+        undo,
+        reopenable: decided && first.verb === "looked",
+      };
+    });
+  }
+
+  toolGroups(): ToolGroup[] {
+    const groups: ToolGroup[] = [
+      { id: "clamav", label: "ClamAV", purpose: "Known-malware file scanning and signature updates", installed: this.scenario !== "empty" },
+      { id: "shellcheck", label: "ShellCheck", purpose: "Shell correctness checks during installer inspection", installed: this.scenario === "calm" },
+      { id: "sandbox", label: "Bubblewrap and strace", purpose: "Offline installer rehearsal and isolated PDF parsing", installed: this.scenario !== "empty" },
+      { id: "pdf", label: "Poppler utilities", purpose: "PDF metadata and link extraction", installed: true },
+      { id: "container", label: "Podman", purpose: "Disposable containers for untrusted projects", installed: this.scenario !== "empty" },
+      { id: "lynis", label: "Lynis", purpose: "System hardening audit", installed: false },
+      { id: "firewall", label: "OpenSnitch", purpose: "Application firewall", installed: false },
+    ];
+    return groups.map((g) => (this.installed.has(g.id) ? { ...g, installed: true } : g));
+  }
+
+  newest(kind: string): Report | undefined {
+    return this.reports.find((r) => r.kind === kind);
+  }
+
+  readiness(): Readiness {
+    const prefs = this.effectivePreferences();
+    const empty = this.scenario === "empty";
+    const sources = [...sourceStatuses(this.scenario, prefs), ...exportSources(this.effectiveExport(), this.exportFailing)];
+    const check = (name: string, last: number | null | undefined, every: number, off = false) => ({ name, last: last ?? null, every, off });
+    return {
+      checked_at: now(),
+      services: this.services,
+      clamav: this.toolGroups().some((g) => g.id === "clamav" && g.installed),
+      signatures: this.signatures,
+      baseline: this.baseline,
+      monitor_expected: this.canaries.length > 0,
+      monitor: this.monitor,
+      receipt_hook: this.hook,
+      tools: this.toolGroups(),
+      sources,
+      checks: [
+        check("running", empty ? null : this.newest("Running system")?.created, 600),
+        check("skills", empty ? null : this.newest("AI skills and plugins")?.created, 120),
+        check("hardening", NOW - 6 * 60, 600),
+        check("updates", this.newest("Security updates")?.created, 86_400, !prefs.check_updates),
+        check("startup", this.newest("Persistence changes")?.created, 6 * 3_600),
+        check("package_sources", empty ? null : NOW - 5 * 3_600, 86_400),
+        check("signatures", this.signatures?.updated, 86_400, !prefs.update_signatures),
+      ],
+    };
+  }
+
   /** Runs a check for `ms`, or returns a cancelled report if cancelled first. */
   async check(token: string | undefined, ms: number, make: () => Report, kind: string, subject: string): Promise<Report> {
     const cancelled = await new Promise<boolean>((resolve) => {
@@ -303,17 +429,21 @@ class MockDaemon {
         ? plan("Remove background services", "Remove", "Stop and remove Bigman's per-user collector and daily update units; the canary monitor runs inside the collector and stops with it. Reports, the timeline and canary files stay.", "~/.config/systemd/user/bigmand.service\n~/.config/systemd/user/bigman-update.timer", "Install the services again from Setup.")
         : plan("Install background services", "Install", "Write and enable per-user units: the collector daemon that keeps Activity and Network history while the window is closed, which also checks each new file in Downloads as it arrives and runs the canary and startup monitor if it is on, and daily signature updates. Nothing system-wide.", "~/.config/systemd/user/bigmand.service\n~/.config/systemd/user/bigman-monitor.service\n~/.config/systemd/user/bigman-update.timer", "Undo removes them again.");
       case "package_policy": return plan("Disable automatic install scripts", "Write .npmrc", "Add ignore-scripts=true to this project's .npmrc so npm and pnpm do not run lifecycle scripts during install.", `Would update ${action.path}/.npmrc`, "Delete the added lines from .npmrc.");
-      case "accept_baseline": return plan("Accept startup baseline", "Accept", "Treat the 1 changed startup entries below as expected from now on. Accept them only if you know why they changed. Bigman refuses if anything changed since this report.", "Changed: /home/sam/.bashrc", "Bigman keeps the baseline this replaces; Undo puts it back.");
-      case "restore_previous_baseline": return plan("Restore the previous baseline", "Restore", "Put back the startup baseline that the last acceptance replaced.", "");
+      case "accept_baseline": {
+        const r = this.reports.find((x) => x.id === action.report);
+        const n = r?.findings.length ?? 0;
+        return plan("Mark the startup files as known", "Mark as known", `Mark these ${String(n)} startup entries as known, as they are now. Later comparisons show only what changes after this. It does not say they are trustworthy, and Bigman refuses if anything changed since this list was made.`, (r?.findings ?? []).map((f) => f.evidence.split("\n")[0]).join("\n"), this.baseline === null ? "Take back forgets this list, and the next comparison lists every startup file again." : "Bigman keeps the list this replaces; Take back puts it back.");
+      }
+      case "restore_previous_baseline": return plan("Take back the mark on startup files", "Take back", this.baselineBefore !== null ? "Put back the list of startup files that was marked as known before this one. Nothing on this computer changes." : "Forget the list of startup files marked as known, so the next comparison lists every startup file again for you to look through. Nothing on this computer changes.", "");
       case "approve_skill": {
         const item = this.skillItems.get(action.report)?.find((i) => i.key === action.key);
         const flagged = item?.findings.filter((f) => f.severity !== "info").length ?? 0;
         const high = item?.findings.find((f) => f.severity === "high");
         const more = high && flagged > 1 ? `, and ${String(flagged - 1)} more to review` : "";
-        const note = high ? ` It has a High finding, "${high.summary}"${more}; approving records that you read it and does not dismiss it.` : flagged ? ` It has ${String(flagged)} finding${flagged === 1 ? "" : "s"} to review; approving does not dismiss them.` : "";
-        return plan("Approve this version", "Approve", `Record this exact version of ${item?.name ?? "it"} as reviewed by you. Bigman reports it if any of its files change afterwards.${note}`, `${item?.root ?? ""}\nSHA-256 of its files: ${item?.hash ?? ""}\n\nFiles:\n${(item?.files ?? []).map((f) => `  ${f.path}  ${String(f.bytes)} bytes`).join("\n")}`, "Undo takes the approval back, restoring any earlier one.");
+        const note = high ? ` It has a High finding, "${high.summary}"${more}; marking it as known records that you read it and does not dismiss it.` : flagged ? ` It has ${String(flagged)} finding${flagged === 1 ? "" : "s"} to review; marking it as known does not dismiss them.` : "";
+        return { ...plan("Mark this version as known", "Mark as known", `Mark this exact version of ${item?.name ?? "it"} as known, as you read it. Bigman reports it if any of its files change afterwards. It is your record, not a verdict on it.${note}`, `${item?.root ?? ""}\nSHA-256 of its files: ${item?.hash ?? ""}\n\nFiles:\n${(item?.files ?? []).map((f) => `  ${f.path}  ${String(f.bytes)} bytes`).join("\n")}`, "Take the mark back at any time; an earlier mark is restored."), details_label: "What the mark records" };
       }
-      case "revoke_skill_approval": return plan("Take back the approval", "Take back", `Stop treating ${this.skills.find((i) => i.key === action.key)?.name ?? "this skill or plugin"} as reviewed. An earlier approval comes back if there was one; otherwise it is listed as not reviewed.`, action.key);
+      case "revoke_skill_approval": return plan("Take back the mark", "Take back", `Stop treating ${this.skills.find((i) => i.key === action.key)?.name ?? "this skill or plugin"} as known. An earlier mark comes back if there was one; otherwise it is listed as not marked as known.`, action.key);
       case "mark_known": {
         const item = this.runningItems.get(action.report)?.find((i) => i.key === action.key);
         if (item?.section === "disagreements") throw new Error("Rows where two views disagree cannot be marked as known.");
@@ -441,12 +571,18 @@ class MockDaemon {
       case "canary_helper": this.helperInstalled = !action.remove; this.lockAllowed &&= !action.remove; return done(action.remove ? "Reader identification is off." : "Reader identification is on.");
       case "create_hosted_canary": this.canaries = [...this.canaries, { id: id(), path: action.path, created: now(), kind: "hosted-url", responses: NO_RESPONSES }]; return done(`Shortcut saved at ${action.path}`);
       case "rehearse": return done("Rehearsal finished.", this.save(report({ id: id(), created: now(), kind: "Restricted installer rehearsal", subject: "install-tool.sh", findings: [{ rule: "trace.network", severity: "review", summary: "Execution attempted a network connection", evidence: 'connect(3, {sa_family=AF_INET, sin_port=htons(443), sin_addr=inet_addr("93.184.215.14")}, 16) = -1 ENETUNREACH', action: "The rehearsal has no external network. Review why the connection was attempted." }], coverage: { checked: ["Offline sandbox run", "strace"], notes: ["A rehearsal shows what the script tried in this one run, not what it would do elsewhere."], skipped: [] } })));
-      case "accept_baseline": return done("Baseline saved.", null, { kind: "restore_previous_baseline" });
+      case "accept_baseline": {
+        this.baselineBefore = this.baseline;
+        this.baseline = now();
+        // The daemon compares again on its next pass, against the list just marked.
+        setTimeout(() => this.save(startupReport("calm", id(), now())), 1_000 * this.speed);
+        return done("Marked as known. Later comparisons show only what changes after this.", null, { kind: "restore_previous_baseline" });
+      }
       case "approve_skill": {
         const item = this.skills.find((i) => i.key === action.key);
         if (!item) throw new Error("That skill or plugin is not in this report");
         this.skills = this.skills.map((i) => (i.key === action.key ? { ...i, status: "approved", approved_at: now(), changed: [] } : i));
-        return done(`${item.name} is approved as it is now.`, null, { kind: "revoke_skill_approval", key: action.key });
+        return done(`${item.name} is marked as known as it is now.`, null, { kind: "revoke_skill_approval", key: action.key });
       }
       case "mark_known": {
         const item = this.runningRows.find((i) => i.key === action.key);
@@ -484,14 +620,32 @@ class MockDaemon {
       case "revoke_skill_approval": {
         const item = this.skills.find((i) => i.key === action.key);
         this.skills = this.skills.map((i) => (i.key === action.key ? { ...i, status: "unreviewed", approved_at: null } : i));
-        return done(`${item?.name ?? "It"} is no longer approved.`);
+        return done(`${item?.name ?? "It"} is no longer marked as known.`);
       }
-      case "restore_previous_baseline": return done("The previous baseline is back.");
-      case "services": return done(action.remove ? "User services removed" : "The collector daemon, monitoring, daily scan and definition updates are enabled.", null, action.remove ? null : { kind: "services", remove: true });
+      case "restore_previous_baseline": {
+        if (this.baseline === null) throw new Error("The startup files are not marked as known, so there is nothing to take back");
+        const had = this.baselineBefore !== null;
+        this.baseline = this.baselineBefore;
+        this.baselineBefore = null;
+        return done(had ? "The list marked as known before is back." : "The startup files are no longer marked as known.");
+      }
+      case "services":
+        this.services = !action.remove;
+        return done(action.remove ? "The per-user services are removed. Background checks start when you open Bigman." : "The per-user services are installed: background checks start when you log in.", null, action.remove ? null : { kind: "services", remove: true });
       case "receipt_hook": this.hook = !action.remove; return done(action.remove ? "Removed the hook. dnf no longer asks Bigman before a transaction." : "Installed the hook. Before each transaction dnf now shows the receipt in Bigman and waits up to a minute for Continue or Abort.", null, action.remove ? null : { kind: "receipt_hook", remove: true });
       case "journal_access": return done(action.remove ? "You are no longer in systemd-journal." : "You are now in systemd-journal. Log out and back in; denials are collected from then on.", null, action.remove ? null : { kind: "journal_access", remove: true });
       case "open_container": return done("A terminal window is open (konsole). The container starts there; Podman may first download the image. Leaving the shell deletes the container and the copy.");
       case "package_policy": return done(`Updated ${action.path}/.npmrc. npm and pnpm no longer run lifecycle scripts during install there.`);
+      case "install_tool": {
+        this.installed.add(action.tool);
+        // The daemon downloads signatures on its next pass once ClamAV is there.
+        if (action.tool === "clamav" && !this.signatures) {
+          setTimeout(() => {
+            this.signatures = { updated: now(), location: "/home/sam/.local/share/bigman/signatures", stale: false };
+          }, 3_000 * this.speed);
+        }
+        return done(`Installed ${action.tool} from your distribution's repositories.`);
+      }
       default: return done("Done.");
     }
   }
@@ -536,7 +690,7 @@ class MockDaemon {
       case "status": {
         const value = statusScenarios[this.scenario] ?? statusScenarios.findings;
         if (!value) throw new Error("missing fixture");
-        return { type: "status", value: { ...value, monitor: this.monitor ? value.monitor : null, monitor_expected: this.canaries.length > 0 && (this.monitor || value.monitor_expected), receipt_hook: this.hook ? "/etc/dnf/libdnf5-plugins/actions.d/bigman-preview.actions" : null } };
+        return { type: "status", value: { ...value, services: this.services, signatures: this.signatures, tools: value.tools.map((t) => (t.name === "clamscan" || t.name === "freshclam") && this.installed.has("clamav") ? { ...t, available: true } : t), monitor: this.monitor ? value.monitor : null, monitor_expected: this.canaries.length > 0 && (this.monitor || value.monitor_expected), receipt_hook: this.hook ? "/etc/dnf/libdnf5-plugins/actions.d/bigman-preview.actions" : null } };
       }
       case "doctor": return r(await this.check(token, 1_200, checkup, "Security checkup", "Local Linux workstation"));
       case "hardening": await sleep(400 * this.speed); return { type: "hardening", value: this.hardening.review() };
@@ -551,7 +705,7 @@ class MockDaemon {
         this.items.set(scan.id, []);
         return scan;
       }, "File scan", request.path));
-      case "update_signatures": return r(await this.check(token, 1_500, () => report({ id: id(), created: now(), kind: "Signature update", subject: "Private ClamAV definitions", coverage: { checked: ["freshclam"], notes: ["Uses a private signature directory; existing system updater configuration is preserved."], skipped: [] } }), "Signature update", "Private ClamAV definitions"));
+      case "update_signatures": return r(await this.check(token, 1_500, () => (this.signatures = { updated: now(), location: "/home/sam/.local/share/bigman/signatures", stale: false }, report({ id: id(), created: now(), kind: "Signature update", subject: "Private ClamAV definitions", coverage: { checked: ["freshclam"], notes: ["Uses a private signature directory; existing system updater configuration is preserved."], skipped: [] } })), "Signature update", "Private ClamAV definitions"));
       case "pdf": return r(await this.check(token, 900, () => report({ id: id(), created: now(), kind: "PDF triage", subject: request.path, coverage: { checked: ["PDF structure"], notes: ["Deterministic PDF triage. Parsing never runs document actions."], skipped: [] }, findings: [{ rule: "pdf.structure", severity: "info", summary: "External link", evidence: "/URI: 3 raw/escaped-name occurrences", action: "Review the destinations before following them." }] }), "PDF triage", request.path));
       case "inspect_any": {
         // The same order as core's route.rs: URLs, lockfiles, packages, PDFs, package files, launchers, archives, folders.
@@ -637,21 +791,15 @@ class MockDaemon {
       case "quarantined": return { type: "quarantined", value: this.quarantine };
       case "canaries": return { type: "canaries", value: { canaries: this.canaries, monitor: this.monitor ? { updated: now() - 2, pid: 4121, watched: this.canaries.length, configured: this.canaries.length, errors: [], watched_ids: this.canaries.map((c) => c.id), helper: { connected: this.helperInstalled, watched_ids: this.helperInstalled ? this.canaries.map((c) => c.id) : [], errors: [] } } : null, default_path: "/home/sam/Documents/backup-access.env", helper_installed: this.helperInstalled, lock_unavailable: null, lock_warning: this.helperInstalled ? "You are this computer's only administrator. Unless root has a password of its own, unlocking the account then means starting the computer from a rescue system." : null, lock_allowed: this.lockAllowed } };
       case "canary_log": return { type: "canary_log", value: this.canaryLogs.get(request.id) ?? [] };
-      case "tool_groups": return { type: "tool_groups", value: [
-        { id: "clamav", label: "ClamAV", purpose: "Known-malware file scanning and signature updates", installed: this.scenario !== "empty" },
-        { id: "shellcheck", label: "ShellCheck", purpose: "Shell correctness checks during installer inspection", installed: this.scenario === "calm" },
-        { id: "sandbox", label: "Bubblewrap and strace", purpose: "Offline installer rehearsal and isolated PDF parsing", installed: this.scenario !== "empty" },
-        { id: "pdf", label: "Poppler utilities", purpose: "PDF metadata and link extraction", installed: true },
-        { id: "container", label: "Podman", purpose: "Disposable containers for untrusted projects", installed: this.scenario !== "empty" },
-        { id: "lynis", label: "Lynis", purpose: "System hardening audit", installed: false },
-        { id: "firewall", label: "OpenSnitch", purpose: "Application firewall", installed: false },
-      ] };
+      case "tool_groups": return { type: "tool_groups", value: this.toolGroups() };
       case "rules": return { type: "rules", value: rules as RuleInfo[] };
       case "open_tool": return { type: "done", value: { message: "Opened.", report: null, undo: null } };
       case "events": return { type: "events", value: this.events.filter((e) => e.at >= request.since && (request.until === null || e.at <= request.until) && (request.sources.length === 0 || request.sources.includes(e.source))).slice(-request.limit).reverse() };
       case "attention":
       case "reconcile": return { type: "attention", value: this.attention() };
       case "open_items": return { type: "open_items", value: this.openItems() };
+      case "decisions": return { type: "decisions", value: this.decisions(request.limit) };
+      case "readiness": return { type: "readiness", value: this.readiness() };
       case "close_item":
       case "reopen_item": {
         const id = itemId(request);

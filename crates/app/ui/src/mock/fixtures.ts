@@ -83,7 +83,7 @@ export const statusScenarios: Record<string, ProtectionStatus> = {
     receipt_hook: null,
     services: false,
     tools: tools(["lynis", "osv-scanner", "osqueryi", "yr", "pdfid.py", "pdf-parser.py"]),
-    signatures: { updated: days(5), location: "/var/lib/clamav", stale: true },
+    signatures: { updated: minutes(300), location: "/home/sam/.local/share/bigman/signatures", stale: false },
     monitor_expected: true,
     monitor: {
       updated: NOW - 2,
@@ -121,7 +121,8 @@ export const statusScenarios: Record<string, ProtectionStatus> = {
     receipt_hook: null,
     services: false,
     tools: tools(["shellcheck", "strace"]),
-    signatures: { updated: minutes(600), location: "/var/lib/clamav", stale: false },
+    // The daily download has been failing: signatures are older than the threshold.
+    signatures: { updated: days(5), location: "/home/sam/.local/share/bigman/signatures", stale: true },
     // Canaries are set up here and the monitor is not running.
     monitor_expected: true,
     monitor: null,
@@ -197,4 +198,59 @@ export function history(scenario: string): Report[] {
     { ...(latestScan ?? scans[0]), created: at(42) } as Report,
     ...scans.slice(1),
   ];
+}
+
+const STARTUP_NOTE =
+  "Records content, mode, owner and file capabilities of startup, scheduling, login, PAM, loader, kernel-module, udev, SSH, name-resolution and desktop-handler files. A list marked as known is what was there, not proof of trust; it does not identify the writer.";
+
+/** A startup-file comparison as the daemon's schedule leaves it, per scenario. */
+export function startupReport(scenario: string, id: string, created: number): Report {
+  const entry = (path: string, category: string, owner: string) => ({
+    rule: "persistence.initial",
+    severity: "info" as const,
+    summary: `Recorded: ${category}`,
+    evidence: `${path}\n${category}\n${owner}\nmode 0644, owner 0:0`,
+    action: "Look through it before you mark the list as known.",
+  });
+  const base = {
+    id,
+    created,
+    kind: "Persistence changes",
+    subject: "Startup and system configuration",
+    sha256: "be520ca2629ea1612ce896eed9204eea4b15eee54f3ea2ffeb232fd4f28ad779",
+    details: "",
+    errors: [] as string[],
+  };
+  const checked = ["Startup and configuration files", "Package attribution (rpm)"];
+  if (scenario === "calm") {
+    return { ...base, findings: [], coverage: { checked, notes: [STARTUP_NOTE], skipped: [] } };
+  }
+  if (scenario === "incomplete") {
+    return {
+      ...base,
+      findings: [],
+      errors: ["/etc/sudoers.d: permission denied"],
+      coverage: { checked, notes: [STARTUP_NOTE], skipped: [{ what: "/etc/sudoers.d", why: "permission_denied", detail: "Readable only by root; needs the optional helper." }] },
+    };
+  }
+  return {
+    ...base,
+    findings: [
+      {
+        rule: "persistence.shadowed-command",
+        severity: "review",
+        summary: "~/.local/bin/sudo would run instead of /usr/bin/sudo",
+        evidence: "/home/sam/.local/bin/sudo\nprograms on your PATH\nNot owned by any package\nmode 0755, owner 1000:1000",
+        action: "A command in your own folders that has the name of a system one runs in its place. Remove it unless you put it there on purpose.",
+      },
+      entry("/etc/systemd/system/multi-user.target.wants/sshd.service", "systemd unit", "Owned by openssh-server-10.0p1-5.fc44, matches the package"),
+      entry("/home/sam/.config/autostart/nextcloud.desktop", "autostart entry", "Not owned by any package"),
+      entry("/home/sam/.bashrc", "shell profile or environment", "Not owned by any package"),
+      entry("/etc/pam.d/sudo", "PAM authentication", "Owned by sudo-1.9.17-10.p2.fc44 (a configuration file), matches the package"),
+      entry("/etc/cron.daily/logrotate", "cron job", "Owned by logrotate-3.22.0-4.fc44, matches the package"),
+      entry("/home/sam/.ssh/authorized_keys", "SSH keys that can log in", "Not owned by any package"),
+      entry("/etc/ld.so.conf.d/pipewire-jack-x86_64.conf", "loader configuration", "Owned by pipewire-jack-audio-connection-kit-libs-1.4.9-1.fc44, matches the package"),
+    ],
+    coverage: { checked, notes: [STARTUP_NOTE, "Nothing is marked as known yet. Look through this list before you mark it as known."], skipped: [] },
+  };
 }

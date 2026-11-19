@@ -66,7 +66,7 @@ describe("Activity timeline", () => {
     expect(await screen.findByRole("option", { name: /Read the PDF \/home\/sam\/Downloads\/statement\.pdf/ })).toBeInTheDocument();
   });
 
-  it("filters to entries to review, and Mark as reviewed closes one with Undo", async () => {
+  it("filters to entries to review, and Mark as reviewed closes one with Take back", async () => {
     const { user } = renderWithDaemon(
       <>
         <Live />
@@ -83,7 +83,7 @@ describe("Activity timeline", () => {
     await user.click(within(panel).getByRole("button", { name: "Mark as reviewed" }));
     expect(await screen.findByText("Marked as reviewed.")).toBeInTheDocument();
     await waitFor(() => expect(toReview).toHaveTextContent("9"));
-    await user.click(screen.getByRole("button", { name: "Undo" }));
+    await user.click(screen.getByRole("button", { name: "Take back" }));
     await waitFor(() => expect(toReview).toHaveTextContent("10"));
   });
 

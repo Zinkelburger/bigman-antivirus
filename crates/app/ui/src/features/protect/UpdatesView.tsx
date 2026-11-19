@@ -1,4 +1,4 @@
-import { ActionButton, CheckStatus, Disclosure, LastResult } from "@/design";
+import { CheckStatus, Disclosure, LastResult, ScheduleLine } from "@/design";
 import { useCheck, useHistory } from "@/ipc";
 
 const HOW = (
@@ -13,10 +13,10 @@ const HOW = (
 export function UpdatesView() {
   const check = useCheck();
   const last = useHistory().data?.find((r) => r.kind === "Security updates");
-  const run = (refresh: boolean) => check.mutate({ type: "advisories", refresh, offline: false });
+  const run = () => check.mutate({ type: "advisories", refresh: false, offline: false });
   return (
     <div className="flex flex-col gap-5">
-      {!check.data && !check.isPending && <LastResult report={last} empty="Security updates have not been checked yet." />}
+      {!check.data && !check.isPending && <LastResult report={last} empty="Bigman has not checked for security updates yet." />}
       <section aria-label="Security updates" className="flex flex-col gap-3">
         {last || check.data ? (
           <div className="max-w-[56ch] text-small text-ink-muted">
@@ -27,15 +27,7 @@ export function UpdatesView() {
         ) : (
           <p className="m-0 max-w-[56ch] text-ink-muted">{HOW}</p>
         )}
-        <div className="flex flex-wrap items-center gap-2">
-          <ActionButton variant="primary" disabled={check.isPending} onClick={() => run(false)}>
-            Check for updates
-          </ActionButton>
-          <ActionButton variant="quiet" disabled={check.isPending} onClick={() => run(true)}>
-            Re-download security data
-          </ActionButton>
-          <span className="text-small text-ink-muted">Bigman also checks daily and after package changes.</span>
-        </div>
+        <ScheduleLine name="updates" ranAt={(check.data ?? last)?.created} busy={check.isPending} onCheck={run} />
       </section>
       <CheckStatus check={check} running="Checking for security updates" detail="Reading installed packages and the distribution's security data." />
       <PackageSources />
@@ -57,12 +49,8 @@ function PackageSources() {
         reads their configuration for skipped signature checks, plain HTTP, keys trusted too widely and third-party
         sources that outrank your distribution. No repository is contacted.
       </p>
-      {!check.data && !check.isPending && <LastResult report={last} empty="Package sources have not been checked yet." />}
-      <div>
-        <ActionButton disabled={check.isPending} onClick={() => check.mutate({ type: "package_sources" })}>
-          Check package sources
-        </ActionButton>
-      </div>
+      {!check.data && !check.isPending && <LastResult report={last} empty="Bigman has not read your package sources yet." />}
+      <ScheduleLine name="package_sources" ranAt={(check.data ?? last)?.created} busy={check.isPending} onCheck={() => check.mutate({ type: "package_sources" })} />
       <CheckStatus check={check} running="Reading package-source configuration" />
     </section>
   );

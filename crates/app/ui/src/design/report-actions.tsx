@@ -4,6 +4,8 @@ import { useState } from "react";
 import type { Quarantined, Report, ScanItem } from "@/ipc";
 import { useQuarantined, useScanItems, useToolGroups } from "@/ipc";
 import { ActionDialog } from "./action";
+import { ActionButton } from "./components/ActionButton";
+import { useNavigate } from "./navigate";
 import { Disclosure } from "./components/Disclosure";
 import { EvidenceBlock } from "./components/EvidenceBlock";
 import { KeyValue } from "./components/KeyValue";
@@ -12,7 +14,7 @@ import { Toggle } from "./components/Toggle";
 import { plural } from "./format";
 
 /** The quarantine entry holding this scanned file, if it is still in quarantine. */
-/** What to look at before accepting a startup-files baseline: the rated entries first. */
+/** What to look at before marking the startup files as known: the rated entries first. */
 function BaselineAdvice({ report }: { report: Report }) {
   const high = report.findings.filter((f) => f.severity === "high").length;
   const review = report.findings.filter((f) => f.severity === "review").length;
@@ -28,7 +30,7 @@ function BaselineAdvice({ report }: { report: Report }) {
   return (
     <p className="m-0 max-w-[56ch] text-ink">
       {plural(high + review, "entry")} {high + review === 1 ? "is" : "are"} rated {rated}. Read {high + review === 1 ? "it" : "them"}{" "}
-      above before you accept. If you do not recognise one, search its name, or ask whoever set up this computer.
+      above before you mark the list as known. If you do not recognise one, search its name, or ask whoever set up this computer.
     </p>
   );
 }
@@ -38,7 +40,7 @@ export function heldIn(quarantine: readonly Quarantined[] | undefined, item: Sca
 }
 
 /** Files a scan flagged, each with its own previewed quarantine, or restore once quarantined. */
-function FlaggedFiles({ report }: { report: string }) {
+export function FlaggedFiles({ report }: { report: string }) {
   const items = useScanItems(report);
   const quarantine = useQuarantined();
   const flagged = (items.data ?? []).map((item, index) => ({ item, index })).filter(({ item }) => item.detected);
@@ -148,6 +150,7 @@ function OpenInContainer({ report, subject }: { report: Report; subject: "folder
   const [port, setPort] = useState("");
   const parsed = parsePort(port);
   const podman = tools.data?.find((t) => t.id === "container");
+  const openSetup = useNavigate((n) => n.openSetup);
   return (
     <section aria-label="Run it in a disposable container" className="flex max-w-[56ch] flex-col gap-3">
       <div className="flex flex-col gap-1">
@@ -160,8 +163,8 @@ function OpenInContainer({ report, subject }: { report: Report; subject: "folder
       </div>
       {podman && !podman.installed ? (
         <div className="flex flex-wrap items-center gap-3">
-          <span className="text-small text-ink-muted">This needs Podman, which is not installed.</span>
-          <ActionDialog action={{ kind: "install_tool", tool: "container" }} label="Install Podman…" />
+          <span className="text-small text-ink-muted">This needs Podman, which is not installed. Bigman&apos;s tools are installed from Setup.</span>
+          <ActionButton onClick={openSetup}>Open Setup</ActionButton>
         </div>
       ) : (
         <>
@@ -269,19 +272,19 @@ function KindFollowUp({ report }: { report: Report }) {
       ) : null;
     case "AI skills and plugins":
       // Reviewed one at a time, with their files, in Protect > AI skills.
-      return <p className="m-0 max-w-[56ch] text-ink-muted">Read and approve each one in Protect › AI skills.</p>;
+      return <p className="m-0 max-w-[56ch] text-ink-muted">Read each one and mark it as known in Protect › AI skills.</p>;
     case "Skill check":
       return report.details ? <SkillSource report={report} /> : null;
     case "Persistence changes":
       return report.errors.length === 0 ? (
         <section className="flex flex-col gap-2">
           <p className="m-0 max-w-[56ch] text-ink-muted">
-            Accepting records this list as the starting point, so the next comparison shows only what changed after it.
-            It does not mark anything as trustworthy.
+            Marking them as known records this list as it is now, so the next comparison shows only what changes after it.
+            It does not say anything in it is trustworthy, and you can take it back.
           </p>
           <BaselineAdvice report={report} />
           <div>
-            <ActionDialog action={{ kind: "accept_baseline", report: report.id }} label="Accept as baseline…" />
+            <ActionDialog action={{ kind: "accept_baseline", report: report.id }} label="Mark as known…" />
           </div>
         </section>
       ) : null;

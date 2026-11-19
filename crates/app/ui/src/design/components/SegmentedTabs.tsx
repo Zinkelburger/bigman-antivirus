@@ -2,7 +2,12 @@ import { useId, useRef, type KeyboardEvent } from "react";
 
 interface SegmentedTabsProps<T extends string> {
   label: string;
-  tabs: readonly { id: T; label: string; count?: number | undefined }[];
+  /**
+   * `group` names the question a run of tabs answers ("To review", "Records
+   * and tools"); a new group starts with its name and a rule before it.
+   * `count` is how many entries to review the view holds.
+   */
+  tabs: readonly { id: T; label: string; count?: number | undefined; group?: string | undefined }[];
   active: T;
   onSelect: (id: T) => void;
 }
@@ -25,30 +30,48 @@ export function SegmentedTabs<T extends string>({ label, tabs, active, onSelect 
       refs.current[next]?.focus();
     }
   };
+  const tab = (t: (typeof tabs)[number], i: number) => {
+    const selected = t.id === active;
+    return (
+      <button
+        key={t.id}
+        ref={(el) => {
+          refs.current[i] = el;
+        }}
+        id={`${base}-${t.id}`}
+        type="button"
+        role="tab"
+        aria-selected={selected}
+        aria-label={t.count ? `${t.label}, ${String(t.count)} to review` : undefined}
+        tabIndex={selected ? 0 : -1}
+        onClick={() => onSelect(t.id)}
+        onKeyDown={(e) => onKeyDown(e, i)}
+        className={`-mb-px inline-flex h-10 cursor-pointer items-center gap-1.5 whitespace-nowrap border-b-2 px-2 text-body min-[1100px]:px-3 transition-colors duration-150 ${selected ? "border-ink font-semibold text-ink" : "border-transparent text-ink-muted hover:text-ink"}`}
+      >
+        {t.label}
+        {t.count ? <span className="text-small text-ink-muted">{t.count}</span> : null}
+      </button>
+    );
+  };
+  // Grouped tabs sit one group to a row, each row named by the question it answers.
+  const groups = [...new Set(tabs.map((t) => t.group))];
+  if (groups.length < 2) {
+    return (
+      <div role="tablist" aria-label={label} className="flex gap-1 border-b border-rule px-6">
+        {tabs.map(tab)}
+      </div>
+    );
+  }
   return (
-    <div role="tablist" aria-label={label} className="flex gap-1 border-b border-rule px-6">
-      {tabs.map((tab, i) => {
-        const selected = tab.id === active;
-        return (
-          <button
-            key={tab.id}
-            ref={(el) => {
-              refs.current[i] = el;
-            }}
-            id={`${base}-${tab.id}`}
-            type="button"
-            role="tab"
-            aria-selected={selected}
-            tabIndex={selected ? 0 : -1}
-            onClick={() => onSelect(tab.id)}
-            onKeyDown={(e) => onKeyDown(e, i)}
-            className={`-mb-px inline-flex h-10 cursor-pointer items-center gap-1.5 whitespace-nowrap border-b-2 px-2 text-body min-[1100px]:px-3 transition-colors duration-150 ${selected ? "border-ink font-semibold text-ink" : "border-transparent text-ink-muted hover:text-ink"}`}
-          >
-            {tab.label}
-            {tab.count ? <span className="text-small text-ink-muted">{tab.count}</span> : null}
-          </button>
-        );
-      })}
+    <div role="tablist" aria-label={label} className="flex flex-col border-b border-rule px-6">
+      {groups.map((g, row) => (
+        <div key={g ?? row} role="presentation" className={`flex items-end gap-1 ${row > 0 ? "border-t border-rule" : ""}`}>
+          <span aria-hidden className="flex h-10 w-32 shrink-0 items-center text-small text-ink-muted">
+            {g}
+          </span>
+          {tabs.map((t, i) => (t.group === g ? tab(t, i) : null))}
+        </div>
+      ))}
     </div>
   );
 }

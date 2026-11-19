@@ -38,6 +38,7 @@ export { Timeline } from "./components/Timeline";
 export { Toast, Toaster, useToasts, type ToastAction } from "./components/Toast";
 export { Toggle } from "./components/Toggle";
 export { useDrilldown, type Panel } from "./drilldown";
+export { useNavigate, type Navigate } from "./navigate";
 export * from "./format";
 export { fold, layout, type Occurrence, type TimelineEntry } from "./timeline";
 export { applyTheme, storedTheme, type ThemeChoice } from "./theme";
@@ -71,12 +72,24 @@ export {
   placeOf,
   sameItem,
   useOpenItemFor,
+  VERB_LABEL,
   type DecisionPlace,
   type OnDecide,
 } from "./attention";
 export { ReceiptById, ReceiptPanel, receiptResult } from "./receipt";
 export { TransactionPreviewHost, usePreviews, WaitingIndicator } from "./transaction-preview";
-export { heldIn } from "./report-actions";
+export { FlaggedFiles, heldIn } from "./report-actions";
 export { hardeningSummary, type HardeningSummary } from "./hardening";
 export { LastResult } from "./last-result";
 export { SourceGapLine, SourceRemedy } from "./source-gap";
+export {
+  readinessItems,
+  readinessLeft,
+  ReadyDetail,
+  ScheduleLine,
+  scheduledCheck,
+  useLatestStartup,
+  type ReadyId,
+  type ReadyItem,
+  type ReadyNavigation,
+} from "./readiness";

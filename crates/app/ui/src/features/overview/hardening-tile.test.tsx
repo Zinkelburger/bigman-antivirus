@@ -7,7 +7,7 @@ import { OverviewPage } from "./OverviewPage";
 describe("Overview's Hardening tile", () => {
   it("shows on Overview as a tile that opens Protect > Hardening", async () => {
     useShell.setState({ tab: "overview" });
-    useShell.setState({ protectView: "scans" });
+    useShell.setState({ protectView: "running" });
     const { user } = renderWithDaemon(<OverviewPage />);
     // The tile counts the way the view does: three to review, two optional.
     const tile = await screen.findByRole("button", { name: /Hardening.*3 to review/ });

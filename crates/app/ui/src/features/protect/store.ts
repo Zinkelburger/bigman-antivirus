@@ -3,9 +3,12 @@ import { useShell, type ProtectView } from "@/shell/store";
 
 export type { ProtectView };
 
-/** The open sub-view, kept in the shell store so other tabs can open one. */
-export function useProtectView() {
-  const view = useShell((s) => s.protectView);
+/**
+ * The open sub-view, kept in the shell store so other tabs can open one. Until
+ * one is chosen it is `fallback`: the first view with entries to review.
+ */
+export function useProtectView(fallback: ProtectView) {
+  const view = useShell((s) => s.protectView) ?? fallback;
   const setView = useShell((s) => s.setProtectView);
   return { view, setView };
 }

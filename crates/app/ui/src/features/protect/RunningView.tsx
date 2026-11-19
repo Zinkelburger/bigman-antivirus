@@ -19,6 +19,7 @@ import {
   nowSeconds,
   ProgressRow,
   reportStatus,
+  ScheduleLine,
   SearchField,
   SEVERITY_RANK,
   SeverityBadge,
@@ -37,7 +38,7 @@ const SECTION: Record<RunningItem["section"], string> = {
   programs: "Programs",
   kernel: "Kernel",
   network: "Packet access",
-  watches: "Watched files",
+  watches: "Folder watchers",
 };
 
 const STANDING_ORDER: Record<RunningItem["standing"], number> = { changed: 0, new: 1, known: 2 };
@@ -215,7 +216,7 @@ function RunningDetail({ itemKey }: { itemKey: string }) {
           <Facts id="running-moving" heading="Not part of a mark" facts={item.facts.filter((f) => !f.pinned)} />
         </>
       ) : (
-        <Facts id="running-details" heading="Details" facts={item.facts} />
+        <Facts id="running-details" heading="What was seen" facts={item.facts} />
       )}
 
       {/* Always in view: the panel is longer than the window at its smallest. */}
@@ -224,7 +225,7 @@ function RunningDetail({ itemKey }: { itemKey: string }) {
           <>
             {/* Never disabled, so focus stays here while it runs; a second press waits for the first. */}
             <ActionButton variant="secondary" aria-describedby="running-unmarkable" onClick={() => !recheck.isPending && after()}>
-              Check again
+              Check now
             </ActionButton>
             <p id="running-unmarkable" className="m-0 max-w-[56ch] basis-full text-pretty text-small text-ink-muted">
               Ordinary programs do not make two of the kernel's answers differ, so this row stays listed until it goes away. Checking again rules out a
@@ -330,20 +331,11 @@ export function RunningView() {
           </Disclosure>
         ) : (
           <>
-            <p className="m-0 text-body text-ink-muted">The running system has not been checked yet.</p>
+            <h2 className="m-0 text-body font-semibold text-ink">Bigman has not checked the running system yet</h2>
             <How muted={false} />
           </>
         )}
-        <div className="flex flex-wrap items-center gap-2">
-          <ActionButton variant={report ? "secondary" : "primary"} disabled={pending} onClick={recheck}>
-            {report ? "Check again" : "Check the running system"}
-          </ActionButton>
-          {report && (
-            <span className="text-small text-ink-muted">
-              Checked {ago(report.created, now)}. Bigman also checks every ten minutes while it runs in the background.
-            </span>
-          )}
-        </div>
+        <ScheduleLine name="running" ranAt={report?.created} busy={pending} onCheck={recheck} />
       </section>
 
       {pending && (

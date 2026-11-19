@@ -29,7 +29,7 @@ describe("Transaction preview", () => {
     // Hiding keeps it waiting; the status strip reopens it.
     await user.click(within(dialog).getByRole("button", { name: "Hide" }));
     expect(screen.queryByRole("dialog")).toBeNull();
-    await user.click(await screen.findByRole("button", { name: "Open" }));
+    await user.click(await screen.findByRole("button", { name: "Show it" }));
     const reopened = await screen.findByRole("dialog", { name: "A package change is waiting" });
     expect(within(reopened).getAllByText("receipt.hook.sensitive_path").length).toBeGreaterThan(0);
     expect(within(reopened).getByText("An install script writes to a startup or authentication path", { selector: "span" })).toBeInTheDocument();

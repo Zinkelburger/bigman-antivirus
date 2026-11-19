@@ -1,9 +1,8 @@
-// What the daemon does without being asked, each with its switch: the Downloads
-// and project watches and the daily updates check. Setup and the first-run note
-// on Overview show the same switches. A switch the organization's policy sets
-// is shown in its real state, disabled, with LOCKED_NOTE; the first-run note
-// leaves it out instead of offering it.
-import { usePolicy, useLocked, usePreferences, useSetPreferences, type Preferences } from "@/ipc";
+// What the daemon does without being asked that can be turned off, each with
+// its switch: the Downloads and project watches and the two daily downloads
+// (security data and malware signatures). Setup shows them. A switch the
+// organization's policy sets is shown as its state, with LOCKED_NOTE.
+import { useLocked, usePreferences, useSetPreferences, type Preferences } from "@/ipc";
 import { IncompleteNotice } from "./components/IncompleteNotice";
 import { Skeleton } from "./components/Skeleton";
 import { Toggle } from "./components/Toggle";
@@ -16,7 +15,7 @@ export const SWITCHES: readonly { key: keyof Preferences; label: string; descrip
     key: "watch_downloads",
     label: "Check new downloads",
     description:
-      "Each new file in Downloads is checked once it finishes downloading. It is only read: nothing is moved, deleted or opened. When off, check a file yourself from Inspect.",
+      "Each new file in Downloads is checked once it finishes downloading, and the files already there are scanned once when the first malware signatures arrive. It is only read: nothing is moved, deleted or opened. When off, check a file yourself from Inspect.",
   },
   {
     key: "watch_projects",
@@ -30,27 +29,26 @@ export const SWITCHES: readonly { key: keyof Preferences; label: string; descrip
     description:
       "Once a day and two minutes after package changes. Downloads your distribution's security data and CISA's list of exploited vulnerabilities; no package list is sent. When off, check from Protect › Updates.",
   },
+  {
+    key: "update_signatures",
+    label: "Update malware signatures",
+    description:
+      "Once a day, once ClamAV is installed. Downloads ClamAV's public signature files into Bigman's private folder; nothing is sent. When off, download them yourself from Setup › Bigman's readiness.",
+  },
 ];
 
-function joined(words: string[]): string {
-  return words.length < 2 ? (words[0] ?? "") : `${words.slice(0, -1).join(", ")} and ${words[words.length - 1] ?? ""}`;
-}
-
-export function AutomaticChecks({ disabled, hideLocked = false }: { disabled: boolean; hideLocked?: boolean }) {
+export function AutomaticChecks({ disabled }: { disabled: boolean }) {
   const prefs = usePreferences();
   const save = useSetPreferences();
-  const policy = usePolicy();
   const locked = useLocked();
   if (disabled) return <p className="m-0 text-small text-ink-muted">Shown once background checks are running.</p>;
   if (prefs.isPending || locked === null) return <Skeleton shape="rows" count={3} />;
   if (prefs.isError) return <IncompleteNotice title="These settings could not be loaded" errors={[prefs.error.message]} />;
   const current = prefs.data;
   const isLocked = (key: keyof Preferences) => locked.has(`checks.${key}`);
-  const shown = hideLocked ? SWITCHES.filter((s) => !isLocked(s.key)) : SWITCHES;
-  const left = SWITCHES.filter((s) => hideLocked && isLocked(s.key)).map((s) => `${s.label} (${current[s.key] ? "on" : "off"})`);
   return (
     <div className="flex max-w-[40rem] flex-col gap-3">
-      {shown.map((s) => (
+      {SWITCHES.map((s) => (
         <Toggle
           key={s.key}
           label={s.label}
@@ -61,13 +59,6 @@ export function AutomaticChecks({ disabled, hideLocked = false }: { disabled: bo
           onChange={(checked) => save.mutate({ ...current, [s.key]: checked })}
         />
       ))}
-      {hideLocked && (policy.data?.managed || left.length > 0) && (
-        <p className="m-0 max-w-[56ch] text-small text-ink-muted">
-          Your organization manages Bigman on this computer
-          {left.length > 0 ? `. It set ${joined(left)}, so ${left.length === 1 ? "that is" : "those are"} not offered here` : ""}. Setup
-          › Managed by your organization says what it fixes and what is sent.
-        </p>
-      )}
       {save.isError && <IncompleteNotice title="The change was not saved" errors={[save.error.message]} />}
     </div>
   );

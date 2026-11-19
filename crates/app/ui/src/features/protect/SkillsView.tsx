@@ -1,6 +1,6 @@
 // Protect > AI skills: every skill and plugin Claude Code, OpenCode and Codex
-// load, what each runs without asking, and the version you approved. Approval
-// records the exact files read; a later change to any of them is flagged.
+// load, what each runs without asking, and the version you marked as known.
+// A mark records the exact files read; a later change to any of them is flagged.
 import type { ColumnDef } from "@tanstack/react-table";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -22,6 +22,7 @@ import {
   plural,
   ProgressRow,
   reportStatus,
+  ScheduleLine,
   SearchField,
   SEVERITY_RANK,
   SeverityBadge,
@@ -50,11 +51,11 @@ function status(item: SkillItem, now: number): { line: string; detail: string | 
   const when = item.approved_at === null ? null : ago(item.approved_at, now);
   switch (item.status) {
     case "changed":
-      return { line: "Changed", detail: when ? `since you approved it ${when}` : "since you approved it" };
+      return { line: "Changed", detail: when ? `since you marked it as known ${when}` : "since you marked it as known" };
     case "approved":
-      return { line: "You approved it", detail: when };
+      return { line: "Marked as known", detail: when };
     case "unreviewed":
-      return { line: "You have not reviewed it", detail: null };
+      return { line: "Not marked as known yet", detail: null };
   }
 }
 
@@ -159,7 +160,7 @@ function fileGroups(item: SkillItem): FileTreeGroup[] {
   const changed = [...files.filter((f) => f.change), ...removed];
   const rest = files.filter((f) => !f.change);
   return [
-    ...(changed.length ? [{ category: "Changed since your approval", files: changed, open: true }] : []),
+    ...(changed.length ? [{ category: "Changed since you marked it", files: changed, open: true }] : []),
     { category: changed.length ? "Other files" : "Files", files: rest, open: !changed.length },
   ].filter((g) => g.files.length > 0);
 }
@@ -231,7 +232,7 @@ function SkillDetail({ itemKey }: { itemKey: string }) {
         </p>
         {item.status === "changed" && (
           <p className="m-0 max-w-[56ch] text-ink">
-            {plural(item.changed.length, "file")} changed since you approved it. Read {item.changed.length === 1 ? "it" : "them"} below
+            {plural(item.changed.length, "file")} changed since you marked it as known. Read {item.changed.length === 1 ? "it" : "them"} below
             before using it again.
           </p>
         )}
@@ -326,14 +327,14 @@ function SkillDetail({ itemKey }: { itemKey: string }) {
         {item.status !== "approved" && (
           <ActionDialog
             action={{ kind: "approve_skill", report: report.id, key: item.key }}
-            label={item.status === "changed" ? "Approve this version…" : "Approve…"}
+            label={item.status === "changed" ? "Mark this version as known…" : "Mark as known…"}
             // A High finding is something to read about, not a warning to clear.
             variant={high ? "secondary" : "primary"}
             onDone={after}
           />
         )}
         {item.approved_at !== null && (
-          <ActionDialog action={{ kind: "revoke_skill_approval", key: item.key }} label="Take back approval…" variant="quiet" onDone={after} />
+          <ActionDialog action={{ kind: "revoke_skill_approval", key: item.key }} label="Take back the mark…" variant="quiet" onDone={after} />
         )}
         <span role="status" className="text-small text-ink-muted">
           {recheck.isPending ? "Checking again…" : ""}
@@ -371,9 +372,9 @@ const HOW = (
   <>
     Skills and plugins for Claude Code, OpenCode and Codex can run commands, start servers and approve tools for the
     agent as soon as they load. Bigman reads each one as data and lists what it runs without asking and what its rules
-    find. Approve the version you read; if any of its files change afterwards, it is flagged here and in Activity.
-    Nothing in a skill is run, and the wording of its instructions is not judged, so an approval is your decision, not
-    a verdict on the skill.
+    find. Mark the version you read as known; if any of its files change afterwards, it is flagged here and in
+    Activity. Nothing in a skill is run, and the wording of its instructions is not judged, so marking one as known is
+    your decision, not a verdict on the skill.
   </>
 );
 
@@ -406,8 +407,8 @@ export function SkillsView() {
   const flagged = list.filter((i) => toReview(i).length > 0).length;
   const summary = [
     list.length === 1 ? "1 skill or plugin" : `${String(list.length)} skills and plugins`,
-    count("changed") ? `${String(count("changed"))} changed since you approved them` : null,
-    count("unreviewed") ? `${String(count("unreviewed"))} not reviewed` : null,
+    count("changed") ? `${String(count("changed"))} changed since you marked them as known` : null,
+    count("unreviewed") ? `${String(count("unreviewed"))} not marked as known yet` : null,
     flagged ? `${String(flagged)} with findings` : null,
   ]
     .filter(Boolean)
@@ -424,16 +425,11 @@ export function SkillsView() {
           </div>
         ) : (
           <>
-            <p className="m-0 text-body text-ink-muted">Skills and plugins have not been checked yet.</p>
+            <h2 className="m-0 text-body font-semibold text-ink">Bigman has not listed your AI skills and plugins yet</h2>
             <p className="m-0 max-w-[56ch] text-ink-muted">{HOW}</p>
           </>
         )}
-        <div className="flex flex-wrap items-center gap-2">
-          <ActionButton variant={report ? "secondary" : "primary"} disabled={pending} onClick={recheck}>
-            {report ? "Check again" : "Check skills and plugins"}
-          </ActionButton>
-          {report && <span className="text-small text-ink-muted">Checked {ago(report.created, now)}. Bigman also notices new and changed ones on its own.</span>}
-        </div>
+        <ScheduleLine name="skills" ranAt={report?.created} busy={pending} onCheck={recheck} />
       </section>
 
       {pending && (
@@ -473,7 +469,7 @@ export function SkillsView() {
               height={Math.min(520, 32 + list.length * 52)}
             />
           ) : (
-            <EmptyState action={<ActionButton onClick={recheck}>Check again</ActionButton>}>
+            <EmptyState action={<ActionButton onClick={recheck}>Check now</ActionButton>}>
               No skills, commands, subagents or plugins were found for Claude Code, OpenCode or Codex.
             </EmptyState>
           )}

@@ -55,8 +55,8 @@ describe("Entries to review", () => {
     expect(await screen.findByRole("heading", { name: "Findings to review: 9 entries, 4 rated High." })).toBeInTheDocument();
     expect(tab(/^Overview 9 to review/)).toBeInTheDocument();
 
-    // Undo puts it back everywhere.
-    await user.click(await screen.findByRole("button", { name: "Undo" }));
+    // Take back puts it back everywhere.
+    await user.click(await screen.findByRole("button", { name: "Take back" }));
     expect(await screen.findByRole("heading", { name: "Findings to review: 10 entries, 5 rated High." })).toBeInTheDocument();
     expect(tab(/^Overview 10 to review/)).toBeInTheDocument();
   });
@@ -69,28 +69,28 @@ describe("Entries to review", () => {
     await user.click(hardeningRow);
     expect(useShell.getState()).toMatchObject({ tab: "protect", protectView: "hardening" });
     const tabs = await screen.findByRole("tablist", { name: "Protect" });
-    expect(within(tabs).getByRole("tab", { name: "Hardening 3" })).toBeInTheDocument();
-    expect(within(tabs).getByRole("tab", { name: "Scans 1" })).toBeInTheDocument();
-    expect(within(tabs).getByRole("tab", { name: "Running 2" })).toBeInTheDocument();
-    expect(within(tabs).getByRole("tab", { name: "AI skills 1" })).toBeInTheDocument();
+    expect(within(tabs).getByRole("tab", { name: "Hardening, 3 to review" })).toBeInTheDocument();
+    expect(within(tabs).getByRole("tab", { name: "Files, 1 to review" })).toBeInTheDocument();
+    expect(within(tabs).getByRole("tab", { name: "Running, 2 to review" })).toBeInTheDocument();
+    expect(within(tabs).getByRole("tab", { name: "AI skills, 1 to review" })).toBeInTheDocument();
     expect(within(tabs).getByRole("tab", { name: "Updates" })).toBeInTheDocument();
 
     const panel = await screen.findByRole("dialog", { name: "Turn off the SSH server" });
     await user.click(within(panel).getByRole("button", { name: "Leave as it is…" }));
-    const dialog = await screen.findByRole("dialog", { name: "Stop suggesting: Turn off the SSH server" });
-    await user.click(within(dialog).getByRole("button", { name: "Stop suggesting" }));
+    const dialog = await screen.findByRole("dialog", { name: "Leave as it is: Turn off the SSH server" });
+    await user.click(within(dialog).getByRole("button", { name: "Leave as it is" }));
     expect(await within(dialog).findByText("Left as it is. Bigman no longer counts it.")).toBeInTheDocument();
     await user.click(within(dialog).getByRole("button", { name: "Close dialog" }));
-    await waitFor(() => expect(within(tabs).getByRole("tab", { name: "Hardening 2" })).toBeInTheDocument());
+    await waitFor(() => expect(within(tabs).getByRole("tab", { name: "Hardening, 2 to review" })).toBeInTheDocument());
     expect(tab(/^Overview 9 to review/)).toBeInTheDocument();
 
     // Taking the decision back reopens it.
-    await user.click(await within(panel).findByRole("button", { name: "Suggest again…" }));
-    const again = await screen.findByRole("dialog", { name: "Suggest again: Turn off the SSH server" });
-    await user.click(within(again).getByRole("button", { name: "Suggest again" }));
+    await user.click(await within(panel).findByRole("button", { name: "Take back…" }));
+    const again = await screen.findByRole("dialog", { name: "Take back: Turn off the SSH server" });
+    await user.click(within(again).getByRole("button", { name: "Take back" }));
     expect(await within(again).findByText("Bigman suggests it again.")).toBeInTheDocument();
     await user.click(within(again).getByRole("button", { name: "Close dialog" }));
-    await waitFor(() => expect(within(tabs).getByRole("tab", { name: "Hardening 3" })).toBeInTheDocument());
+    await waitFor(() => expect(within(tabs).getByRole("tab", { name: "Hardening, 3 to review" })).toBeInTheDocument());
     expect(tab(/^Overview 10 to review/)).toBeInTheDocument();
   });
 
@@ -98,8 +98,8 @@ describe("Entries to review", () => {
     useShell.setState({ tab: "protect", protectView: "running" });
     const { user } = renderApp();
     const tabs = await screen.findByRole("tablist", { name: "Protect" });
-    await waitFor(() => expect(within(tabs).getByRole("tab", { name: "Running 2" })).toBeInTheDocument());
-    await user.click(await screen.findByRole("button", { name: "Check the running system" }));
+    await waitFor(() => expect(within(tabs).getByRole("tab", { name: "Running, 2 to review" })).toBeInTheDocument());
+    await user.click(await screen.findByRole("button", { name: "Check now" }));
     const grid = await screen.findByRole("grid", { name: "Running system" });
     await user.click(within(grid).getByRole("row", { name: /agent is told whenever/ }));
     const panel = await screen.findByRole("dialog", { name: "agent is told whenever /home/sam/.ssh changes" });
@@ -108,7 +108,7 @@ describe("Entries to review", () => {
     await user.click(await within(dialog).findByRole("button", { name: "Mark as known" }));
     expect(await within(dialog).findByText(/^Marked as known:/)).toBeInTheDocument();
     await user.click(within(dialog).getByRole("button", { name: "Close dialog" }));
-    await waitFor(() => expect(within(tabs).getByRole("tab", { name: "Running 1" })).toBeInTheDocument());
+    await waitFor(() => expect(within(tabs).getByRole("tab", { name: "Running, 1 to review" })).toBeInTheDocument());
     expect(tab(/^Overview 9 to review/)).toBeInTheDocument();
 
     await user.click(await within(panel).findByRole("button", { name: "Take back the mark…" }));
@@ -116,7 +116,7 @@ describe("Entries to review", () => {
     await user.click(await within(back).findByRole("button", { name: "Take back" }));
     expect(await within(back).findByText(/^No longer marked as known:/)).toBeInTheDocument();
     await user.click(within(back).getByRole("button", { name: "Close dialog" }));
-    await waitFor(() => expect(within(tabs).getByRole("tab", { name: "Running 2" })).toBeInTheDocument());
+    await waitFor(() => expect(within(tabs).getByRole("tab", { name: "Running, 2 to review" })).toBeInTheDocument());
     expect(tab(/^Overview 10 to review/)).toBeInTheDocument();
   });
 
@@ -143,15 +143,15 @@ describe("Entries to review", () => {
 describe("Calm when set up", () => {
   it("says nothing about canaries to someone who never set one up", async () => {
     renderApp("empty");
-    expect((await screen.findAllByText("No signatures yet")).length).toBeGreaterThan(0);
+    expect(await screen.findByRole("button", { name: /^Readiness.*4 things left/ })).toBeInTheDocument();
     expect(screen.queryByText(/Canary files/)).not.toBeInTheDocument();
-    expect(await screen.findByRole("button", { name: /^Bigman's tools.*No signatures yet/ })).toBeInTheDocument();
   });
 
-  it("still says when canaries are set up and not watched", async () => {
-    renderApp("incomplete");
-    // In the status strip, and as the tools tile's one thing to do.
-    expect(await screen.findAllByText("Canary files not watched")).toHaveLength(2);
+  it("still says when canaries are set up and not watched, in Setup's one checklist", async () => {
+    const { user } = renderApp("incomplete");
+    await user.click(await screen.findByRole("button", { name: /things left to set up/ }));
+    expect(await screen.findByRole("heading", { name: "Canary files are watched (not done)" })).toBeInTheDocument();
+    expect(screen.getByText(/reads of your decoy files are not noticed/)).toBeInTheDocument();
   });
 
   it("counts the last scan's flagged files until they are in quarantine", async () => {

@@ -12,6 +12,7 @@ import {
   nowSeconds,
   plural,
   reportStatus,
+  ScheduleLine,
   SeverityBadge,
   Skeleton,
   StatusLine,
@@ -105,7 +106,7 @@ function SuggestionDetail({ id }: { id: string }) {
         <FixControl suggestion={s} variant="primary" />
         <ActionDialog
           action={{ kind: "keep_setting", id: s.id, keep: !s.kept }}
-          label={s.kept ? "Suggest again…" : "Leave as it is…"}
+          label={s.kept ? "Take back…" : "Leave as it is…"}
           variant="quiet"
         />
       </div>
@@ -163,18 +164,8 @@ export function HardeningView() {
   return (
     <div className="flex flex-col gap-5">
       <div className="flex flex-col gap-1">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          {line ? (
-            <p className="m-0 text-body font-semibold text-ink">
-              {line} <span className="font-normal text-ink-muted">Checked {ago(data.report.created, now)}.</span>
-            </p>
-          ) : (
-            <StatusLine ranAt={data.report.created} now={now} />
-          )}
-          <ActionButton busy={review.isFetching} onClick={() => void review.refetch()}>
-            Check again
-          </ActionButton>
-        </div>
+        {line ? <h2 className="m-0 text-body font-semibold text-ink">{line}</h2> : <StatusLine ranAt={data.report.created} now={now} />}
+        <ScheduleLine name="hardening" ranAt={data.report.created} busy={review.isFetching} onCheck={() => void review.refetch()} />
         <p className="m-0 max-w-[64ch] text-small text-ink-muted">
           Settings you could change to close a way in. Each one says what it costs, and nothing changes until you confirm a
           preview of the exact commands.
@@ -201,7 +192,7 @@ export function HardeningView() {
         </Section>
       )}
       {data.applied.length > 0 && (
-        <Section title="Changed by Bigman">
+        <Section title="Changes Bigman made">
           {data.applied.map((a) => (
             <li key={a.id} className="flex items-center justify-between gap-4 border-b border-rule px-4 py-2 last:border-b-0">
               <span className="min-w-0">
@@ -218,7 +209,7 @@ export function HardeningView() {
           {kept.map((s) => (
             <li key={s.id} className="flex items-center justify-between gap-4 border-b border-rule px-4 py-2 last:border-b-0">
               <span className="min-w-0 text-ink">{s.title}</span>
-              <ActionDialog action={{ kind: "keep_setting", id: s.id, keep: false }} label="Suggest again…" variant="quiet" />
+              <ActionDialog action={{ kind: "keep_setting", id: s.id, keep: false }} label="Take back…" variant="quiet" />
             </li>
           ))}
         </Section>
