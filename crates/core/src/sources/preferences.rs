@@ -30,7 +30,17 @@ impl Default for Preferences {
 impl Preferences {
     pub const KEY: &'static str = "preferences";
 
+    /// The checks in effect: your stored choice under any policy lock.
     pub fn load(db: &crate::store::db::Db) -> Preferences {
+        crate::policy::overlay(
+            crate::export::CHECKS,
+            &Self::stored(db),
+            crate::policy::Applied::load(db).locks(),
+        )
+    }
+
+    /// Your own choice as stored, which a policy lock does not overwrite.
+    pub fn stored(db: &crate::store::db::Db) -> Preferences {
         db.setting(Self::KEY)
             .ok()
             .flatten()

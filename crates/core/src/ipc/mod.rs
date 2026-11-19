@@ -21,6 +21,7 @@ use crate::{
     export::{ExportStatus, SinkResult},
     model::{Attention, Event, OpenItem, Report, Sample, SampleSeries, SourceId, TrafficReport},
     notify::NotificationSettings,
+    policy::PolicyStatus,
     rules::RuleInfo,
     sources::{NetworkSnapshot, Preferences, SourceStatus},
 };
@@ -197,6 +198,9 @@ pub enum Request {
     Export,
     /// Sends one record marked as a test through every sink that is on.
     ExportTest,
+    /// The administrator's policy as bigmand applies it: what is locked, who
+    /// to contact, and why a file that is there is not in force.
+    Policy,
     /// Pushes `Live` frames carrying this request's id until the connection closes.
     /// It keeps its connection busy, so open one for it.
     Subscribe {
@@ -264,6 +268,7 @@ pub enum Response {
     Preferences(Preferences),
     Export(Box<ExportStatus>),
     ExportTest(Vec<SinkResult>),
+    Policy(Box<PolicyStatus>),
     Live(Live),
     Plan(Box<ActionPlan>),
     Done(Box<ActionOutcome>),

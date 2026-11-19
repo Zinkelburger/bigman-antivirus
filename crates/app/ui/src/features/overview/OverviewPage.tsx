@@ -301,7 +301,7 @@ function BackgroundNote({ services }: { services: boolean }) {
       )}
       <div className="flex flex-col gap-2">
         <h3 className="m-0 text-body font-semibold text-ink">You can turn these off</h3>
-        <AutomaticChecks disabled={false} />
+        <AutomaticChecks disabled={false} hideLocked />
       </div>
       <p className="m-0 max-w-[56ch] text-small text-ink-muted">
         Findings appear in Activity, and as a desktop notification unless you change that in Setup › Notifications. Setup

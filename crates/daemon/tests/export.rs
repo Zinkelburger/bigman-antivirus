@@ -4,7 +4,7 @@
 //! the lifecycle records.
 use bigman_core::{
     actions::Action,
-    export::{record::Kind, EvidenceMode, ExportSettings, Record},
+    export::{record::Kind, By, EvidenceMode, ExportSettings, Record},
     ipc::{Request, Response},
     model::{now, Observation, Severity, SourceId},
     notify::NotificationSettings,
@@ -533,7 +533,7 @@ fn closings_reach_the_sink_redacted_and_only_while_export_is_on() {
     );
     let c = closings[0];
     assert_eq!(c.source.as_deref(), Some("download"));
-    assert_eq!(c.by.as_deref(), Some(daemon.timeline.person.as_str()));
+    assert_eq!(c.by, Some(By::User));
     assert_eq!(c.rule.as_deref(), Some("download.desktop-file"));
     assert_eq!((c.severity, c.level), (Some(Severity::High), None));
     assert!(c.key.as_deref().unwrap().contains("ghp_[redacted"), "{c:?}");

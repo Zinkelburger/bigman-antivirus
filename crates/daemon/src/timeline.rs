@@ -230,13 +230,9 @@ impl Timeline {
         self.statuses.lock().unwrap().values().cloned().collect()
     }
 
+    /// The categories in effect, under any policy lock.
     pub fn notifications(&self) -> NotificationSettings {
-        self.db
-            .setting(NotificationSettings::KEY)
-            .ok()
-            .flatten()
-            .and_then(|v| serde_json::from_str(&v).ok())
-            .unwrap_or_default()
+        NotificationSettings::load(&self.db)
     }
 
     pub fn set_notifications(&self, settings: &NotificationSettings) -> Result<()> {

@@ -361,6 +361,7 @@ dependencies = [
  "sha2",
  "tar",
  "tempfile",
+ "toml 1.1.8+spec-1.1.0",
  "ts-rs",
  "url",
  "uuid",

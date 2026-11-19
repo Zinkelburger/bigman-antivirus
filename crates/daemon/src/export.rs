@@ -21,6 +21,7 @@ use bigman_core::{
         SinkStatus, SINKS,
     },
     model::{now, SkipReason},
+    policy::Applied,
     sources::{label, Preferences, SourceStatus, DAEMON_STOPPED},
     store::db::Db,
 };
@@ -92,12 +93,6 @@ pub struct Exporter {
     beat: Mutex<Beat>,
     woken: Mutex<bool>,
     wake: Condvar,
-}
-
-/// A policy file in force, by its SHA-256. The policy branch reads
-/// /etc/bigman/policy.toml here; until then nothing is managed.
-pub fn policy() -> Option<String> {
-    None
 }
 
 /// When the daemon last stopped and whether that was a clean stop, read before
@@ -335,10 +330,12 @@ impl Exporter {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn health_body<'a>(
         &self,
         settings: &'a ExportSettings,
         preferences: &'a Preferences,
+        policy: &'a Applied,
         sources: &'a [SourceStatus],
         uptime: u64,
         last_event_id: Option<i64>,
@@ -346,7 +343,7 @@ impl Exporter {
         Health {
             interval_secs: settings.heartbeat_secs,
             uptime_secs: uptime,
-            policy: policy(),
+            policy,
             preferences,
             export: settings,
             sources,
@@ -363,11 +360,13 @@ impl Exporter {
         started: u64,
     ) -> Record {
         let preferences = Preferences::load(&timeline.db);
+        let policy = Applied::load(&timeline.db);
         let sources = timeline.statuses();
         let last = timeline.db.last_event_id().ok().flatten();
         Record::lifecycle(&self.identity, Kind::Heartbeat, now, now).with_health(&self.health_body(
             settings,
             &preferences,
+            &policy,
             &sources,
             now.saturating_sub(started),
             last,
@@ -479,9 +478,10 @@ impl Exporter {
             return;
         }
         let preferences = Preferences::load(&timeline.db);
+        let policy = Applied::load(&timeline.db);
         let sources = timeline.statuses();
         let last = timeline.db.last_event_id().ok().flatten();
-        let body = self.health_body(&settings, &preferences, &sources, 0, last);
+        let body = self.health_body(&settings, &preferences, &policy, &sources, 0, last);
         let at = now().max(started);
         if let Err(e) = self.queue(&timeline.db, |n| {
             Record::lifecycle(&self.identity, Kind::Started, n, at)
@@ -508,7 +508,8 @@ impl Exporter {
     }
 
     /// Applies a settings change around `save`: sinks being turned on start
-    /// from now, every change is queued as a settings_changed record, and a
+    /// from now, a policy change (`policy`: before and after) is queued as a
+    /// policy_changed record, every change as a settings_changed record, and a
     /// sink being turned off is sent what it has not had, the change included,
     /// before it is closed. Holding the sinks for the whole change keeps a
     /// concurrent pass from mixing old and new positions.
@@ -518,6 +519,7 @@ impl Exporter {
         old: &ExportSettings,
         new: &ExportSettings,
         changes: &[Change],
+        policy: Option<(&Applied, &Applied)>,
         save: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
         let db = &timeline.db;
@@ -548,6 +550,11 @@ impl Exporter {
         }
         if old.enabled() || new.enabled() {
             let at = now();
+            if let Some((before, after)) = policy {
+                self.queue(db, |n| {
+                    Record::policy_changed(&self.identity, n, at, before, after)
+                })?;
+            }
             for c in changes {
                 self.queue(db, |n| Record::settings_changed(&self.identity, n, at, c))?;
             }
@@ -643,7 +650,9 @@ impl Exporter {
     }
 }
 
-/// The forwarder thread: a pass every second, or at once when woken.
+/// The forwarder thread: a pass every second, or at once when woken. Each
+/// pass first re-reads the policy file, so a change is in force within a
+/// second and no heartbeat can carry a stale policy.
 pub fn start(
     daemon: &std::sync::Arc<Daemon>,
     stop: &bigman_core::runner::Cancel,
@@ -651,6 +660,7 @@ pub fn start(
     let (daemon, stop) = (daemon.clone(), stop.clone());
     let forward = move || {
         while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+            daemon.refresh_policy();
             daemon.exporter.pass(
                 &daemon.timeline,
                 daemon.started,

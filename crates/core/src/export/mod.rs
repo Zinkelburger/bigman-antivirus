@@ -74,7 +74,17 @@ impl Default for ExportSettings {
 impl ExportSettings {
     pub const KEY: &'static str = "export";
 
+    /// The settings in effect: your stored choice under any policy lock.
     pub fn load(db: &Db) -> ExportSettings {
+        crate::policy::overlay(
+            EXPORT,
+            &Self::stored(db),
+            crate::policy::Applied::load(db).locks(),
+        )
+    }
+
+    /// Your own choice as stored, which a policy lock does not overwrite.
+    pub fn stored(db: &Db) -> ExportSettings {
         db.setting(Self::KEY)
             .ok()
             .flatten()
@@ -116,6 +126,18 @@ pub fn default_file() -> PathBuf {
         .join("bigman/export/events.jsonl")
 }
 
+/// Who made a change a record reports: the person at the keyboard (through
+/// Setup, the tray, the CLI or a view's decision; the record's `user` is the
+/// account), the administrator's policy file appearing, changing or going, or
+/// Bigman itself (an open item it closed because it no longer applies).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum By {
+    User,
+    Policy,
+    Bigmand,
+}
+
 /// One setting that changed, named as a policy file would name it
 /// (`checks.watch_downloads`, `notifications.findings`, `export.journald`).
 /// Values are as stored: booleans for switches, strings and numbers otherwise;
@@ -127,6 +149,7 @@ pub struct Change {
     pub to: Option<serde_json::Value>,
     /// The change reduces what is checked, shown or sent.
     pub lowered: bool,
+    pub by: By,
 }
 
 /// The settings groups whose changes are recorded, and the prefix each gets.
@@ -189,22 +212,10 @@ pub fn changes<T: Serialize>(group: &str, from: &T, to: &T) -> Vec<Change> {
                 from: present(x),
                 to: present(y),
                 setting,
+                by: By::User,
             })
         })
         .collect()
-}
-
-/// Refuses a change to a setting someone else fixed. `locked` names settings as
-/// `Change::setting` does; today nothing is locked, and the policy file
-/// (/etc/bigman/policy.toml) will supply the names.
-pub fn refuse_locked(changes: &[Change], locked: &[String]) -> Result<()> {
-    if let Some(c) = changes.iter().find(|c| locked.contains(&c.setting)) {
-        bail!(
-            "{} is set by your administrator and cannot be changed here.",
-            c.setting
-        );
-    }
-    Ok(())
 }
 
 /// A destination for records. `send` delivers in order and stops at the first
@@ -586,6 +597,7 @@ mod tests {
                 from: Some(json!(true)),
                 to: Some(json!(false)),
                 lowered: true,
+                by: By::User,
             }]
         );
         assert!(
@@ -778,24 +790,5 @@ mod tests {
             ..on.clone()
         };
         assert!(plan(&on, &bad, None).is_err());
-    }
-
-    #[test]
-    fn a_locked_setting_is_refused_with_its_name() {
-        let c = changes(
-            EXPORT,
-            &ExportSettings {
-                journald: true,
-                ..Default::default()
-            },
-            &ExportSettings::default(),
-        );
-        assert!(refuse_locked(&c, &[]).is_ok());
-        let e = refuse_locked(&c, &["export.journald".into()]).unwrap_err();
-        assert_eq!(
-            e.to_string(),
-            "export.journald is set by your administrator and cannot be changed here."
-        );
-        assert!(refuse_locked(&c, &["export.file".into()]).is_ok());
     }
 }

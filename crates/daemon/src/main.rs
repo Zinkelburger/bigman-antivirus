@@ -3,7 +3,7 @@ use bigman_core::{
     checks::{canary, isolated, setup},
     ipc, model,
     platform::linux::NotifySend,
-    sources,
+    policy, sources,
     store::Store,
 };
 use bigman_daemon::{export, server, timeline, Daemon};
@@ -19,6 +19,12 @@ struct Args {
     /// Socket path (defaults to $BIGMAN_SOCKET or $XDG_RUNTIME_DIR/bigman/bigmand.sock).
     #[arg(long)]
     socket: Option<PathBuf>,
+    /// Read the policy from this file instead of /etc/bigman/policy.toml, to
+    /// try one without root: it may belong to root or to you. It is enforced
+    /// the same way, but every heartbeat names this path and reports the
+    /// computer as not managed.
+    #[arg(long, value_name = "FILE")]
+    policy_path: Option<PathBuf>,
 }
 
 fn main() {
@@ -47,7 +53,15 @@ fn run() -> Result<()> {
         Some(p) => p,
         None => ipc::socket_path()?,
     })?;
-    let daemon = Arc::new(Daemon::new(store)?);
+    let source = match args.policy_path {
+        Some(p) if p.is_absolute() => policy::Source::other(p),
+        Some(p) => anyhow::bail!("--policy-path needs an absolute path, not {}", p.display()),
+        None => policy::Source::admin(),
+    };
+    let daemon = Arc::new(Daemon::with_policy(store, source)?);
+    // In force before the first source runs; a change while bigmand was
+    // stopped is recorded now.
+    daemon.refresh_policy();
     let stop = daemon.stop.clone();
     let (signal, signalled) = (stop.clone(), daemon.clone());
     ctrlc::set_handler(move || {

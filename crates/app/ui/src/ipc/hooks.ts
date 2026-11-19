@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useRef } from "react";
+import { useEffect, useRef } from "react";
 import type { Action } from "./generated/Action";
 import type { Event } from "./generated/Event";
 import type { NotificationSettings } from "./generated/NotificationSettings";
@@ -328,6 +328,41 @@ export function useExport() {
     queryFn: () => call({ type: "export" }, "export"),
     refetchInterval: (query) => poll(10_000)(query),
   });
+}
+
+/**
+ * The administrator's policy as bigmand applies it. Polled, since an
+ * administrator can change the file at any time; when what it locks changes,
+ * the settings it locks are read again so every switch shows its real state.
+ */
+export function usePolicy() {
+  const client = useQueryClient();
+  const query = useQuery({
+    queryKey: ["policy"],
+    queryFn: () => call({ type: "policy" }, "policy"),
+    refetchInterval: (q) => poll(10_000)(q),
+  });
+  const seen = useRef<string | null>(null);
+  const key = query.data ? JSON.stringify([query.data.sha256, query.data.error, query.data.locks]) : null;
+  useEffect(() => {
+    if (key === null) return;
+    if (seen.current !== null && seen.current !== key) {
+      void client.invalidateQueries({ predicate: (q) => ["preferences", "notifications", "export", "sources"].includes(String(q.queryKey[0])) });
+    }
+    seen.current = key;
+  }, [key, client]);
+  return query;
+}
+
+/**
+ * The settings the policy locks, by dotted name (`checks.watch_downloads`), or
+ * null while that is not known yet, so no switch is offered before it is.
+ * A daemon that cannot say (an error) locks nothing.
+ */
+export function useLocked(): ReadonlySet<string> | null {
+  const policy = usePolicy();
+  if (policy.isPending) return null;
+  return new Set(Object.keys(policy.data?.locks ?? {}));
 }
 
 /** Answers a previewed package transaction. */

@@ -228,13 +228,13 @@ with tempfile.TemporaryDirectory(prefix='bigman-export-', dir=runtime) as work:
         item = {'source': 'download', 'key': first['key']}
         assert ask(dict(item, type='close_item', through=first['event_id']))['type'] == 'attention'
         closed = wait_for('the item_closed record', lambda: next((r for r in records('item_closed') if r['key'] == first['key']), None))
-        assert (closed['source'], closed['verb'], closed['by'], closed['through_event_id']) == ('download', 'looked', me, first['event_id']), closed
+        assert (closed['source'], closed['verb'], closed['by'], closed['through_event_id']) == ('download', 'looked', 'user', first['event_id']), closed
         assert (closed['rule'], closed['severity']) == ('desktop.masquerade', 'high') and 'level' not in closed, closed
         assert closed['summary'] == f"Closed by {me}, marked as reviewed: {first['summary']}", closed
         assert closed['id'].startswith(f"{first['host_id']}:{first['uid']}:{first['store_id']}:item_closed:"), closed
         assert ask(dict(item, type='reopen_item'))['type'] == 'attention'
         reopened = wait_for('the item_reopened record', lambda: next((r for r in records('item_reopened') if r['key'] == first['key']), None))
-        assert (reopened['verb'], reopened['by'], reopened['through_event_id']) == ('reopen', me, first['event_id']), reopened
+        assert (reopened['verb'], reopened['by'], reopened['through_event_id']) == ('reopen', 'user', first['event_id']), reopened
         assert reopened['summary'].startswith(f'Reopened by {me}, review taken back: '), reopened
         order = [r['id'] for r in records()]
         assert order.index(first['id']) < order.index(closed['id']) < order.index(reopened['id']), 'a closing before its entry'

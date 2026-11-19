@@ -37,6 +37,16 @@ describe("Overview first-run note", () => {
     expect(screen.queryByRole("heading", { name: "What Bigman does on its own" })).not.toBeInTheDocument();
   });
 
+  it("does not offer switches the organization set, and says Bigman is managed", async () => {
+    renderWithDaemon(<OverviewPage />, "managed");
+    expect(await screen.findByRole("switch", { name: "Check new project folders" })).toBeEnabled();
+    expect(screen.queryByRole("switch", { name: "Check new downloads" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("switch", { name: "Check for security updates" })).not.toBeInTheDocument();
+    expect(
+      screen.getByText(/Your organization manages Bigman on this computer\. It set Check new downloads \(on\) and Check for security updates \(on\), so those are not offered here/),
+    ).toBeInTheDocument();
+  });
+
   it("is not shown while background checks are down, so it never claims they run", async () => {
     renderWithDaemon(<OverviewPage />, "disconnected");
     expect(await screen.findByText("Background checks are not running")).toBeInTheDocument();

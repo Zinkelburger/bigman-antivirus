@@ -48,6 +48,24 @@ impl Default for NotificationSettings {
 impl NotificationSettings {
     pub const KEY: &'static str = "notifications";
 
+    /// The categories in effect: your stored choice under any policy lock.
+    pub fn load(db: &crate::store::db::Db) -> NotificationSettings {
+        crate::policy::overlay(
+            crate::export::NOTIFICATIONS,
+            &Self::stored(db),
+            crate::policy::Applied::load(db).locks(),
+        )
+    }
+
+    /// Your own choice as stored, which a policy lock does not overwrite.
+    pub fn stored(db: &crate::store::db::Db) -> NotificationSettings {
+        db.setting(Self::KEY)
+            .ok()
+            .flatten()
+            .and_then(|v| serde_json::from_str(&v).ok())
+            .unwrap_or_default()
+    }
+
     /// Whether an entry interrupts. `opens` says it opened its item and that
     /// opening was not announced yet (the store keeps that, see `Db::announce`).
     pub fn wants(&self, e: &Event, opens: bool) -> bool {

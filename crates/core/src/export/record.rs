@@ -2,9 +2,10 @@
 //! top-level `bigman` key so a collector's flattened names are `bigman.<field>`.
 //! Absent optional fields are omitted, never null. A field is never renamed or
 //! retyped within `/1`; new fields may be added.
-use super::{EvidenceMode, ExportSettings};
+use super::{By, EvidenceMode, ExportSettings};
 use crate::{
     model::{clean, Closing, Event, Link, Severity, SkipReason, SourceId, Verb, BY_BIGMAND},
+    policy::{Applied, PolicyError},
     sources::{Preferences, SourceStatus},
 };
 use serde::{Deserialize, Serialize};
@@ -33,6 +34,9 @@ pub enum Kind {
     ItemClosed,
     /// A closed item was opened again by taking its decision back.
     ItemReopened,
+    /// The administrator's policy file appeared, changed, went away, or stopped
+    /// or started being usable.
+    PolicyChanged,
     /// Sent by `bigman export test`; never a finding.
     Test,
 }
@@ -48,6 +52,7 @@ impl Kind {
             Kind::SourceChanged => "source_changed",
             Kind::ItemClosed => "item_closed",
             Kind::ItemReopened => "item_reopened",
+            Kind::PolicyChanged => "policy_changed",
             Kind::Test => "test",
         }
     }
@@ -140,6 +145,21 @@ pub struct Record {
     pub managed: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub policy_sha256: Option<String>,
+    /// Why a policy file that is there is not in force.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub policy_error: Option<PolicyError>,
+    /// Policy keys this version does not know, ignored.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub policy_unknown: Option<Vec<String>>,
+    /// Policy keys whose value was refused; those settings stay the user's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub policy_invalid: Option<Vec<String>>,
+    /// The policy file read, when it is not /etc/bigman/policy.toml.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub policy_path: Option<String>,
+    /// Policy changed: the settings the policy now locks.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub locked: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub checks: Option<BTreeMap<String, bool>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -163,6 +183,8 @@ pub struct Record {
     pub to: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lowered: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub by: Option<By>,
     // Source changed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -175,8 +197,6 @@ pub struct Record {
     // Item closed and reopened.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verb: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub by: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub through_event_id: Option<i64>,
 }
@@ -233,7 +253,8 @@ fn hostname() -> String {
     String::from_utf8_lossy(&buf[..end]).into_owned()
 }
 
-fn user_name(uid: u32) -> Option<String> {
+/// The account name for a user ID, from the password database.
+pub fn user_name(uid: u32) -> Option<String> {
     let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
     let mut buf = vec![0u8; 4096];
     let mut result: *mut libc::passwd = std::ptr::null_mut();
@@ -338,8 +359,8 @@ pub fn cap_evidence(text: &str) -> (String, bool) {
 pub struct Health<'a> {
     pub interval_secs: u64,
     pub uptime_secs: u64,
-    /// A policy file is in force, and its SHA-256.
-    pub policy: Option<String>,
+    /// The policy as applied.
+    pub policy: &'a Applied,
     pub preferences: &'a Preferences,
     pub export: &'a ExportSettings,
     pub sources: &'a [SourceStatus],
@@ -377,6 +398,11 @@ impl Record {
             uptime_secs: None,
             managed: None,
             policy_sha256: None,
+            policy_error: None,
+            policy_unknown: None,
+            policy_invalid: None,
+            policy_path: None,
+            locked: None,
             checks: None,
             export: None,
             sources: None,
@@ -441,10 +467,9 @@ impl Record {
     /// Fills in the heartbeat body (also the body of `started`).
     pub fn with_health(mut self, h: &Health) -> Record {
         let p = h.preferences;
+        self = self.with_policy(h.policy);
         self.interval_secs = Some(h.interval_secs);
         self.uptime_secs = Some(h.uptime_secs);
-        self.managed = Some(h.policy.is_some());
-        self.policy_sha256 = h.policy.clone();
         self.checks = Some(BTreeMap::from([
             ("check_updates".into(), p.check_updates),
             ("watch_downloads".into(), p.watch_downloads),
@@ -475,6 +500,71 @@ impl Record {
         self
     }
 
+    /// The policy fields heartbeats, `started` and policy_changed share:
+    /// `managed`, the SHA-256 while managed, why a file is not in force, the
+    /// keys that were ignored, and the path when it is not the administrator's.
+    fn with_policy(mut self, a: &Applied) -> Record {
+        let some = |v: Vec<String>| (!v.is_empty()).then_some(v);
+        self.managed = Some(a.managed());
+        self.policy_sha256 = a.managed().then(|| a.sha256.clone()).flatten();
+        self.policy_error = a.error;
+        self.policy_unknown = some(a.policy.unknown.clone());
+        self.policy_invalid = some(a.policy.invalid.iter().map(|p| p.key.clone()).collect());
+        self.policy_path = a.other_path();
+        self
+    }
+
+    /// The policy went from `old` to `new`. `from` and `to` are the SHA-256 of
+    /// the file in force before and after, absent when none was; `lowered`
+    /// is true when a setting locked before is not locked now.
+    pub fn policy_changed(
+        identity: &Identity,
+        n: u64,
+        at: u64,
+        old: &Applied,
+        new: &Applied,
+    ) -> Record {
+        let path = new.path.display();
+        let count = |n: usize| match n {
+            1 => "1 setting".to_string(),
+            n => format!("{n} settings"),
+        };
+        let mut summary = match (old.in_force(), new.in_force(), new.error) {
+            (_, false, Some(e)) => format!("Policy {path} is not used: {}", e.reason()),
+            (true, false, None) => {
+                format!("Policy {path} was removed; the user's own settings apply again")
+            }
+            (false, false, None) => format!("Policy {path} was removed"),
+            (false, true, _) => format!(
+                "Policy {path} is in force and locks {}",
+                count(new.locks().len())
+            ),
+            (true, true, _) => format!(
+                "Policy {path} changed and locks {}",
+                count(new.locks().len())
+            ),
+        };
+        let ignored = new.policy.unknown.len() + new.policy.invalid.len();
+        if new.in_force() && ignored > 0 {
+            summary.push_str(&format!(
+                "; {} ignored",
+                match ignored {
+                    1 => "1 key".to_string(),
+                    n => format!("{n} keys"),
+                }
+            ));
+        }
+        Record {
+            summary: Some(summary),
+            from: old.sha256.clone().map(serde_json::Value::String),
+            to: new.sha256.clone().map(serde_json::Value::String),
+            locked: Some(new.locked()),
+            lowered: Some(old.locks().keys().any(|k| !new.locks().contains_key(k))),
+            ..Record::lifecycle(identity, Kind::PolicyChanged, n, at)
+        }
+        .with_policy(new)
+    }
+
     /// When the daemon last stopped and whether cleanly, for `started`.
     pub fn with_previous(mut self, previous: Option<(u64, bool)>) -> Record {
         self.previous = previous.map(|(at, clean)| Previous {
@@ -500,7 +590,12 @@ impl Record {
         };
         Record {
             summary: Some(format!(
-                "Changed {} from {} to {}",
+                "{} {} from {} to {}",
+                match c.by {
+                    By::User => "Changed",
+                    By::Policy => "The policy changed",
+                    By::Bigmand => "Bigman changed",
+                },
                 c.setting,
                 text(&c.from),
                 text(&c.to)
@@ -509,6 +604,7 @@ impl Record {
             from: c.from.clone(),
             to: c.to.clone(),
             lowered: Some(c.lowered),
+            by: Some(c.by),
             ..Record::lifecycle(identity, Kind::SettingsChanged, n, at)
         }
     }
@@ -553,7 +649,11 @@ impl Record {
             source: Some(c.source.as_str().into()),
             key: Some(clean(&c.key)),
             verb: Some(c.verb.as_str().into()),
-            by: Some(c.by.clone()),
+            by: Some(if c.by == BY_BIGMAND {
+                By::Bigmand
+            } else {
+                By::User
+            }),
             through_event_id: (c.through > 0).then_some(c.through),
             rule: item.and_then(|e| e.rule.clone()),
             // The item's rating, so a collector can tell what was dealt with.
@@ -695,8 +795,11 @@ fn verb_words(verb: Verb) -> &'static str {
     }
 }
 
-/// Fixed records, one per kind plus an event without the optional fields, for
-/// integrators to test against. `bigman export sample` prints these and
+/// The policy the samples' managed heartbeat has in force.
+const SAMPLE_POLICY: &str = "[checks]\ncheck_updates = true\nwatch_downloads = true\n\n[notifications]\nfindings = true\n\n[export]\njournald = true\nevidence = \"full\"\n\n[contact]\nname = \"IT Security\"\nurl = \"https://intranet.example/security\"\n";
+
+/// Fixed records, one per kind plus an event without the optional fields and
+/// a settings change made by a policy, for integrators to test against. `bigman export sample` prints these and
 /// tests/golden/export-sample.jsonl keeps a copy.
 pub fn samples() -> Vec<Record> {
     let identity = Identity {
@@ -760,10 +863,23 @@ pub fn samples() -> Vec<Record> {
         status("projects", true, true, None),
         status("export_journald", true, false, None),
     ];
+    let unmanaged = Applied::default();
+    let managed = Applied::from_read(
+        std::path::Path::new(crate::policy::DEFAULT_PATH),
+        true,
+        crate::policy::Read::Text {
+            sha256: crate::store::digest(SAMPLE_POLICY.as_bytes()),
+            text: SAMPLE_POLICY.into(),
+        },
+        &crate::policy::Account {
+            user: "alice".into(),
+            home: "/home/alice".into(),
+        },
+    );
     let health = |interval_secs| Health {
         interval_secs,
         uptime_secs: 0,
-        policy: None,
+        policy: &unmanaged,
         preferences: &preferences,
         export: &export,
         sources: &sources,
@@ -773,6 +889,7 @@ pub fn samples() -> Vec<Record> {
         Record::lifecycle(&identity, Kind::Heartbeat, at + 300, at + 300).with_health(&Health {
             uptime_secs: 7_500,
             last_event_id: Some(4813),
+            policy: &managed,
             ..health(300)
         });
     // Mark as reviewed on the skill entry, then its Undo.
@@ -802,6 +919,18 @@ pub fn samples() -> Vec<Record> {
             ..Preferences::default()
         },
     );
+    let updates_on = super::Change {
+        by: By::Policy,
+        ..super::changes(
+            super::CHECKS,
+            &Preferences {
+                check_updates: false,
+                ..Preferences::default()
+            },
+            &Preferences::default(),
+        )
+        .remove(0)
+    };
     vec![
         Record::event(&first, &identity, EvidenceMode::Full),
         Record::event(&repeat, &identity, EvidenceMode::None),
@@ -811,9 +940,11 @@ pub fn samples() -> Vec<Record> {
             .with_previous(Some((at - 7_260, false))),
         Record::stopped(&identity, 18, at + 600, "signal"),
         Record::settings_changed(&identity, 19, at + 660, &projects_off[0]),
+        Record::policy_changed(&identity, 21, at + 100, &unmanaged, &managed),
+        Record::settings_changed(&identity, 22, at + 100, &updates_on),
         Record::source_changed(&identity, 20, at - 7_195, &sources[1]),
-        Record::closing(&identity, 21, &reviewed, Some(&first)),
-        Record::closing(&identity, 22, &reopened, Some(&first)),
+        Record::closing(&identity, 23, &reviewed, Some(&first)),
+        Record::closing(&identity, 24, &reopened, Some(&first)),
         Record::test(&identity, (at + 720) * 1_000),
     ]
 }
@@ -1059,6 +1190,7 @@ mod tests {
             Kind::SourceChanged,
             Kind::ItemClosed,
             Kind::ItemReopened,
+            Kind::PolicyChanged,
             Kind::Test,
         ] {
             assert!(kinds.contains(&k), "{k:?} missing from the samples");
@@ -1132,6 +1264,183 @@ mod tests {
                 .map(|(k, v)| k.len() + v.len() + 2)
                 .sum::<usize>()
                 < MAX_RECORD + 200
+        );
+    }
+
+    fn applied(path: &str, admin: bool, read: crate::policy::Read) -> Applied {
+        Applied::from_read(
+            std::path::Path::new(path),
+            admin,
+            read,
+            &crate::policy::Account {
+                user: "alice".into(),
+                home: "/home/alice".into(),
+            },
+        )
+    }
+
+    fn text(t: &str) -> crate::policy::Read {
+        crate::policy::Read::Text {
+            sha256: "5".repeat(64),
+            text: t.into(),
+        }
+    }
+
+    fn beat(policy: &Applied) -> serde_json::Value {
+        let (prefs, export) = (Preferences::default(), ExportSettings::default());
+        let r =
+            Record::lifecycle(&identity(Some("ab")), Kind::Heartbeat, 1, 1).with_health(&Health {
+                interval_secs: 300,
+                uptime_secs: 1,
+                policy,
+                preferences: &prefs,
+                export: &export,
+                sources: &[],
+                last_event_id: None,
+            });
+        serde_json::from_str::<serde_json::Value>(&r.to_line()).unwrap()["bigman"].clone()
+    }
+
+    #[test]
+    fn heartbeats_say_whether_a_policy_is_in_force_and_why_not() {
+        use crate::policy::{PolicyError, Read, DEFAULT_PATH};
+        let none = beat(&Applied::default());
+        assert_eq!(none["managed"], false);
+        for absent in [
+            "policy_sha256",
+            "policy_error",
+            "policy_path",
+            "policy_unknown",
+            "policy_invalid",
+        ] {
+            assert!(none.get(absent).is_none(), "{absent}");
+        }
+        let managed = beat(&applied(
+            DEFAULT_PATH,
+            true,
+            text("[checks]\nwatch_downloads = true\nwatch_all = true\n[export]\nheartbeat_secs = 1\n"),
+        ));
+        assert_eq!(managed["managed"], true);
+        assert_eq!(managed["policy_sha256"], "5".repeat(64));
+        assert_eq!(
+            managed["policy_unknown"],
+            serde_json::json!(["checks.watch_all"])
+        );
+        assert_eq!(
+            managed["policy_invalid"],
+            serde_json::json!(["export.heartbeat_secs"])
+        );
+        let refused = beat(&applied(
+            DEFAULT_PATH,
+            true,
+            Read::Refused(PolicyError::Untrusted, "mode 0666".into()),
+        ));
+        assert_eq!(
+            (
+                refused["managed"].as_bool(),
+                refused["policy_error"].as_str()
+            ),
+            (Some(false), Some("untrusted"))
+        );
+        assert!(refused.get("policy_sha256").is_none());
+        let broken = beat(&applied(DEFAULT_PATH, true, text("[checks")));
+        assert_eq!(broken["policy_error"], "invalid");
+        // A file named with --policy-path is enforced but never managed, and named.
+        let tried = beat(&applied(
+            "/run/user/1000/p.toml",
+            false,
+            text("[checks]\nwatch_downloads = true\n"),
+        ));
+        assert_eq!(tried["managed"], false);
+        assert!(tried.get("policy_sha256").is_none());
+        assert_eq!(tried["policy_path"], "/run/user/1000/p.toml");
+        // Even with no file there, the other path is named.
+        let nothing = beat(&applied("/run/user/1000/none.toml", false, Read::Missing));
+        assert_eq!(nothing["policy_path"], "/run/user/1000/none.toml");
+    }
+
+    #[test]
+    fn a_policy_change_names_both_hashes_what_is_locked_and_whether_it_lowered() {
+        use crate::policy::{PolicyError, Read, DEFAULT_PATH};
+        let id = identity(Some("ab"));
+        let none = Applied::default();
+        let on = applied(
+            DEFAULT_PATH,
+            true,
+            text("[checks]\nwatch_downloads = true\n[export]\njournald = true\n"),
+        );
+        let r = Record::policy_changed(&id, 3, 0, &none, &on);
+        let v: serde_json::Value = serde_json::from_str(&r.to_line()).unwrap();
+        let b = &v["bigman"];
+        assert_eq!(b["kind"], "policy_changed");
+        assert!(b.get("from").is_none());
+        assert_eq!(b["to"], "5".repeat(64));
+        assert_eq!(
+            b["locked"],
+            serde_json::json!(["checks.watch_downloads", "export.journald"])
+        );
+        assert_eq!(
+            (b["managed"].as_bool(), b["lowered"].as_bool()),
+            (Some(true), Some(false))
+        );
+        assert_eq!(
+            b["summary"],
+            "Policy /etc/bigman/policy.toml is in force and locks 2 settings"
+        );
+        let gone = Record::policy_changed(&id, 4, 0, &on, &none);
+        assert_eq!(gone.lowered, Some(true));
+        assert!(gone.to.is_none() && gone.from.is_some());
+        assert_eq!(gone.locked, Some(vec![]));
+        assert_eq!(
+            gone.summary.as_deref(),
+            Some("Policy /etc/bigman/policy.toml was removed; the user's own settings apply again")
+        );
+        let bad = applied(
+            DEFAULT_PATH,
+            true,
+            Read::Refused(PolicyError::Symlink, "x".into()),
+        );
+        let r = Record::policy_changed(&id, 5, 0, &on, &bad);
+        assert_eq!(
+            (r.lowered, r.policy_error, r.managed),
+            (Some(true), Some(PolicyError::Symlink), Some(false))
+        );
+        assert_eq!(
+            r.summary.as_deref(),
+            Some("Policy /etc/bigman/policy.toml is not used: it is a symbolic link")
+        );
+    }
+
+    #[test]
+    fn a_settings_change_says_who_made_it() {
+        let c = super::super::changes(
+            super::super::CHECKS,
+            &Preferences::default(),
+            &Preferences {
+                watch_downloads: false,
+                ..Preferences::default()
+            },
+        )
+        .remove(0);
+        let user = Record::settings_changed(&identity(None), 1, 0, &c);
+        assert_eq!(user.by, Some(By::User));
+        assert_eq!(
+            user.summary.as_deref(),
+            Some("Changed checks.watch_downloads from true to false")
+        );
+        let policy = Record::settings_changed(
+            &identity(None),
+            2,
+            0,
+            &super::super::Change {
+                by: By::Policy,
+                ..c
+            },
+        );
+        assert!(policy.to_line().contains("\"by\":\"policy\""));
+        assert_eq!(
+            policy.summary.as_deref(),
+            Some("The policy changed checks.watch_downloads from true to false")
         );
     }
 
@@ -1238,8 +1547,8 @@ mod tests {
             (Some("download"), Some(item.key.as_str()))
         );
         assert_eq!(
-            (b["verb"].as_str(), b["by"].as_str()),
-            (Some("looked"), Some("alice"))
+            (b["verb"].as_str(), b["by"].as_str(), b["user"].as_str()),
+            (Some("looked"), Some("user"), Some("alice"))
         );
         assert_eq!(b["through_event_id"], 7);
         assert_eq!(
@@ -1269,7 +1578,7 @@ mod tests {
             Some("Closed by Bigman, no longer applies: download:/home/alice/Downloads/x")
         );
         assert_eq!((r.rule.as_ref(), r.severity), (None, None));
-        assert_eq!(r.by.as_deref(), Some("bigmand"));
+        assert_eq!(r.by, Some(By::Bigmand));
         let back = Closing {
             verb: Verb::TakeBackMark,
             reopen: true,
