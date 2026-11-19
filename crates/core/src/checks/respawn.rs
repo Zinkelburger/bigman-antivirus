@@ -1088,8 +1088,13 @@ fn launch(store: &Store, report: &str) -> Result<Launch> {
     store.read(&name)
 }
 
-/// The command that starts it again, as shown in the preview. Environment
-/// values are not shown: they can hold secrets.
+/// The command that starts it again, exactly as it runs and as the preview
+/// shows it. Environment variables are named with `--setenv=NAME` and no
+/// value: systemd-run then takes each value from its own environment, which
+/// `start_again` sets. A value on the command line would be readable by every
+/// account on the computer (`/proc/PID/cmdline`) while systemd-run runs, and
+/// by anything that logs commands; a process's environment is readable only
+/// by its own account.
 fn start_command(l: &Launch) -> Vec<String> {
     if l.service {
         let unit = l.unit.clone().unwrap_or_default();
@@ -1108,6 +1113,7 @@ fn start_command(l: &Launch) -> Vec<String> {
     if let Some(d) = &l.cwd {
         c.push(format!("--working-directory={d}"));
     }
+    c.extend(l.env.iter().map(|(k, _)| format!("--setenv={k}")));
     c.push("--".into());
     c.push(l.exe.clone());
     c.extend(l.argv.iter().skip(1).cloned());
@@ -1210,18 +1216,9 @@ pub fn start_again(store: &Store, report: &str) -> Result<String> {
             let _ = fs::remove_file(store.path(&record_name(report)?)?);
             return Ok(format!("{} is starting again.", l.name));
         }
-        // systemd-run takes the environment as --setenv options, before "--".
-        let at = command
-            .iter()
-            .position(|w| w == "--")
-            .unwrap_or(command.len());
-        let mut args: Vec<String> = command[1..at].to_vec();
-        for (k, v) in &l.env {
-            args.push(format!("--setenv={k}={v}"));
-        }
-        args.extend(command[at..].iter().cloned());
-        c = Command::new(&command[0]);
-        c.args(&args).stdin(Stdio::null());
+        // The values travel in systemd-run's own environment, never its
+        // command line: see start_command.
+        c.envs(l.env.iter().cloned());
     }
     let out = c
         .output()
@@ -1472,6 +1469,24 @@ mod tests {
         assert_eq!(
             start_command(&l).iter().map(|w| shell_word(w)).collect::<Vec<_>>().join(" "),
             "systemd-run --user --collect --quiet --working-directory=/home/u -- /opt/m/miner --pool 'a b'"
+        );
+        // Variables are named on the command line; their values never are.
+        l.env = vec![
+            ("API_TOKEN".into(), "s3cr3t-value".into()),
+            ("PATH".into(), "/usr/bin".into()),
+        ];
+        let command = start_command(&l);
+        assert!(
+            !command.iter().any(|w| w.contains("s3cr3t-value")),
+            "{command:?}"
+        );
+        assert_eq!(
+            command[4..7],
+            [
+                "--working-directory=/home/u",
+                "--setenv=API_TOKEN",
+                "--setenv=PATH"
+            ]
         );
         l.service = true;
         l.user_unit = true;

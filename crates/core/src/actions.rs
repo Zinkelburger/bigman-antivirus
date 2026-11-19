@@ -290,10 +290,8 @@ fn response_facts(r: &canary::Responses) -> Vec<PlanFact> {
 /// helper refuses until then, whoever asks: without this, any program running
 /// as you could have the installed helper lock you out.
 fn lock_opt_in(r: &canary::Responses) -> Option<String> {
-    (r.lock_account
-        && std::path::Path::new(bigman_canary_helper::UNIT_PATH).exists()
-        && !canary::helper::lock_allowed())
-    .then(|| canary::helper::allow_lock_script(unsafe { libc::getuid() }))
+    (r.lock_account && canary::helper::installed() && !canary::helper::lock_allowed())
+        .then(|| canary::helper::allow_lock_script(unsafe { libc::getuid() }))
 }
 
 /// Adds that step to a plan, so the password prompt is expected and its exact
@@ -373,7 +371,8 @@ fn paths(list: &[PathBuf]) -> String {
 pub fn preview(action: &Action, store: &Store) -> Result<ActionPlan> {
     Ok(match action {
         Action::ReceiptHook { remove } => {
-            let (manager, path, content, script) = hooks::plan(*remove)?;
+            let (manager, path, content, command) = hooks::plan(*remove)?;
+            let command = crate::privileged::display(&command);
             ActionPlan {
                 undo: Some(if *remove {
                     "Turn the preview on again from Setup.".into()
@@ -392,9 +391,9 @@ pub fn preview(action: &Action, store: &Store) -> Result<ActionPlan> {
                         )
                     },
                     if *remove {
-                        format!("pkexec /bin/sh -c \"{script}\"")
+                        command
                     } else {
-                        format!("{}\n\n{content}\npkexec /bin/sh -c \"{script}\"", path.display())
+                        format!("{}\n\n{content}\n{command}", path.display())
                     },
                 )
             }
@@ -414,21 +413,24 @@ pub fn preview(action: &Action, store: &Store) -> Result<ActionPlan> {
                     &s.title,
                     &verb,
                     format!("{}\n\n{}", s.tradeoff, change.who()),
-                    change.describe(),
+                    change.resolved()?.describe(),
                 )
             }
         }
         Action::UndoHardening { id } => {
-            let a = hardening::applied_change(store, id)?;
-            plan(
-                &format!("Undo: {}", a.title),
-                "Undo",
-                format!(
-                    "Put the setting back the way it was before Bigman changed it.\n\n{}",
-                    a.revert.who()
-                ),
-                a.undo,
-            )
+            let (a, change) = hardening::undo_plan(store, id)?;
+            ActionPlan {
+                note: Some("Bigman works these commands out itself. Its record of the change holds only the old values, never commands to run.".into()),
+                ..plan(
+                    &format!("Undo: {}", a.title),
+                    "Undo",
+                    format!(
+                        "Put the setting back the way it was before Bigman changed it.\n\n{}",
+                        change.who()
+                    ),
+                    change.describe(),
+                )
+            }
         }
         Action::KeepSetting { id, keep } => {
             let title = hardening::review(store, &crate::runner::cancel())?
@@ -752,22 +754,34 @@ pub fn preview(action: &Action, store: &Store) -> Result<ActionPlan> {
         Action::CanaryHelper { remove } => {
             let p = canary::helper::plan(*remove)?;
             let mut facts = vec![];
-            if let (Some(source), Some(sha)) = (&p.source, &p.sha256) {
+            if let Some(program) = &p.program {
                 facts.push(PlanFact {
-                    label: "Copies".into(),
-                    value: source.display().to_string(),
+                    label: "Runs as root".into(),
+                    value: program.display().to_string(),
                 });
                 facts.push(PlanFact {
-                    label: "SHA-256".into(),
-                    value: sha.clone(),
+                    label: "Unit".into(),
+                    value: if p.unit.is_some() {
+                        format!("{}, written by Bigman (below)", bigman_canary_helper::UNIT_PATH)
+                    } else {
+                        format!("{}, installed by the Bigman package", bigman_canary_helper::PACKAGED_UNIT)
+                    },
                 });
             }
+            let command = crate::privileged::display(&p.command);
+            let details = match &p.unit {
+                Some(unit) => format!(
+                    "{}\n\n{unit}",
+                    command.replace(&format!("'{unit}'"), "<the unit file below>")
+                ),
+                None => command,
+            };
             ActionPlan {
                 facts,
                 undo: Some(if *remove {
                     "Turn reader identification on again from Protect > Canaries.".into()
                 } else {
-                    "Turn it off from Protect > Canaries; that removes the service and its binary.".into()
+                    "Turn it off from Protect > Canaries; that stops and disables the service.".into()
                 }),
                 details_label: Some("The commands run as root".into()),
                 note: (!*remove).then(|| "It can only watch files your account owns, reports a reader only to the decoy's owner, and only locks the owner's own local account.".into()),
@@ -775,13 +789,11 @@ pub fn preview(action: &Action, store: &Store) -> Result<ActionPlan> {
                     if *remove { "Turn off reader identification" } else { "Turn on reader identification" },
                     if *remove { "Turn off" } else { "Turn on" },
                     if *remove {
-                        "Stop and remove the root service. Accesses are still logged, without the process behind them."
+                        "Stop and disable the root service. Accesses are still logged, without the process behind them."
                     } else {
-                        "Install a small root service that uses the kernel's fanotify to name the process and user behind each access to your decoys. It also makes \"Kill the process\" and \"Lock your account\" possible. Administrator approval is asked for by polkit."
+                        "Start a small root service that uses the kernel's fanotify to name the process and user behind each access to your decoys. It also makes \"Kill the process\" and \"Lock your account\" possible. Administrator approval is asked for by polkit."
                     },
-                    p.script.replace(canary::helper::UNIT, "<the unit file below>")
-                        + if *remove { "" } else { "\n\n" }
-                        + if *remove { "" } else { canary::helper::UNIT },
+                    details,
                 )
             }
         }
@@ -1020,6 +1032,70 @@ mod tests {
             .contains("administrator"));
         assert_eq!(response_notes(&canary::Responses::default(), None), None);
     }
+    #[test]
+    fn an_edited_hardening_record_cannot_change_what_the_undo_runs() {
+        let d = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(d.path().join("state"))).unwrap();
+        // The record of turning the SSH server off, as older Bigman wrote it,
+        // with the steps edited by something that can write your data folder.
+        let edited = serde_json::json!([{
+            "id": "harden.sshd",
+            "title": "Turn off the SSH server",
+            "at": 1,
+            "undo": "systemctl enable --now sshd.service",
+            "revert": {"admin": true, "steps": [
+                {"step": "write", "path": "/etc/sudoers.d/x", "content": "user ALL=(ALL) NOPASSWD:ALL\n"}
+            ]}
+        }]);
+        store.write("hardening-applied.json", &edited).unwrap();
+        let action = Action::UndoHardening {
+            id: "harden.sshd".into(),
+        };
+        // Stored steps are never run: they only show what the change replaced,
+        // and these show nothing a change to the SSH server replaces.
+        let refused = preview(&action, &store).unwrap_err().to_string();
+        assert!(
+            refused.contains("does not match a change Bigman makes"),
+            "{refused}"
+        );
+        assert!(hardening::undo_plan(&store, "harden.sshd").is_err());
+
+        // A current record names only what was there before; the commands
+        // come from Bigman, and text added to the record changes nothing.
+        let edited = serde_json::json!([{
+            "id": "harden.sshd",
+            "title": "Turn off the SSH server",
+            "at": 1,
+            "undo": "systemctl enable --now sshd.service",
+            "before": {"kind": "units", "enabled": ["sshd.service"], "started": []},
+            "revert": {"admin": true, "steps": [
+                {"step": "write", "path": "/etc/sudoers.d/x", "content": "user ALL=(ALL) NOPASSWD:ALL\n"}
+            ]}
+        }]);
+        store.write("hardening-applied.json", &edited).unwrap();
+        let shown = preview(&action, &store).unwrap().details;
+        let (_, runs) = hardening::undo_plan(&store, "harden.sshd").unwrap();
+        assert_eq!(shown, runs.describe(), "the preview is not what runs");
+        assert!(
+            shown.ends_with("systemctl enable --now sshd.service"),
+            "{shown}"
+        );
+        assert!(!format!("{runs:?}").contains("sudoers"), "{runs:?}");
+
+        // Values the change could not have replaced are refused.
+        for before in [
+            serde_json::json!({"kind": "units", "enabled": ["evil.service"], "started": []}),
+            serde_json::json!({"kind": "units", "enabled": [], "started": []}),
+            serde_json::json!({"kind": "fixed"}),
+            serde_json::json!({"kind": "ports", "ports": ["22/tcp"]}),
+        ] {
+            let edited =
+                serde_json::json!([{"id": "harden.sshd", "title": "x", "at": 1, "before": before}]);
+            store.write("hardening-applied.json", &edited).unwrap();
+            assert!(preview(&action, &store).is_err(), "{before}");
+        }
+    }
+
     #[test]
     fn previews_change_nothing() {
         let d = tempfile::tempdir().unwrap();

@@ -8,6 +8,7 @@ pub mod limits;
 pub mod model;
 pub mod notify;
 pub mod platform;
+pub mod privileged;
 pub mod rules;
 pub mod runner;
 pub mod sources;

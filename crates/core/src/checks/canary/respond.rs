@@ -126,6 +126,13 @@ pub struct Reader {
     pub cmdline: String,
     pub start_time: Option<u64>,
     pub parents: Vec<String>,
+    /// Why some code the process runs may not be root's; empty when all of it
+    /// is, None when the helper did not check (another account's process, an
+    /// older helper). Only a process with all of its code root's can be a
+    /// routine reader.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(skip)]
+    pub user_code: Option<Vec<String>>,
 }
 
 impl From<bigman_canary_helper::Reader> for Reader {
@@ -140,6 +147,7 @@ impl From<bigman_canary_helper::Reader> for Reader {
             cmdline: r.cmdline,
             start_time: r.start_time,
             parents: r.parents,
+            user_code: r.user_code,
         }
     }
 }
@@ -147,7 +155,9 @@ impl From<bigman_canary_helper::Reader> for Reader {
 /// Programs that read the files of any folder they show or index. GTK and KDE
 /// look inside a file whose name does not say what it is (`backup-access.env`)
 /// to choose its icon, so opening the decoy's folder reads the decoy. Matched
-/// by the program's own file under /usr, which only root can replace.
+/// by the program's own file under /usr, which only root can replace, and
+/// only when the helper found all of the process's code to be root's: the
+/// name or path alone is easy for a program running as you to take on.
 const FOLDER_BROWSERS: &[&str] = &[
     "nautilus",
     "nemo",
@@ -185,17 +195,53 @@ impl Reader {
             .and_then(|n| n.to_str())
             .is_some_and(|n| names.contains(&n))
     }
+    /// Every piece of code the helper saw the process run is a file only root
+    /// could have replaced, and no debugger is attached.
+    fn system_code(&self) -> bool {
+        self.user_code.as_ref().is_some_and(Vec::is_empty)
+    }
     /// A file manager, file chooser or search indexer installed by the system.
     pub fn folder_browser(&self) -> bool {
-        self.program().is_some_and(|p| p.starts_with("/usr")) && self.program_named(FOLDER_BROWSERS)
+        self.folder_browser_with(|p| crate::privileged::root_only(p).is_ok())
     }
-    /// One of Bigman's programs, from the folder this one runs from.
+    fn folder_browser_with(&self, root_only: impl Fn(&Path) -> bool) -> bool {
+        self.program()
+            .is_some_and(|p| p.starts_with("/usr") && root_only(p))
+            && self.program_named(FOLDER_BROWSERS)
+            && self.system_code()
+    }
+    /// Bigman itself: the monitoring process (same PID and start time), or
+    /// one of Bigman's programs installed system-wide beside this one with
+    /// all of its code root's. A Bigman in a folder you own does not count,
+    /// since any program running as you could take its name and place.
     pub fn bigman(&self) -> bool {
         let here = std::env::current_exe().ok();
         let here = here.as_deref().and_then(Path::parent);
+        let me = std::process::id();
+        self.bigman_with(
+            (
+                me,
+                bigman_canary_helper::reader::start_time(Path::new("/proc"), me),
+            ),
+            here,
+            |p| crate::privileged::root_only(p).is_ok(),
+        )
+    }
+    fn bigman_with(
+        &self,
+        monitor: (u32, Option<u64>),
+        here: Option<&Path>,
+        root_only: impl Fn(&Path) -> bool,
+    ) -> bool {
+        if (self.pid, self.start_time) == monitor && monitor.1.is_some() {
+            return true;
+        }
         self.program_named(BIGMAN)
+            && self.system_code()
             && here.is_some()
-            && self.program().and_then(Path::parent) == here
+            && self
+                .program()
+                .is_some_and(|p| p.parent() == here && root_only(p))
     }
     /// "firefox (PID 4242, user ana)".
     pub fn label(&self) -> String {
@@ -327,8 +373,10 @@ pub fn drop_test_marker(store: &Store, id: &str) {
 
 /// True when the access is Bigman's own test read: a marker is waiting, the
 /// access is a read and nothing else, and the testing process is among the
-/// readers the helper named (or none was named). The marker is used up, so one
-/// test accounts for one access.
+/// readers the helper named, and is Bigman by [`Reader::bigman`] (or none was
+/// named). The marker is in your data folder, so any program running as you
+/// could write one; with reader identification its process must still be
+/// Bigman. The marker is used up, so one test accounts for one access.
 pub fn take_self_test(store: &Store, id: &str, kinds: &[&str], readers: &[Reader]) -> bool {
     let Ok(marker) = store.read::<TestMarker>(&marker_name(id)) else {
         return false;
@@ -338,7 +386,7 @@ pub fn take_self_test(store: &Store, id: &str, kinds: &[&str], readers: &[Reader
         return false;
     }
     if kinds != ["content read"]
-        || !(readers.is_empty() || readers.iter().any(|r| r.pid == marker.pid))
+        || !(readers.is_empty() || readers.iter().any(|r| r.pid == marker.pid && r.bigman()))
     {
         return false;
     }
@@ -871,33 +919,97 @@ mod tests {
         assert_eq!(logged_out_recently(&store, &id), Some(now() - 10));
     }
 
-    #[test]
-    fn file_managers_and_bigman_itself_are_routine_readers() {
-        let reader = |name: &str, exe: &str| Reader {
+    fn reader(name: &str, exe: &str) -> Reader {
+        Reader {
             pid: 7,
             name: name.into(),
             exe: Some(exe.into()),
+            user_code: Some(vec![]),
             ..Reader::default()
-        };
+        }
+    }
+
+    #[test]
+    fn file_managers_whose_code_is_all_roots_are_routine_readers() {
+        let under_usr = |p: &Path| p.starts_with("/usr");
         let files = reader("nautilus", "/usr/bin/nautilus");
         let updated = reader("localsearch-3", "/usr/libexec/localsearch-3 (deleted)");
+        assert!(files.folder_browser_with(under_usr) && updated.folder_browser_with(under_usr));
         // The name alone proves nothing: anyone can call a program nautilus.
         let imposter = reader("nautilus", "/home/u/.cache/nautilus");
         let other = reader("rg", "/usr/bin/rg");
-        assert!(files.folder_browser() && updated.folder_browser());
-        assert!(!imposter.folder_browser() && !other.folder_browser());
+        assert!(!imposter.folder_browser_with(under_usr) && !other.folder_browser_with(under_usr));
+        // Nor does the system's own nautilus running code of yours
+        // (LD_PRELOAD=steal.so /usr/bin/nautilus), being debugged, or not
+        // checked at all (another account's process, an older helper).
+        for code in [
+            Some(vec![
+                "it runs /home/u/steal.so: /home/u/steal.so is not owned by root".to_string(),
+            ]),
+            None,
+        ] {
+            let hijacked = Reader {
+                user_code: code,
+                ..files.clone()
+            };
+            assert!(!hijacked.folder_browser_with(under_usr));
+        }
+        // A program under /usr that root does not own alone.
+        assert!(!files.folder_browser_with(|_| false));
+        // The real rule on this machine: a file of yours is never root-only.
+        let d = tempfile::tempdir().unwrap();
+        let mine = d.path().join("nautilus");
+        std::fs::write(&mine, "").unwrap();
+        assert!(!reader("nautilus", mine.to_str().unwrap()).folder_browser());
         assert_eq!(routine_readers(&[]), None);
-        assert_eq!(routine_readers(&[files.clone(), other]), None);
         assert_eq!(routine_readers(&[imposter]), None);
-        assert!(routine_readers(&[files, updated])
-            .unwrap()
-            .contains("nautilus, localsearch-3"));
-        let here = std::env::current_exe().unwrap();
-        let daemon = reader("bigmand", here.with_file_name("bigmand").to_str().unwrap());
-        assert!(daemon.bigman() && !reader("bigmand", "/tmp/bigmand").bigman());
-        assert!(routine_readers(&[daemon])
-            .unwrap()
-            .contains("Bigman itself"));
+    }
+
+    #[test]
+    fn bigman_is_the_monitor_itself_or_a_system_wide_bigman() {
+        let here = Path::new("/usr/bin");
+        let monitor = (4242, Some(99));
+        let yes = |_: &Path| true;
+        let daemon = reader("bigmand", "/usr/bin/bigmand");
+        assert!(daemon.bigman_with(monitor, Some(here), yes));
+        // From a folder you own, a name taken from Bigman's (the native host's,
+        // which install.sh never creates) counts for nothing.
+        let local = Path::new("/home/u/.local/bin");
+        let host = reader(
+            "bigman-native-host",
+            "/home/u/.local/bin/bigman-native-host",
+        );
+        assert!(!host.bigman_with(monitor, Some(local), |p| !p.starts_with("/home")));
+        // Nor does a system Bigman running code of yours.
+        let hijacked = Reader {
+            user_code: Some(vec!["a debugger (process 1) is attached to it".into()]),
+            ..daemon.clone()
+        };
+        assert!(!hijacked.bigman_with(monitor, Some(here), yes));
+        assert!(!reader("bigmand", "/tmp/bigmand").bigman_with(monitor, Some(here), yes));
+        // The monitoring process itself, wherever it was installed.
+        let itself = Reader {
+            pid: 4242,
+            start_time: Some(99),
+            user_code: None,
+            ..reader("bigmand", "/home/u/.local/bin/bigmand")
+        };
+        assert!(itself.bigman_with(monitor, Some(local), |_| false));
+        // A reused PID is not it.
+        let reused = Reader {
+            start_time: Some(100),
+            ..itself.clone()
+        };
+        assert!(!reused.bigman_with(monitor, Some(local), |_| false));
+        // This test process, as the helper would name it, is the monitor here.
+        let me = std::process::id();
+        let this = Reader {
+            pid: me,
+            start_time: bigman_canary_helper::reader::start_time(Path::new("/proc"), me),
+            ..Reader::default()
+        };
+        assert!(this.bigman());
+        assert!(routine_readers(&[this]).unwrap().contains("Bigman itself"));
     }
 
     #[test]
@@ -990,12 +1102,40 @@ mod tests {
         mark_test(&store, &id).unwrap();
         let me = Reader {
             pid: std::process::id(),
+            start_time: bigman_canary_helper::reader::start_time(
+                Path::new("/proc"),
+                std::process::id(),
+            ),
             ..Reader::default()
         };
         let other = Reader {
             pid: 1,
             ..Reader::default()
         };
+        // A marker naming a process that is not Bigman (any program running
+        // as you can write one) does not make its read a test.
+        let forged = Reader {
+            pid: 4242,
+            exe: Some("/home/u/.cache/stealer".into()),
+            ..Reader::default()
+        };
+        store
+            .write(
+                &marker_name(&id),
+                &TestMarker {
+                    pid: 4242,
+                    until: now() + 60,
+                },
+            )
+            .unwrap();
+        assert!(!take_self_test(
+            &store,
+            &id,
+            &read,
+            std::slice::from_ref(&forged)
+        ));
+        drop_test_marker(&store, &id);
+        mark_test(&store, &id).unwrap();
         // Someone else's read, or anything more than a read, leaves the marker for the test.
         assert!(!take_self_test(
             &store,

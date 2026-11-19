@@ -213,9 +213,40 @@ pub struct Suggestion {
     pub fix: Fix,
     /// You chose to keep this setting.
     pub kept: bool,
+    /// The change, and what it replaces for the undo to put back.
     #[serde(skip)]
     #[ts(skip)]
-    pub change: Option<(Change, Change)>,
+    pub change: Option<(Change, Before)>,
+}
+
+/// What a change replaced, which is all Bigman records about it. The undo's
+/// commands are never stored: [`undo_change`] works them out from the
+/// suggestion's id and this, for the preview and again when the undo runs, so
+/// the preview is exactly what runs. The record lives in your data folder,
+/// where any program running as you can edit it, so every value is checked
+/// against what the change for that id could have replaced: an edited record
+/// can at most ask for the reverse of a change Bigman offers, shown as such.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Before {
+    /// The undo is the same whatever was there before.
+    Fixed,
+    /// The service's units that were enabled, and those that were only running.
+    Units {
+        enabled: Vec<String>,
+        started: Vec<String>,
+    },
+    /// The firewall that was installed but off: "firewalld" or "ufw".
+    Firewall { name: String },
+    /// The port ranges the zone opened, as firewalld writes them.
+    Ports { ports: Vec<String> },
+    /// Screen-lock settings as they were; None was the default.
+    ScreenLock {
+        desktop: Desktop,
+        settings: Vec<(String, Option<String>)>,
+    },
+    /// The home folder's permission bits.
+    Mode { mode: u32 },
 }
 
 /// A change Bigman made, kept so it can be undone later.
@@ -227,8 +258,20 @@ pub struct AppliedChange {
     pub at: u64,
     /// The undo, as it will run.
     pub undo: String,
-    #[ts(skip)]
-    pub revert: Change,
+}
+
+/// How a change is kept in the store. Records written before Bigman stopped
+/// storing commands have `revert` instead of `before`; it is only read to work
+/// out `before`, never run.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Record {
+    id: String,
+    title: String,
+    at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    before: Option<Before>,
+    #[serde(default, skip_serializing)]
+    revert: Option<Change>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -457,7 +500,7 @@ impl Builder<'_> {
         why: &str,
         tradeoff: String,
         fix: Fix,
-        change: Option<(Change, Change)>,
+        change: Option<(Change, Before)>,
     ) {
         self.suggestions.push(Suggestion {
             id,
@@ -496,7 +539,7 @@ fn proto(p: Protocol) -> &'static str {
     }
 }
 
-fn units_fix(d: &Daemon, units: &BTreeMap<String, UnitState>) -> (Change, Change, Vec<String>) {
+fn units_fix(d: &Daemon, units: &BTreeMap<String, UnitState>) -> (Change, Before, Vec<String>) {
     let on: Vec<(&str, &UnitState)> = d
         .units
         .iter()
@@ -505,36 +548,34 @@ fn units_fix(d: &Daemon, units: &BTreeMap<String, UnitState>) -> (Change, Change
         .collect();
     let mut disable = vec!["systemctl", "disable", "--now"];
     disable.extend(on.iter().map(|(u, _)| *u));
-    let enabled: Vec<&str> = on
+    let enabled = on
         .iter()
         .filter(|(_, s)| s.is_enabled())
-        .map(|(u, _)| *u)
+        .map(|(u, _)| u.to_string())
         .collect();
-    let started: Vec<&str> = on
+    let started = on
         .iter()
         .filter(|(_, s)| s.is_active() && !s.is_enabled())
-        .map(|(u, _)| *u)
+        .map(|(u, _)| u.to_string())
         .collect();
-    let mut undo = vec![];
-    if !enabled.is_empty() {
-        let mut a = vec!["systemctl", "enable", "--now"];
-        a.extend(&enabled);
-        undo.push(run(&a));
-    }
-    if !started.is_empty() {
-        let mut a = vec!["systemctl", "start"];
-        a.extend(&started);
-        undo.push(run(&a));
-    }
     let lines = on
         .iter()
         .map(|(u, s)| format!("{u}: {}, {}", s.enabled, s.active))
         .collect();
     (
         Change::admin(vec![run(&disable)]),
-        Change::admin(undo),
+        Before::Units { enabled, started },
         lines,
     )
+}
+
+/// The id of a network service's suggestion.
+fn daemon_id(d: &Daemon) -> String {
+    if d.rule == "harden.service.network" {
+        format!("{}:{}", d.rule, d.key)
+    } else {
+        d.rule.to_string()
+    }
 }
 
 fn daemons(b: &mut Builder) {
@@ -574,11 +615,7 @@ fn daemons(b: &mut Builder) {
             }
         }
         reaches.dedup();
-        let id = if d.rule == "harden.service.network" {
-            format!("{}:{}", d.rule, d.key)
-        } else {
-            d.rule.to_string()
-        };
+        let id = daemon_id(d);
         let mut summary = format!("{} is on. It {}.", capital(d.name), d.does);
         if reaches.is_empty() {
             summary.push_str(" It is not listening on its usual port right now.");
@@ -693,14 +730,14 @@ fn firewall_rules(b: &mut Builder) {
                     Fix::Bigman { admin: true, verb: "Turn on".into() },
                     Some((
                         Change::admin(vec![run(&["systemctl", "enable", "--now", "firewalld.service"])]),
-                        Change::admin(vec![run(&["systemctl", "disable", "--now", "firewalld.service"])]),
+                        Before::Firewall { name: "firewalld".into() },
                     )),
                 ),
                 Some("ufw") => (
                     Fix::Bigman { admin: true, verb: "Turn on".into() },
                     Some((
                         Change::admin(vec![run(&["ufw", "--force", "enable"])]),
-                        Change::admin(vec![run(&["ufw", "disable"])]),
+                        Before::Firewall { name: "ufw".into() },
                     )),
                 ),
                 _ => (
@@ -760,17 +797,10 @@ fn firewall_rules(b: &mut Builder) {
                             .is_some_and(|w| w.starts_with("it opens"))
                 });
                 let specs: Vec<String> = wide.iter().map(|r| r.spec()).collect();
-                let mut remove = vec![
-                    "firewall-cmd".to_string(),
-                    "--permanent".into(),
-                    format!("--zone={}", z.name),
-                ];
-                let mut add = remove.clone();
-                remove.extend(specs.iter().map(|s| format!("--remove-port={s}")));
-                add.extend(specs.iter().map(|s| format!("--add-port={s}")));
-                let reload = run(&["firewall-cmd", "--reload"]);
-                let change = Change::admin(vec![Step::Run { argv: remove }, reload.clone()]);
-                let undo = Change::admin(vec![Step::Run { argv: add }, reload]);
+                let change = zone_ports(&z.name, "--remove-port", &specs);
+                let undo = Before::Ports {
+                    ports: specs.clone(),
+                };
                 let mut summary = format!(
                     "The {} zone lets other computers reach any program that listens on {}. It applies to {}.",
                     z.name,
@@ -869,12 +899,8 @@ fn sysctl_rules(b: &mut Builder) {
             },
             run(&["sysctl", "-w", &format!("{}={}", k.key, k.value)]),
         ]);
-        let undo = Change::admin(vec![
-            Step::Remove {
-                path: k.file.into(),
-            },
-            run(&["sysctl", "-w", &format!("{}={}", k.key, state.value.trim())]),
-        ]);
+        // Only a value of 0 is suggested, so the undo always puts back 0.
+        let undo = Before::Fixed;
         b.suggest(
             k.rule.into(),
             k.rule,
@@ -918,14 +944,9 @@ fn llmnr_rule(b: &mut Builder) {
                         "# Written by Bigman. Remove this file to undo.\n[Resolve]\nLLMNR=no\n"
                             .into(),
                 },
-                restart.clone(),
-            ]);
-            let undo = Change::admin(vec![
-                Step::Remove {
-                    path: LLMNR_DROPIN.into(),
-                },
                 restart,
             ]);
+            let undo = Before::Fixed;
             b.suggest(
                 "harden.name.llmnr".into(),
                 "harden.name.llmnr",
@@ -978,33 +999,9 @@ fn screen_lock_rule(b: &mut Builder) {
         Desktop::Kde => {
             let mut set = vec![];
             let mut put_back = vec![];
-            let write = |key: &str, value: &str| {
-                run(&[
-                    "kwriteconfig6",
-                    "--file",
-                    "kscreenlockerrc",
-                    "--group",
-                    "Daemon",
-                    "--key",
-                    key,
-                    value,
-                ])
-            };
             let mut touch = |key: &str, value: &str| {
-                set.push(write(key, value));
-                put_back.push(match raw(key) {
-                    Some(old) => write(key, &old),
-                    None => run(&[
-                        "kwriteconfig6",
-                        "--file",
-                        "kscreenlockerrc",
-                        "--group",
-                        "Daemon",
-                        "--key",
-                        key,
-                        "--delete",
-                    ]),
-                });
+                set.push(kde_write(key, Some(value)));
+                put_back.push((key.to_string(), raw(key)));
             };
             if !lock.auto_lock {
                 touch("Autolock", "true");
@@ -1015,16 +1012,7 @@ fn screen_lock_rule(b: &mut Builder) {
             if !lock.on_resume {
                 touch("LockOnResume", "true");
             }
-            let reload = run(&[
-                "dbus-send",
-                "--session",
-                "--type=method_call",
-                "--dest=org.freedesktop.ScreenSaver",
-                "/ScreenSaver",
-                "org.kde.screensaver.configure",
-            ]);
-            set.push(reload.clone());
-            put_back.push(reload);
+            set.push(kde_reload());
             let evidence = ["Autolock", "Timeout", "LockOnResume"]
                 .iter()
                 .map(|k| {
@@ -1034,37 +1022,36 @@ fn screen_lock_rule(b: &mut Builder) {
                     )
                 })
                 .collect::<Vec<_>>();
-            (Change::user(set), Change::user(put_back), evidence)
+            (Change::user(set), put_back, evidence)
         }
         Desktop::Gnome => {
             let mut set = vec![];
             let mut put_back = vec![];
-            let mut touch = |schema: &str, key: &str, value: &str| {
-                set.push(run(&["gsettings", "set", schema, key, value]));
-                put_back.push(match raw(key) {
-                    Some(old) => run(&["gsettings", "set", schema, key, &old]),
-                    None => run(&["gsettings", "reset", schema, key]),
-                });
+            let mut touch = |key: &str, value: &str| {
+                if let Some(step) = gnome_write(key, Some(value)) {
+                    set.push(step);
+                    put_back.push((key.to_string(), raw(key)));
+                }
             };
             if !lock.auto_lock {
-                touch("org.gnome.desktop.screensaver", "lock-enabled", "true");
+                touch("lock-enabled", "true");
             }
             if lock.minutes == 0 {
-                touch("org.gnome.desktop.session", "idle-delay", "uint32 300");
+                touch("idle-delay", "uint32 300");
             }
             if !lock.on_resume {
-                touch(
-                    "org.gnome.desktop.screensaver",
-                    "ubuntu-lock-on-suspend",
-                    "true",
-                );
+                touch("ubuntu-lock-on-suspend", "true");
             }
             let evidence = ["lock-enabled", "idle-delay", "ubuntu-lock-on-suspend"]
                 .iter()
                 .filter_map(|k| raw(k).map(|v| format!("{k} {v}")))
                 .collect();
-            (Change::user(set), Change::user(put_back), evidence)
+            (Change::user(set), put_back, evidence)
         }
+    };
+    let undo = Before::ScreenLock {
+        desktop: lock.desktop,
+        settings: undo,
     };
     // A key an administrator locked cannot be written as you, so the change would fail.
     let locked: Vec<&str> = [
@@ -1242,7 +1229,7 @@ fn account_rules(b: &mut Builder) {
             Fix::Bigman { admin: true, verb: "Leave".into() },
             Some((
                 Change::admin(vec![run(&["gpasswd", "-d", &user, "docker"])]),
-                Change::admin(vec![run(&["usermod", "-aG", "docker", &user])]),
+                Before::Fixed,
             )),
         );
         b.checked(check);
@@ -1290,7 +1277,7 @@ fn account_rules(b: &mut Builder) {
                 Fix::Bigman { admin: false, verb: "Make private".into() },
                 Some((
                     Change::user(vec![run(&["chmod", &format!("{new:o}"), &path])]),
-                    Change::user(vec![run(&["chmod", &format!("{:o}", h.mode & 0o7777), &path])]),
+                    Before::Mode { mode: h.mode & 0o7777 },
                 )),
             );
             b.checked(check);
@@ -1325,7 +1312,7 @@ fn account_rules(b: &mut Builder) {
                 Fix::Bigman { admin: false, verb: "Turn off scripts".into() },
                 Some((
                     Change::user(vec![run(&["npm", "config", "set", "ignore-scripts", "true", "--location=user"])]),
-                    Change::user(vec![run(&["npm", "config", "delete", "ignore-scripts", "--location=user"])]),
+                    Before::Fixed,
                 )),
             );
             b.checked(check);
@@ -1371,8 +1358,36 @@ fn kept(store: &Store) -> BTreeSet<String> {
     store.read(KEPT).unwrap_or_default()
 }
 
-fn applied(store: &Store) -> Vec<AppliedChange> {
+fn records(store: &Store) -> Vec<Record> {
     store.read(APPLIED).unwrap_or_default()
+}
+
+/// What a record says the change replaced: `before`, or for an older record,
+/// what its stored steps show. Those steps are only read here, never run, and
+/// what comes out is checked by [`undo_change`] like any other record.
+fn before_of(r: &Record) -> Option<Before> {
+    r.before
+        .clone()
+        .or_else(|| legacy_before(&r.id, r.revert.as_ref()?))
+}
+
+/// Changes Bigman made, each with its undo as it will run, or why it cannot.
+fn applied(store: &Store) -> Vec<AppliedChange> {
+    records(store)
+        .into_iter()
+        .map(|r| AppliedChange {
+            undo: match before_of(&r)
+                .context(UNREADABLE)
+                .and_then(|b| undo_change(&r.id, &b)?.resolved())
+            {
+                Ok(change) => change.describe(),
+                Err(e) => e.to_string(),
+            },
+            id: r.id,
+            title: r.title,
+            at: r.at,
+        })
+        .collect()
 }
 
 /// The report form of a review: one finding per open suggestion.
@@ -1415,7 +1430,7 @@ pub fn review(store: &Store, stop: &Cancel) -> Result<HardeningReview> {
 }
 
 /// The open suggestion with this id and the change Bigman would make for it.
-pub fn find(store: &Store, id: &str, stop: &Cancel) -> Result<(Suggestion, Change, Change)> {
+pub fn find(store: &Store, id: &str, stop: &Cancel) -> Result<(Suggestion, Change, Before)> {
     let review = review(store, stop)?;
     let s = review
         .suggestions
@@ -1438,18 +1453,20 @@ pub fn find(store: &Store, id: &str, stop: &Cancel) -> Result<(Suggestion, Chang
     Ok((s, change, undo))
 }
 
-/// Makes the change, records how to undo it, and checks that it took.
+/// Makes the change, records what it replaced, and checks that it took.
 pub fn apply(store: &Store, id: &str, stop: &Cancel) -> Result<String> {
-    let (s, change, undo) = find(store, id, stop)?;
+    let (s, change, before) = find(store, id, stop)?;
+    // Refused before anything changes when no undo could be worked out later.
+    undo_change(&s.id, &before)?;
     change.apply(stop)?;
-    let mut done = applied(store);
+    let mut done = records(store);
     done.retain(|a| a.id != s.id);
-    done.push(AppliedChange {
+    done.push(Record {
         id: s.id.clone(),
         title: s.title.clone(),
         at: now(),
-        undo: undo.describe(),
-        revert: undo,
+        before: Some(before),
+        revert: None,
     });
     store.write(APPLIED, &done)?;
     let after = review(store, stop)?;
@@ -1463,21 +1480,292 @@ pub fn apply(store: &Store, id: &str, stop: &Cancel) -> Result<String> {
     })
 }
 
-/// The recorded undo for a change Bigman made.
-pub fn applied_change(store: &Store, id: &str) -> Result<AppliedChange> {
-    applied(store)
+const UNREADABLE: &str = "Bigman cannot tell from its record what this change replaced, so it cannot undo it. Put the setting back yourself.";
+
+/// A change Bigman made and the undo it runs, worked out now from the record.
+/// The preview shows exactly this change and the undo runs exactly it.
+pub fn undo_plan(store: &Store, id: &str) -> Result<(AppliedChange, Change)> {
+    let r = records(store)
         .into_iter()
         .find(|a| a.id == id)
-        .context("Bigman has no record of making this change")
+        .context("Bigman has no record of making this change")?;
+    let change = undo_change(&r.id, &before_of(&r).context(UNREADABLE)?)?.resolved()?;
+    Ok((
+        AppliedChange {
+            id: r.id,
+            title: r.title,
+            at: r.at,
+            undo: change.describe(),
+        },
+        change,
+    ))
 }
 
 pub fn undo(store: &Store, id: &str, stop: &Cancel) -> Result<String> {
-    let a = applied_change(store, id)?;
-    a.revert.apply(stop)?;
-    let mut done = applied(store);
+    let (a, change) = undo_plan(store, id)?;
+    change.apply(stop)?;
+    let mut done = records(store);
     done.retain(|x| x.id != id);
     store.write(APPLIED, &done)?;
     Ok(format!("Put back as it was before \"{}\".", a.title))
+}
+
+const SCREEN_LOCK_KEYS: &[(&str, &str)] = &[
+    ("lock-enabled", "org.gnome.desktop.screensaver"),
+    ("idle-delay", "org.gnome.desktop.session"),
+    ("ubuntu-lock-on-suspend", "org.gnome.desktop.screensaver"),
+];
+const KDE_LOCK_KEYS: &[&str] = &["Autolock", "Timeout", "LockOnResume"];
+
+/// Sets one GNOME screen-lock key, or resets it to the default with `None`.
+/// None for a key Bigman does not change.
+fn gnome_write(key: &str, value: Option<&str>) -> Option<Step> {
+    let (_, schema) = SCREEN_LOCK_KEYS.iter().find(|(k, _)| *k == key)?;
+    Some(match value {
+        Some(v) => run(&["gsettings", "set", schema, key, v]),
+        None => run(&["gsettings", "reset", schema, key]),
+    })
+}
+
+/// Sets one KDE screen-locker key, or deletes it with `None`.
+fn kde_write(key: &str, value: Option<&str>) -> Step {
+    let mut argv = vec![
+        "kwriteconfig6",
+        "--file",
+        "kscreenlockerrc",
+        "--group",
+        "Daemon",
+        "--key",
+        key,
+    ];
+    argv.push(value.unwrap_or("--delete"));
+    run(&argv)
+}
+
+fn kde_reload() -> Step {
+    run(&[
+        "dbus-send",
+        "--session",
+        "--type=method_call",
+        "--dest=org.freedesktop.ScreenSaver",
+        "/ScreenSaver",
+        "org.kde.screensaver.configure",
+    ])
+}
+
+/// Adds or removes port ranges in a firewalld zone, then reloads it.
+fn zone_ports(zone: &str, option: &str, specs: &[String]) -> Change {
+    let mut argv = vec![
+        "firewall-cmd".to_string(),
+        "--permanent".into(),
+        format!("--zone={zone}"),
+    ];
+    argv.extend(specs.iter().map(|s| format!("{option}={s}")));
+    Change::admin(vec![Step::Run { argv }, run(&["firewall-cmd", "--reload"])])
+}
+
+/// A port range Bigman offers to close: at least 1000 ports wide and above 1024.
+fn wide_range(r: &firewall::PortRange) -> bool {
+    r.width() >= 1000 && r.to > 1024
+}
+
+/// The undo of the change for suggestion `id`, from what the change replaced.
+/// Every value is checked against what that change could have replaced, and
+/// the account and home folder come from this process, not the record.
+pub fn undo_change(id: &str, before: &Before) -> Result<Change> {
+    let unexpected = || {
+        anyhow::anyhow!("Bigman's record of this change does not match a change Bigman makes, so it will not undo it. Put the setting back yourself.")
+    };
+    if let Some(d) = DAEMONS.iter().find(|d| daemon_id(d) == id) {
+        let Before::Units { enabled, started } = before else {
+            return Err(unexpected());
+        };
+        let known = |u: &String| d.units.contains(&u.as_str());
+        if (enabled.is_empty() && started.is_empty()) || !enabled.iter().chain(started).all(known) {
+            return Err(unexpected());
+        }
+        let mut steps = vec![];
+        for (verb, units) in [
+            (&["enable", "--now"][..], enabled),
+            (&["start"][..], started),
+        ] {
+            if !units.is_empty() {
+                let mut argv = vec!["systemctl".to_string()];
+                argv.extend(verb.iter().map(|v| v.to_string()));
+                argv.extend(units.iter().cloned());
+                steps.push(Step::Run { argv });
+            }
+        }
+        return Ok(Change::admin(steps));
+    }
+    if let Some(k) = KNOBS.iter().find(|k| k.rule == id) {
+        if *before != Before::Fixed {
+            return Err(unexpected());
+        }
+        return Ok(Change::admin(vec![
+            Step::Remove {
+                path: k.file.into(),
+            },
+            run(&["sysctl", "-w", &format!("{}=0", k.key)]),
+        ]));
+    }
+    if let Some(zone) = id.strip_prefix("harden.firewall.open_range:") {
+        let Before::Ports { ports } = before else {
+            return Err(unexpected());
+        };
+        let zone_ok = !zone.is_empty()
+            && zone.len() <= 64
+            && zone
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-_".contains(c));
+        let ranges: Option<Vec<String>> = ports
+            .iter()
+            .map(|p| {
+                firewall::PortRange::parse(p)
+                    .filter(wide_range)
+                    .map(|r| r.spec())
+            })
+            .collect();
+        return match ranges {
+            Some(specs) if zone_ok && !specs.is_empty() => {
+                Ok(zone_ports(zone, "--add-port", &specs))
+            }
+            _ => Err(unexpected()),
+        };
+    }
+    Ok(match (id, before) {
+        ("harden.firewall.off", Before::Firewall { name }) => match name.as_str() {
+            "firewalld" => Change::admin(vec![run(&[
+                "systemctl",
+                "disable",
+                "--now",
+                "firewalld.service",
+            ])]),
+            "ufw" => Change::admin(vec![run(&["ufw", "disable"])]),
+            _ => return Err(unexpected()),
+        },
+        ("harden.name.llmnr", Before::Fixed) => Change::admin(vec![
+            Step::Remove {
+                path: LLMNR_DROPIN.into(),
+            },
+            run(&["systemctl", "restart", "systemd-resolved.service"]),
+        ]),
+        ("harden.group.docker", Before::Fixed) => {
+            let (user, _) = gather::current_user()
+                .filter(|(u, _)| !u.is_empty())
+                .context("Your account is not in the password database")?;
+            Change::admin(vec![run(&["usermod", "-aG", "docker", &user])])
+        }
+        ("harden.npm.ignore_scripts", Before::Fixed) => Change::user(vec![run(&[
+            "npm",
+            "config",
+            "delete",
+            "ignore-scripts",
+            "--location=user",
+        ])]),
+        ("harden.home.readable", Before::Mode { mode }) if *mode <= 0o7777 => {
+            Change::user(vec![run(&[
+                "chmod",
+                &format!("{mode:o}"),
+                &crate::store::home().to_string_lossy(),
+            ])])
+        }
+        ("harden.screen_lock", Before::ScreenLock { desktop, settings })
+            if !settings.is_empty() =>
+        {
+            let mut steps = vec![];
+            for (key, value) in settings {
+                steps.push(match desktop {
+                    Desktop::Gnome => gnome_write(key, value.as_deref()).ok_or_else(unexpected)?,
+                    Desktop::Kde if KDE_LOCK_KEYS.contains(&key.as_str()) => {
+                        kde_write(key, value.as_deref())
+                    }
+                    Desktop::Kde => return Err(unexpected()),
+                });
+            }
+            if *desktop == Desktop::Kde {
+                steps.push(kde_reload());
+            }
+            Change::user(steps)
+        }
+        _ => return Err(unexpected()),
+    })
+}
+
+/// What an older record's stored steps show the change replaced. Only the
+/// shapes Bigman wrote are understood; anything else gives None.
+fn legacy_before(id: &str, revert: &Change) -> Option<Before> {
+    let argvs: Vec<&[String]> = revert
+        .steps
+        .iter()
+        .filter_map(|s| match s {
+            Step::Run { argv } => Some(argv.as_slice()),
+            _ => None,
+        })
+        .collect();
+    fn words(a: &[String]) -> Vec<&str> {
+        a.iter().map(String::as_str).collect()
+    }
+    if DAEMONS.iter().any(|d| daemon_id(d) == id) {
+        let (mut enabled, mut started) = (vec![], vec![]);
+        for a in &argvs {
+            match words(a).as_slice() {
+                ["systemctl", "enable", "--now", units @ ..] => {
+                    enabled.extend(units.iter().map(|u| u.to_string()))
+                }
+                ["systemctl", "start", units @ ..] => {
+                    started.extend(units.iter().map(|u| u.to_string()))
+                }
+                _ => return None,
+            }
+        }
+        return Some(Before::Units { enabled, started });
+    }
+    if id.starts_with("harden.firewall.open_range:") {
+        let ports = argvs
+            .first()?
+            .iter()
+            .filter_map(|w| w.strip_prefix("--add-port="))
+            .map(String::from)
+            .collect();
+        return Some(Before::Ports { ports });
+    }
+    Some(match id {
+        "harden.firewall.off" => Before::Firewall {
+            name: if words(argvs.first()?).first() == Some(&"ufw") {
+                "ufw".into()
+            } else {
+                "firewalld".into()
+            },
+        },
+        "harden.home.readable" => match words(argvs.first()?).as_slice() {
+            ["chmod", mode, _] => Before::Mode {
+                mode: u32::from_str_radix(mode, 8).ok()?,
+            },
+            _ => return None,
+        },
+        "harden.screen_lock" => {
+            let mut settings = vec![];
+            let mut desktop = Desktop::Gnome;
+            for a in &argvs {
+                match words(a).as_slice() {
+                    ["gsettings", "set", _, key, value] => {
+                        settings.push((key.to_string(), Some(value.to_string())))
+                    }
+                    ["gsettings", "reset", _, key] => settings.push((key.to_string(), None)),
+                    ["kwriteconfig6", .., "--key", key, value] => {
+                        desktop = Desktop::Kde;
+                        let value = (*value != "--delete").then(|| value.to_string());
+                        settings.push((key.to_string(), value));
+                    }
+                    ["dbus-send", ..] => {}
+                    _ => return None,
+                }
+            }
+            Before::ScreenLock { desktop, settings }
+        }
+        _ => Before::Fixed,
+    })
 }
 
 /// Stops (or resumes) suggesting this change.
@@ -1539,14 +1827,27 @@ mod tests {
             "{}",
             ssh.summary
         );
-        let (change, undo) = ssh.change.clone().unwrap();
+        let (change, before) = ssh.change.clone().unwrap();
+        let cmd = |c: &Change| change::tests::admin_command_in(c, "/usr/bin");
         assert_eq!(
-            change.admin_command(),
-            ["pkexec", "systemctl", "disable", "--now", "sshd.service"]
+            cmd(&change),
+            [
+                "/usr/bin/pkexec",
+                "/usr/bin/systemctl",
+                "disable",
+                "--now",
+                "sshd.service"
+            ]
         );
         assert_eq!(
-            undo.admin_command(),
-            ["pkexec", "systemctl", "enable", "--now", "sshd.service"]
+            cmd(&undo_change(&ssh.id, &before).unwrap()),
+            [
+                "/usr/bin/pkexec",
+                "/usr/bin/systemctl",
+                "enable",
+                "--now",
+                "sshd.service"
+            ]
         );
     }
 
@@ -1642,6 +1943,161 @@ mod tests {
     }
 
     #[test]
+    fn every_change_bigman_offers_has_an_undo_it_can_work_out() {
+        let mut i = sshd_on();
+        i.firewall = FirewallState::Off {
+            installed: Some("firewalld".into()),
+        };
+        i.sysctl.insert(
+            "kernel.kptr_restrict".into(),
+            SysctlState {
+                value: "0".into(),
+                set_by: vec![],
+            },
+        );
+        i.units.insert(
+            "systemd-resolved.service".into(),
+            UnitState {
+                load: "loaded".into(),
+                enabled: "enabled".into(),
+                active: "active".into(),
+            },
+        );
+        i.llmnr = Some("yes".into());
+        i.groups = vec!["docker".into()];
+        i.home = Some(HomeState {
+            path: "/home/user".into(),
+            mode: 0o755,
+            other_accounts: vec![],
+        });
+        i.npm = Some(NpmState {
+            version: "10.9.0".into(),
+            ignore_scripts: "false".into(),
+        });
+        i.screen_lock = Some(ScreenLock {
+            desktop: Desktop::Kde,
+            auto_lock: false,
+            minutes: 0,
+            on_resume: true,
+            raw: [("Timeout".to_string(), Some("0".to_string()))].into(),
+            locked: vec![],
+        });
+        let (s, _, _) = assess(&i, &BTreeSet::new());
+        let offered: Vec<&Suggestion> = s
+            .iter()
+            .filter(|s| matches!(s.fix, Fix::Bigman { .. }))
+            .collect();
+        assert!(offered.len() >= 8, "{offered:?}");
+        for s in offered {
+            let (change, before) = s.change.clone().unwrap();
+            // The record goes through the store as JSON.
+            let before: Before =
+                serde_json::from_str(&serde_json::to_string(&before).unwrap()).unwrap();
+            let undo = undo_change(&s.id, &before).unwrap_or_else(|e| panic!("{}: {e}", s.id));
+            assert_eq!(undo.admin, change.admin, "{}", s.id);
+        }
+        let lock = s.iter().find(|s| s.id == "harden.screen_lock").unwrap();
+        let (_, before) = lock.change.clone().unwrap();
+        assert_eq!(
+            undo_change(&lock.id, &before).unwrap().describe(),
+            "kwriteconfig6 --file kscreenlockerrc --group Daemon --key Autolock --delete\n\
+             kwriteconfig6 --file kscreenlockerrc --group Daemon --key Timeout 0\n\
+             dbus-send --session --type=method_call --dest=org.freedesktop.ScreenSaver /ScreenSaver org.kde.screensaver.configure"
+        );
+    }
+
+    #[test]
+    fn a_record_from_an_older_bigman_is_undone_by_what_it_replaced() {
+        let d = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(d.path().join("state"))).unwrap();
+        let old = serde_json::json!([
+            {"id": "harden.sshd", "title": "Turn off the SSH server", "at": 1,
+             "undo": "systemctl enable --now sshd.service\nsystemctl start sshd.socket",
+             "revert": {"admin": true, "steps": [
+                 {"step": "run", "argv": ["systemctl", "enable", "--now", "sshd.service"]},
+                 {"step": "run", "argv": ["systemctl", "start", "sshd.socket"]}]}},
+            {"id": "harden.firewall.open_range:FedoraWorkstation", "title": "Close", "at": 2,
+             "undo": "",
+             "revert": {"admin": true, "steps": [
+                 {"step": "run", "argv": ["firewall-cmd", "--permanent", "--zone=FedoraWorkstation", "--add-port=1025-65535/tcp", "--add-port=1025-65535/udp"]},
+                 {"step": "run", "argv": ["firewall-cmd", "--reload"]}]}},
+            {"id": "harden.screen_lock", "title": "Lock", "at": 3, "undo": "",
+             "revert": {"admin": false, "steps": [
+                 {"step": "run", "argv": ["gsettings", "set", "org.gnome.desktop.screensaver", "lock-enabled", "false"]},
+                 {"step": "run", "argv": ["gsettings", "reset", "org.gnome.desktop.session", "idle-delay"]}]}},
+            {"id": "harden.sysctl.ptrace_scope", "title": "Ptrace", "at": 4, "undo": "",
+             "revert": {"admin": true, "steps": [
+                 {"step": "remove", "path": "/etc/sysctl.d/90-bigman-ptrace-scope.conf"},
+                 {"step": "run", "argv": ["sysctl", "-w", "kernel.yama.ptrace_scope=0"]}]}}
+        ]);
+        store.write(APPLIED, &old).unwrap();
+        let undo = |id: &str| {
+            let r = records(&store).into_iter().find(|r| r.id == id).unwrap();
+            undo_change(id, &before_of(&r).unwrap()).unwrap().describe()
+        };
+        assert_eq!(
+            undo("harden.sshd"),
+            "systemctl enable --now sshd.service\nsystemctl start sshd.socket"
+        );
+        assert_eq!(
+            undo("harden.firewall.open_range:FedoraWorkstation"),
+            "firewall-cmd --permanent --zone=FedoraWorkstation --add-port=1025-65535/tcp --add-port=1025-65535/udp\nfirewall-cmd --reload"
+        );
+        assert_eq!(
+            undo("harden.screen_lock"),
+            "gsettings set org.gnome.desktop.screensaver lock-enabled false\ngsettings reset org.gnome.desktop.session idle-delay"
+        );
+        assert_eq!(
+            undo("harden.sysctl.ptrace_scope"),
+            "rm -f -- /etc/sysctl.d/90-bigman-ptrace-scope.conf\nsysctl -w kernel.yama.ptrace_scope=0"
+        );
+        // The list shows the same undo the preview would.
+        if let Ok((_, change)) = undo_plan(&store, "harden.sshd") {
+            assert_eq!(applied(&store)[0].undo, change.describe());
+        }
+    }
+
+    #[test]
+    fn an_undo_is_held_to_what_its_change_could_have_replaced() {
+        let ports = |p: &[&str]| Before::Ports {
+            ports: p.iter().map(|s| s.to_string()).collect(),
+        };
+        let zone = "harden.firewall.open_range:public";
+        assert!(undo_change(zone, &ports(&["1025-65535/tcp"])).is_ok());
+        // Narrow ranges, low ports, bad zones and other kinds are refused.
+        assert!(undo_change(zone, &ports(&["22/tcp"])).is_err());
+        assert!(undo_change(zone, &ports(&["1-999/tcp"])).is_err());
+        assert!(undo_change(zone, &ports(&[])).is_err());
+        assert!(undo_change(zone, &ports(&["1025-65535/tcp", "x"])).is_err());
+        assert!(undo_change(
+            "harden.firewall.open_range:a b",
+            &ports(&["1025-65535/tcp"])
+        )
+        .is_err());
+        assert!(undo_change("harden.firewall.open_range:", &ports(&["1025-65535/tcp"])).is_err());
+        assert!(undo_change(zone, &Before::Fixed).is_err());
+        let fw = |n: &str| Before::Firewall { name: n.into() };
+        assert!(undo_change("harden.firewall.off", &fw("ufw")).is_ok());
+        assert!(undo_change("harden.firewall.off", &fw("iptables")).is_err());
+        assert!(undo_change("harden.home.readable", &Before::Mode { mode: 0o10000 }).is_err());
+        let lock = |key: &str| Before::ScreenLock {
+            desktop: Desktop::Gnome,
+            settings: vec![(key.into(), None)],
+        };
+        assert!(undo_change("harden.screen_lock", &lock("idle-delay")).is_ok());
+        assert!(undo_change("harden.screen_lock", &lock("picture-uri")).is_err());
+        assert!(undo_change("nothing-bigman-suggests", &Before::Fixed).is_err());
+        // The account comes from this process, never from the record.
+        let docker = undo_change("harden.group.docker", &Before::Fixed);
+        if let Some((me, _)) = gather::current_user() {
+            assert!(docker
+                .unwrap()
+                .describe()
+                .ends_with(&format!("docker {me}")));
+        }
+    }
+
+    #[test]
     fn keeping_and_records_survive_in_the_store() {
         let d = tempfile::tempdir().unwrap();
         let store = Store::open(Some(d.path().join("state"))).unwrap();
@@ -1649,6 +2105,6 @@ mod tests {
         assert!(kept(&store).contains("harden.sshd"));
         keep(&store, "harden.sshd", false).unwrap();
         assert!(kept(&store).is_empty());
-        assert!(applied_change(&store, "harden.sshd").is_err());
+        assert!(undo_plan(&store, "harden.sshd").is_err());
     }
 }

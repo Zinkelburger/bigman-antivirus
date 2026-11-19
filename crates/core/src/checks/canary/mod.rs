@@ -92,7 +92,7 @@ pub fn state(store: &Store) -> Result<CanaryState> {
         canaries: list(store)?,
         monitor: setup::health(store),
         default_path: setup::default_path(),
-        helper_installed: Path::new(bigman_canary_helper::UNIT_PATH).exists(),
+        helper_installed: helper::installed(),
         lock_unavailable: lock_unavailable(Path::new("/etc/passwd"), unsafe { libc::getuid() }),
         lock_warning: lock_warning_here(),
         lock_allowed: helper::lock_allowed(),
@@ -624,8 +624,9 @@ fn decoy_gone(path: &Path) -> bool {
         && matches!(fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
 }
 
-/// How long after a decoy's responses ran they are held back for it, so one
-/// burst of reads runs a script or logs out once.
+/// How long after the responses ran for a reader (or, with no reader named,
+/// for the decoy) they are held back, so one burst of reads runs a script or
+/// logs out once.
 const RESPONSE_COOLDOWN: Duration = Duration::from_secs(60);
 
 /// Runs the monitor in the foreground until `stop`, for `bigman watch`.
@@ -867,6 +868,20 @@ fn persistence_check(store: &Store, stop: &Cancel) -> Result<()> {
     Ok(())
 }
 
+/// What a response cooldown is kept per: each named reader of the decoy (PID
+/// and start time), so a throwaway process that touches the decoy first does
+/// not use up the responses for the one that reads it next. Without reader
+/// identification there is only the decoy.
+fn cooldown_keys(id: &str, readers: &[Reader]) -> Vec<String> {
+    if readers.is_empty() {
+        return vec![id.to_string()];
+    }
+    readers
+        .iter()
+        .map(|r| format!("{id} {} {}", r.pid, r.start_time.unwrap_or_default()))
+        .collect()
+}
+
 /// One noticed access: log it, report it, run the decoy's responses in the
 /// background so the monitor keeps watching meanwhile, then notify.
 fn triggered(
@@ -880,9 +895,12 @@ fn triggered(
     let readers = helper.take_readers(&c.id);
     let self_test = respond::take_self_test(store, &c.id, kinds, &readers);
     let routine = respond::routine_readers(&readers);
-    let cooling = responded
-        .get(&c.id)
-        .is_some_and(|t| t.elapsed() < RESPONSE_COOLDOWN);
+    let keys = cooldown_keys(&c.id, &readers);
+    let cooling = keys.iter().all(|k| {
+        responded
+            .get(k)
+            .is_some_and(|t| t.elapsed() < RESPONSE_COOLDOWN)
+    });
     let run = c.responses.any() && !self_test && routine.is_none() && !cooling;
     let mut entry = Access {
         id: uuid::Uuid::new_v4().to_string(),
@@ -895,8 +913,10 @@ fn triggered(
                 "Bigman's own test read".to_string()
             } else if let Some(why) = &routine {
                 why.clone()
-            } else {
+            } else if readers.is_empty() {
                 "The responses already ran for this decoy in the last minute".to_string()
+            } else {
+                "The responses already ran for this reader in the last minute".to_string()
             }
         }),
         outcomes: vec![],
@@ -924,7 +944,10 @@ fn triggered(
         .unwrap_or_default();
     let summary = format!("{}: {}{by}", c.path.display(), kinds.join(", "));
     if run {
-        responded.insert(c.id.clone(), Instant::now());
+        responded.retain(|_, t| t.elapsed() < RESPONSE_COOLDOWN);
+        for k in keys {
+            responded.insert(k, Instant::now());
+        }
         let (store, commands, c) = (store.clone(), commands.clone(), c.clone());
         // Started before the notification, which can take seconds to post.
         std::thread::spawn(move || {
@@ -948,6 +971,24 @@ fn triggered(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reader_cannot_use_up_the_responses_for_the_next_one() {
+        let reader = |pid, start| Reader {
+            pid,
+            start_time: Some(start),
+            ..Reader::default()
+        };
+        let throwaway = cooldown_keys("d", &[reader(10, 1)]);
+        let thief = cooldown_keys("d", &[reader(11, 2)]);
+        assert!(throwaway.iter().all(|k| !thief.contains(k)));
+        // The same process again, and a reused PID, by start time.
+        assert_eq!(throwaway, cooldown_keys("d", &[reader(10, 1)]));
+        assert_ne!(throwaway, cooldown_keys("d", &[reader(10, 5)]));
+        // Another decoy has its own; with no reader named, only the decoy is known.
+        assert_ne!(throwaway, cooldown_keys("e", &[reader(10, 1)]));
+        assert_eq!(cooldown_keys("d", &[]), ["d"]);
+    }
 
     fn wait_for<T>(mut f: impl FnMut() -> Option<T>) -> T {
         let started = Instant::now();

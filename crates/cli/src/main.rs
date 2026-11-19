@@ -425,6 +425,17 @@ fn run() -> Result<()> {
     } else {
         Cli::parse()
     };
+    // The package manager runs the receipt hook as root, often with no HOME
+    // (systemd timers) or with your HOME (sudo -E). It needs no store, and an
+    // error here would stop the transaction, so it is handled first.
+    if let Some(Commands::Receipt {
+        stage,
+        preview,
+        manager,
+    }) = &cli.command
+    {
+        std::process::exit(receipt_hook(stage.as_deref(), *preview, manager.as_deref()));
+    }
     let store = Store::open(cli.state)?;
     let stop = runner::cancel();
     let signal = stop.clone();
@@ -869,22 +880,8 @@ fn run() -> Result<()> {
             daemon_live(command, cli.json)?;
             None
         }
-        Some(Commands::Receipt {
-            stage,
-            preview,
-            manager,
-        }) => {
-            if let Some(stage) = stage {
-                preview_stage(&stage)?;
-            } else if preview {
-                let manager = manager
-                    .as_deref()
-                    .and_then(bigman_core::checks::preview::Manager::parse)
-                    .ok_or_else(|| anyhow::anyhow!("--manager must be dnf, apt or pacman"))?;
-                std::process::exit(receipt_preview(manager));
-            }
-            None
-        }
+        // Handled before the store is opened.
+        Some(Commands::Receipt { .. }) => None,
         Some(Commands::NativeInstall { extension_id }) => {
             for p in setup::register_native_hosts(extension_id.as_deref())? {
                 println!("Registered {}", p.display());
@@ -1319,6 +1316,28 @@ fn preview_stage(fields: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// The receipt hook's exit code: 0 continues the transaction, and only an
+/// Abort chosen in Bigman gives 1. Anything that goes wrong continues.
+fn receipt_hook(stage: Option<&[String]>, preview: bool, manager: Option<&str>) -> i32 {
+    if let Some(stage) = stage {
+        if let Err(e) = preview_stage(stage) {
+            eprintln!("Bigman: this package is left out of the receipt preview ({e:#}); the transaction continues.");
+        }
+        return 0;
+    }
+    if !preview {
+        return 0;
+    }
+    match manager.and_then(bigman_core::checks::preview::Manager::parse) {
+        // A panic would exit non-zero and stop the transaction too.
+        Some(manager) => std::panic::catch_unwind(|| receipt_preview(manager)).unwrap_or(0),
+        None => {
+            eprintln!("Bigman: --manager must be dnf, apt or pacman; the transaction continues.");
+            0
+        }
+    }
+}
+
 /// 0 to continue, 1 to stop the transaction. Anything that goes wrong continues.
 fn receipt_preview(manager: bigman_core::checks::preview::Manager) -> i32 {
     match receipt_preview_inner(manager) {
@@ -1427,26 +1446,6 @@ fn incoming(
     })
 }
 
-/// Daemons to ask: the one of whoever ran sudo or pkexec, else every running one.
-fn preview_sockets() -> Vec<std::path::PathBuf> {
-    if let Some(socket) = std::env::var_os("BIGMAN_SOCKET") {
-        return vec![socket.into()];
-    }
-    if let Some(uid) = bigman_core::checks::preview::invoking_uid() {
-        return vec![std::path::Path::new("/run/user")
-            .join(uid.to_string())
-            .join("bigman/bigmand.sock")];
-    }
-    std::fs::read_dir("/run/user")
-        .map(|dirs| {
-            dirs.flatten()
-                .map(|d| d.path().join("bigman/bigmand.sock"))
-                .filter(|p| p.exists())
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
 fn receipt_preview_inner(manager: bigman_core::checks::preview::Manager) -> Result<bool> {
     let pending = incoming(manager)?;
     if pending.is_empty() {
@@ -1463,33 +1462,25 @@ fn receipt_preview_inner(manager: bigman_core::checks::preview::Manager) -> Resu
             .to_string()
     })
     .unwrap_or_default();
+    use bigman_core::checks::hooks;
+    // Only the account that started the transaction is asked; with none
+    // (root's own timers and logins) nobody is, and it continues.
+    let Some(uid) = hooks::asking_uid() else {
+        return Ok(true);
+    };
+    let socket = match std::env::var_os("BIGMAN_SOCKET") {
+        Some(socket) => socket.into(),
+        None => hooks::daemon_socket(std::path::Path::new("/run/user"), uid)?,
+    };
     let receipt =
         bigman_core::checks::preview::build(manager, &pending, &command, &runner::cancel());
-    let mut announced = false;
-    for socket in preview_sockets() {
-        let Ok(mut client) = Client::connect_to(&socket) else {
-            continue;
-        };
-        // Said once, in the terminal where the package manager is waiting.
-        if !announced {
-            eprintln!(
-                "Bigman: showing this transaction's receipt; it continues in {} s unless you stop it in Bigman.",
-                bigman_core::checks::preview::DECISION_SECS
-            );
-            announced = true;
-        }
-        client.set_timeout(Some(std::time::Duration::from_secs(
-            bigman_core::checks::preview::DECISION_SECS + 15,
-        )))?;
-        if let ipc::Response::Decision(d) = client.request(ipc::Request::PreviewTransaction {
-            receipt: Box::new(receipt.clone()),
-        })? {
-            if !d.proceed {
-                return Ok(false);
-            }
-        }
-    }
-    Ok(true)
+    hooks::ask(&socket, uid, &receipt, hooks::ASK_LIMIT, || {
+        // In the terminal where the package manager is waiting.
+        eprintln!(
+            "Bigman: showing this transaction's receipt; it continues in {} s unless you stop it in Bigman.",
+            bigman_core::checks::preview::DECISION_SECS
+        );
+    })
 }
 
 /// 1536 → "1.50 KiB": the unit that keeps the number under four digits.

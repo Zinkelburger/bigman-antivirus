@@ -235,6 +235,16 @@ sys.exit(1 if detected else 0)
         # With no daemon to ask, the transaction always continues.
         alone = subprocess.run([str(bin_dir / 'bigman'), 'receipt', '--preview', '--manager', 'dnf'], env=dict(preview_env, BIGMAN_SOCKET=str(root / 'none.sock')), capture_output=True, text=True, timeout=30)
         assert alone.returncode == 0, alone.stderr
+        # The hook needs no store. Root's timers run it with no HOME, and only an
+        # Abort in Bigman may stop a transaction: a staged package, an unknown
+        # manager or a stage folder it cannot write all continue.
+        bare = {k: v for k, v in preview_env.items() if k not in ('HOME', 'XDG_DATA_HOME')}
+        hook = lambda *args, env=bare: subprocess.run([str(bin_dir / 'bigman'), 'receipt', *args], env=env, capture_output=True, text=True, timeout=30)
+        for run in (hook('--stage', 'nix-0:2.24.9-1.fc44.x86_64', '@commandline', str(fake_rpm), 'I'),
+                    hook('--preview', '--manager', 'dnf', env=dict(bare, BIGMAN_SOCKET=str(root / 'none.sock'))),
+                    hook('--preview', '--manager', 'zypper'),
+                    hook('--stage', 'a', 'b', 'c', 'd', env=dict(bare, BIGMAN_PREVIEW_DIR='/proc/bigman-cannot-write'))):
+            assert run.returncode == 0, (run.args, run.returncode, run.stderr)
 
         cli = lambda *args: subprocess.run([str(bin_dir / 'bigman'), '--json', 'daemon', *args], env=env, capture_output=True, text=True, timeout=30)
         listed = cli('events', '--source', 'scan')
@@ -322,7 +332,7 @@ sys.exit(1 if detected else 0)
         # The app sends only the suggestion's id; the daemon works out the command.
         action = {'kind': 'harden', 'id': 'harden.sshd'}
         plan = value({'type': 'preview', 'action': action}, 'plan')
-        assert plan['verb'] == 'Turn off' and plan['details'] == 'systemctl disable --now sshd.service', plan
+        assert plan['verb'] == 'Turn off' and plan['details'] == f'{htools}/systemctl disable --now sshd.service', plan
         assert 'Polkit asks for your password' in plan['summary'] and hardening_fakes.pkexec_calls(htools) == []
         done = value({'type': 'apply', 'action': action}, 'done')
         assert 'new setting is in place' in done['message'], done
@@ -332,7 +342,7 @@ sys.exit(1 if detected else 0)
         assert [a['id'] for a in after['applied']] == ['harden.sshd']
         assert 'harden.sshd' not in {s['id'] for s in after['suggestions']}
         undo_plan = value({'type': 'preview', 'action': done['undo']}, 'plan')
-        assert undo_plan['details'] == 'systemctl enable --now sshd.service', undo_plan
+        assert undo_plan['details'] == f'{htools}/systemctl enable --now sshd.service', undo_plan
         value({'type': 'apply', 'action': done['undo']}, 'done')
         assert hardening_fakes.unit(htools, 'sshd.service')['active'] == 'active'
         assert value({'type': 'hardening'}, 'hardening')['applied'] == []

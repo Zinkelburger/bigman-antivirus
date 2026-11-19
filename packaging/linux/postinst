@@ -1,0 +1,32 @@
+#!/bin/sh
+# Bigman package, after install or upgrade: Debian postinst ("configure"),
+# RPM %post (1 or 2), Arch post_install and post_upgrade (bigman-bin.install).
+#
+# If reader identification is on, the helper restarts so the new program runs.
+# Older Bigman versions set the helper up as a copy in /usr/local/libexec/bigman
+# with a unit in /etc/systemd/system, which would keep running the old copy and
+# hide the packaged unit: that is moved onto the packaged unit, kept on if it
+# was on. Nothing is started that was not running.
+set -e
+case "$1" in
+  configure | [1-9]*) ;;
+  *) exit 0 ;;
+esac
+# Without a running systemd (a container, an image build) there is nothing to restart.
+[ -d /run/systemd/system ] || exit 0
+unit=bigman-canary-helper.service
+old_unit=/etc/systemd/system/$unit
+old_copy=/usr/local/libexec/bigman/bigman-canary-helper
+if [ -f "$old_unit" ] && grep -qx "ExecStart=$old_copy" "$old_unit"; then
+  enabled=no
+  if systemctl -q is-enabled "$unit" 2> /dev/null; then enabled=yes; fi
+  systemctl disable --now "$unit" > /dev/null 2>&1 || true
+  rm -f "$old_unit" "$old_copy"
+  rmdir /usr/local/libexec/bigman 2> /dev/null || true
+  systemctl daemon-reload || true
+  if [ "$enabled" = yes ]; then systemctl enable --now "$unit" || true; fi
+else
+  systemctl daemon-reload || true
+  systemctl try-restart "$unit" || true
+fi
+exit 0

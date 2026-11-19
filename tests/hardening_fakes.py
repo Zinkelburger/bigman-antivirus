@@ -3,9 +3,10 @@ hermetically and its administrator changes are exercised without root.
 
 - systemctl keeps unit states in a JSON file: sshd starts enabled and running,
   every other unit is not installed. `enable/disable --now` update the file.
-- pkexec logs each command line, then runs it only when the program is one of
-  these fakes; anything else (a script that would write /etc) is logged and not
-  run. Creating `deny-pkexec` in the tools folder makes it exit 126, as when the
+- pkexec logs each command line (the program by name), then runs it only when
+  the program is one of these fakes; a script (sh -c) is logged and not run.
+  Bigman finds these through BIGMAN_TEST_STAND_INS, never PATH, and debug builds
+  only honour that variable. Creating `deny-pkexec` in the tools folder makes it exit 126, as when the
   password dialog is dismissed.
 - npm 10 keeps `ignore-scripts` in a file; kwriteconfig6 edits the private
   kscreenlockerrc; dbus-send does nothing.
@@ -95,13 +96,13 @@ def install(tools: Path) -> dict:
     """Writes the fakes into `tools` and returns the environment additions."""
     tools.mkdir(parents=True, exist_ok=True)
     (tools / 'units.json').write_text(json.dumps({'sshd.service': {'load': 'loaded', 'enabled': 'enabled', 'active': 'active'}}))
-    for name, body in [('systemctl', SYSTEMCTL), ('pkexec', PKEXEC), ('npm', NPM), ('kwriteconfig6', KWRITECONFIG), ('dbus-send', '')]:
+    for name, body in [('systemctl', SYSTEMCTL), ('pkexec', PKEXEC), ('npm', NPM), ('kwriteconfig6', KWRITECONFIG), ('dbus-send', ''), ('sh', '')]:
         script = tools / name
         script.write_text(f'#!{sys.executable}\n{body}')
         script.chmod(0o700)
     # The home-folder change runs chmod itself; give it the real one.
     os.symlink('/usr/bin/chmod' if Path('/usr/bin/chmod').exists() else '/bin/chmod', tools / 'chmod')
-    return {'PATH': str(tools), 'XDG_CURRENT_DESKTOP': 'KDE'}
+    return {'PATH': str(tools), 'BIGMAN_TEST_STAND_INS': str(tools), 'XDG_CURRENT_DESKTOP': 'KDE'}
 
 
 def prepare_home(home: Path) -> None:
@@ -115,7 +116,9 @@ def prepare_home(home: Path) -> None:
 
 def pkexec_calls(tools: Path) -> list:
     log = tools / 'pkexec.log'
-    return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+    calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+    # Bigman names each program by its full path; compare by name.
+    return [[Path(c[0]).name, *c[1:]] if c else c for c in calls]
 
 
 def unit(tools: Path, name: str) -> dict:

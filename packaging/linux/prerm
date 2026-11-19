@@ -1,0 +1,29 @@
+#!/bin/sh
+# Bigman package, before removal (not before an upgrade): Debian prerm
+# ("remove"), RPM %preun (0), Arch pre_remove (bigman-bin.install).
+#
+# Turns reader identification off, deletes what Bigman set up as root for it
+# (a unit it wrote, an older version's copy of the helper, root's
+# account-locking opt-in), and deletes Bigman's receipt-preview hooks that call
+# /usr/bin/bigman: after removal they would point at a missing program, and the
+# package managers stop a transaction when such a hook fails.
+set -e
+case "$1" in
+  remove | 0) ;;
+  *) exit 0 ;;
+esac
+unit=bigman-canary-helper.service
+if [ -d /run/systemd/system ]; then
+  systemctl disable --now "$unit" > /dev/null 2>&1 || true
+fi
+rm -f "/etc/systemd/system/$unit" /usr/local/libexec/bigman/bigman-canary-helper /etc/bigman-canary/lock-uids
+rmdir /usr/local/libexec/bigman /etc/bigman-canary 2> /dev/null || true
+for hook in /etc/dnf/libdnf5-plugins/actions.d/bigman-preview.actions \
+  /etc/apt/apt.conf.d/80bigman-preview \
+  /etc/pacman.d/hooks/bigman-preview.hook; do
+  if [ -f "$hook" ] && grep -q '/usr/bin/bigman receipt' "$hook"; then
+    rm -f "$hook"
+  fi
+done
+if [ -d /run/systemd/system ]; then systemctl daemon-reload || true; fi
+exit 0

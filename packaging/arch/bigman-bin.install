@@ -1,0 +1,12 @@
+# The same scripts the .deb and .rpm run; see the comments in each.
+post_install() {
+  sh /usr/lib/bigman/postinst configure
+}
+
+post_upgrade() {
+  sh /usr/lib/bigman/postinst configure
+}
+
+pre_remove() {
+  sh /usr/lib/bigman/prerm remove
+}

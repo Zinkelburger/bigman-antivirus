@@ -1,7 +1,10 @@
 //! A hardening change as a short list of steps. The same steps render the
 //! preview and run, so what the preview prints is exactly what runs. Steps that
 //! need an administrator run as one script through polkit, so there is one prompt.
-use crate::runner::{self, Cancel};
+use crate::{
+    privileged,
+    runner::{self, Cancel},
+};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{fs, path::PathBuf, process::Command};
@@ -94,19 +97,50 @@ impl Change {
         out.trim_end().into()
     }
 
-    /// The command that performs an administrator change: the program itself
-    /// when it is one command, otherwise one fixed script.
-    pub fn admin_command(&self) -> Vec<String> {
-        let mut cmd = vec!["pkexec".to_string()];
+    /// The change as it runs. An administrator change names every program by
+    /// its full path in a system directory only root can change, so the
+    /// preview shows, and root runs, the system's copy and never one found on
+    /// your PATH. Your own changes are unchanged.
+    pub fn resolved(&self) -> Result<Self> {
+        self.resolved_with(privileged::system_program)
+    }
+
+    fn resolved_with(&self, find: impl Fn(&str) -> Result<PathBuf>) -> Result<Self> {
+        if !self.admin {
+            return Ok(self.clone());
+        }
+        let mut out = self.clone();
+        for step in &mut out.steps {
+            if let Step::Run { argv } = step {
+                let program = argv.first().context("A step with no program")?;
+                argv[0] = find(program)?.to_string_lossy().into_owned();
+            }
+        }
+        Ok(out)
+    }
+
+    /// The pkexec command for an administrator change whose programs are
+    /// resolved: the program itself when it is one command, otherwise one
+    /// fixed script run by `sh`.
+    fn admin_argv(&self, pkexec: String, sh: String) -> Vec<String> {
+        let mut cmd = vec![pkexec];
         match self.steps.as_slice() {
             [Step::Run { argv }] => cmd.extend(argv.iter().cloned()),
             steps => {
                 let mut script = vec!["set -e".to_string(), "umask 022".to_string()];
                 script.extend(steps.iter().map(sh_line));
-                cmd.extend(["/bin/sh".into(), "-c".into(), script.join("\n")]);
+                cmd.extend([sh, "-c".into(), script.join("\n")]);
             }
         }
         cmd
+    }
+
+    /// The command that performs an administrator change, with every program
+    /// by full path.
+    pub fn admin_command(&self) -> Result<Vec<String>> {
+        let path =
+            |name| privileged::system_program(name).map(|p| p.to_string_lossy().into_owned());
+        Ok(self.resolved()?.admin_argv(path("pkexec")?, path("sh")?))
     }
 
     pub fn apply(&self, stop: &Cancel) -> Result<()> {
@@ -114,7 +148,7 @@ impl Change {
             bail!("Nothing to change");
         }
         if self.admin {
-            let cmd = self.admin_command();
+            let cmd = self.admin_command()?;
             let o = runner::run(Command::new(&cmd[0]).args(&cmd[1..]), 300, stop)?;
             if !o.ok() {
                 // pkexec exits 126 when the password dialog is dismissed.
@@ -162,8 +196,48 @@ impl Change {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// The pkexec command with programs found in a stand-in system directory.
+    pub(crate) fn admin_command_in(change: &Change, dir: &str) -> Vec<String> {
+        change
+            .resolved_with(|name| Ok(PathBuf::from(dir).join(name)))
+            .unwrap()
+            .admin_argv(format!("{dir}/pkexec"), format!("{dir}/sh"))
+    }
+
+    #[test]
+    fn root_is_never_handed_a_bare_program_name() {
+        let one = Change::admin(vec![run(&[
+            "systemctl",
+            "disable",
+            "--now",
+            "sshd.service",
+        ])]);
+        // On a machine that has them, the real lookup names system files.
+        if let Ok(cmd) = one.admin_command() {
+            assert!(
+                cmd[0].starts_with('/') && cmd[0].ends_with("/pkexec"),
+                "{cmd:?}"
+            );
+            assert!(
+                cmd[1].starts_with('/') && cmd[1].ends_with("/systemctl"),
+                "{cmd:?}"
+            );
+            assert_eq!(one.resolved().unwrap().describe(), cmd[1..].join(" "));
+            // What the preview resolved runs as it is: resolving again keeps it.
+            let shown = one.resolved().unwrap();
+            assert_eq!(shown.resolved().unwrap(), shown);
+            assert_eq!(shown.admin_command().unwrap(), cmd);
+        }
+        // Your own changes run as you, as written.
+        let mine = Change::user(vec![run(&["gsettings", "reset", "a", "b"])]);
+        assert_eq!(mine.resolved().unwrap(), mine);
+        // A program that is not in a system directory cannot be asked for.
+        let missing = Change::admin(vec![run(&["bigman-no-such-program"])]);
+        assert!(missing.resolved().is_err() && missing.admin_command().is_err());
+    }
 
     #[test]
     fn one_command_runs_directly_and_several_run_as_one_script() {
@@ -174,8 +248,14 @@ mod tests {
             "sshd.service",
         ])]);
         assert_eq!(
-            one.admin_command(),
-            ["pkexec", "systemctl", "disable", "--now", "sshd.service"]
+            admin_command_in(&one, "/usr/bin"),
+            [
+                "/usr/bin/pkexec",
+                "/usr/bin/systemctl",
+                "disable",
+                "--now",
+                "sshd.service"
+            ]
         );
         let two = Change::admin(vec![
             Step::Write {
@@ -184,10 +264,10 @@ mod tests {
             },
             run(&["sysctl", "-w", "kernel.yama.ptrace_scope=1"]),
         ]);
-        let cmd = two.admin_command();
-        assert_eq!(&cmd[..3], ["pkexec", "/bin/sh", "-c"]);
+        let cmd = admin_command_in(&two, "/usr/sbin");
+        assert_eq!(&cmd[..3], ["/usr/sbin/pkexec", "/usr/sbin/sh", "-c"]);
         assert!(cmd[3].starts_with("set -e\numask 022\nprintf '%s' '# it'\\''s Bigman'\\''s\n"));
-        assert!(cmd[3].ends_with("\nsysctl -w kernel.yama.ptrace_scope=1"));
+        assert!(cmd[3].ends_with("\n/usr/sbin/sysctl -w kernel.yama.ptrace_scope=1"));
         let syntax = std::process::Command::new("sh")
             .args(["-n", "-c", &cmd[3]])
             .status()

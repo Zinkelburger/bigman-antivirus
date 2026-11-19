@@ -50,6 +50,9 @@ pub struct Config {
     pub lock_interval: Duration,
     /// What was tried, for every connection of this process.
     pub locks: Locks,
+    /// How long a new connection may take to send its first request before it
+    /// is closed, so idle connections cannot hold the slots others need.
+    pub first_request: Duration,
 }
 
 impl Default for Config {
@@ -66,6 +69,7 @@ impl Default for Config {
             lock_allowed_owner: 0,
             lock_interval: Duration::from_secs(60),
             locks: Locks::default(),
+            first_request: Duration::from_secs(5),
         }
     }
 }
@@ -421,9 +425,17 @@ pub fn serve(config: &Config, stream: UnixStream, uid: u32) -> Result<()> {
             })
             .context("Cannot start a thread for the connection")?
     };
+    // The timeout covers only the wait for the first request: a monitor then
+    // waits as long as it likes for events.
+    stream.set_read_timeout(Some(config.first_request))?;
     let mut input = BufReader::new(stream);
     let result = (|| -> Result<()> {
+        let mut waiting = true;
         while let Some(message) = receive::<ClientMessage>(&mut input)? {
+            if waiting {
+                input.get_ref().set_read_timeout(None)?;
+                waiting = false;
+            }
             let reply = match message {
                 ClientMessage::Watch { files } => watch(&mut lock(&group), files, uid),
                 ClientMessage::LockAccount => {
@@ -485,6 +497,7 @@ mod tests {
             lock_allowed_owner: me(),
             lock_interval: Duration::from_secs(60),
             locks: Locks::default(),
+            first_request: Duration::from_secs(5),
         }
     }
 
@@ -1045,6 +1058,36 @@ mod tests {
         let (ok, detail) = ask();
         assert!(ok && detail.contains("already locked"), "{detail}");
         assert_eq!(runs(&usermod), ["--lock --expiredate 1 tester"]);
+        drop(client);
+        handle.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn a_connection_that_asks_for_nothing_is_closed() {
+        let d = tempfile::tempdir().unwrap();
+        let c = Config {
+            first_request: Duration::from_millis(300),
+            ..config(d.path())
+        };
+        let (client, server) = UnixStream::pair().unwrap();
+        let (ended, end) = std::sync::mpsc::channel();
+        std::thread::spawn(move || ended.send(serve(&c, server, me()).is_err()));
+        // Connected, and silent.
+        let started = Instant::now();
+        assert_eq!(end.recv_timeout(Duration::from_secs(5)), Ok(true));
+        assert!(started.elapsed() < Duration::from_secs(2));
+        drop(client);
+        // A connection that does ask in time is not cut off afterwards.
+        let c = Config {
+            first_request: Duration::from_millis(300),
+            ..config(d.path())
+        };
+        let (client, server) = UnixStream::pair().unwrap();
+        let handle = std::thread::spawn(move || serve(&c, server, me()));
+        let mut client = connect(client);
+        assert!(watching(&mut client, vec![]).0.is_empty());
+        std::thread::sleep(Duration::from_millis(800));
+        assert!(!handle.is_finished(), "a watching connection was closed");
         drop(client);
         handle.join().unwrap().unwrap();
     }

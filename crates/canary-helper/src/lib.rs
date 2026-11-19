@@ -31,13 +31,25 @@ use std::{
 pub mod fanotify;
 pub mod reader;
 pub mod server;
+pub mod trust;
 
 /// Where the helper listens. systemd creates the directory (RuntimeDirectory).
 pub const SOCKET: &str = "/run/bigman-canary/helper.sock";
-/// Where Setup installs the helper binary, owned by root.
-pub const INSTALLED_BINARY: &str = "/usr/local/libexec/bigman/bigman-canary-helper";
-/// The helper's system unit.
+/// The helper's systemd unit.
+pub const UNIT_NAME: &str = "bigman-canary-helper.service";
+/// The helper program the Bigman packages install.
+pub const PACKAGED_BINARY: &str = "/usr/bin/bigman-canary-helper";
+/// The unit the Bigman packages install, disabled.
+pub const PACKAGED_UNIT: &str = "/usr/lib/systemd/system/bigman-canary-helper.service";
+/// The unit Bigman writes for a system-wide install that is not a package.
+/// It overrides the packaged one, so turning the helper off removes it.
 pub const UNIT_PATH: &str = "/etc/systemd/system/bigman-canary-helper.service";
+/// Present while the helper is turned on (`systemctl enable` makes it).
+pub const ENABLED_LINK: &str =
+    "/etc/systemd/system/multi-user.target.wants/bigman-canary-helper.service";
+/// Where older Bigman versions put a copy of the helper. Turning the helper
+/// off, and removing or upgrading the package, deletes it.
+pub const LEGACY_BINARY: &str = "/usr/local/libexec/bigman/bigman-canary-helper";
 /// A line longer than this is a protocol error, so one client cannot exhaust memory.
 pub const MAX_LINE: usize = 256 * 1024;
 /// How many decoys one connection may watch.
@@ -129,12 +141,19 @@ pub struct Reader {
     pub name: String,
     /// The executable path. Only shown for the watcher's own processes.
     pub exe: Option<String>,
+    /// Only shown for the watcher's own processes, like `exe`.
     pub cmdline: String,
     /// Process start time in clock ticks since boot, so a later kill can check
     /// the PID was not reused.
     pub start_time: Option<u64>,
-    /// Parent processes, nearest first, as "name (pid)".
+    /// Parent processes, nearest first, as "name (pid)". Only shown for the
+    /// watcher's own processes, like `exe`.
     pub parents: Vec<String>,
+    /// For the watcher's own processes: why some code the process runs may
+    /// not be root's (a library from a folder you own, a debugger attached),
+    /// empty when all of it is. None when not checked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_code: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

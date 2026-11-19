@@ -1,0 +1,23 @@
+# Bigman's optional root service for canary reader identification. The package
+# installs it disabled; Protect > Canaries > Turn on reader identification
+# enables it. See docs/canaries.md.
+[Unit]
+Description=Bigman canary reader identification
+Documentation=man:fanotify(7)
+
+[Service]
+ExecStart=/usr/bin/bigman-canary-helper
+RuntimeDirectory=bigman-canary
+RuntimeDirectoryMode=0755
+Restart=on-failure
+NoNewPrivileges=yes
+PrivateNetwork=yes
+ProtectHome=read-only
+ProtectSystem=true
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_DAC_READ_SEARCH CAP_SYS_PTRACE CAP_DAC_OVERRIDE CAP_CHOWN CAP_FOWNER CAP_FSETID CAP_SETUID CAP_SETGID CAP_AUDIT_WRITE
+MemoryMax=64M
+TasksMax=256
+
+[Install]
+WantedBy=multi-user.target
