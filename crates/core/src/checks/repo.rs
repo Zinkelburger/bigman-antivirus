@@ -29,6 +29,8 @@ const MAX_CONFIG_FILES: usize = 2_000;
 /// Source files read for the rules in `checks::source`, and their total size.
 pub(crate) const MAX_SOURCE_FILES: usize = 5_000;
 const MAX_SOURCE_BYTES: usize = 64 * 1024 * 1024;
+/// Configuration files read from one project, in bytes actually read.
+const MAX_CONFIG_BYTES: u64 = 64 * 1024 * 1024;
 /// Larger source files are bundles or data, not a loader someone hid in the app.
 pub(crate) const MAX_SOURCE_FILE: u64 = 2 * 1024 * 1024;
 /// Configuration folders at the project root that tools read on their own.
@@ -747,54 +749,86 @@ struct Collector {
     source_bytes: usize,
     /// Source files left out by the limits above.
     sources_skipped: usize,
+    /// Configuration files read, charged with their bytes, and those left out.
+    config_budget: crate::limits::Budget,
+    configs_skipped: usize,
 }
 
 impl Collector {
-    /// A file the source rules want, within the source budget.
+    /// A file the source rules want, within the source budget. Sizes are the
+    /// target's, never a link's own, and the budget is charged with what is read.
     fn add_source(&mut self, r: &mut Report, rel: PathBuf, want: source::Want) {
         if self.taken.contains(&rel) {
             return;
         }
-        let size = self
-            .root
-            .join(&rel)
-            .symlink_metadata()
-            .map_or(0, |m| m.len());
+        if self.sources >= MAX_SOURCE_FILES {
+            self.sources_skipped += 1;
+            return;
+        }
+        let Some((target, size)) = self.target(r, &rel) else {
+            return;
+        };
         let head = want == source::Want::Head;
         let cost = if head {
             size.min(source::ASSET_HEAD)
         } else {
             size
         } as usize;
-        if self.sources >= MAX_SOURCE_FILES
-            || self.source_bytes + cost > MAX_SOURCE_BYTES
-            || (!head && size > MAX_SOURCE_FILE)
-        {
+        if self.source_bytes + cost > MAX_SOURCE_BYTES || (!head && size > MAX_SOURCE_FILE) {
             self.sources_skipped += 1;
             return;
         }
-        let before = self.files.len();
-        self.add_limited(r, rel, if head { Some(source::ASSET_HEAD) } else { None });
-        if self.files.len() > before {
-            self.sources += 1;
-            self.source_bytes += cost;
+        let read = if head {
+            read_head(&target, source::ASSET_HEAD)
+        } else {
+            read_file(&target, MAX_SOURCE_FILE)
+        };
+        match read {
+            Ok(bytes) if self.source_bytes + bytes.len() <= MAX_SOURCE_BYTES => {
+                self.sources += 1;
+                self.source_bytes += bytes.len();
+                self.push(rel, &bytes);
+            }
+            _ => self.sources_skipped += 1,
         }
     }
 
+    /// A configuration file the rules read, within the configuration budget.
     fn add(&mut self, r: &mut Report, rel: PathBuf) {
-        self.add_limited(r, rel, None);
-    }
-
-    /// Reads a file, or only its first `head` bytes.
-    fn add_limited(&mut self, r: &mut Report, rel: PathBuf, head: Option<u64>) {
         if self.taken.contains(&rel) {
             return;
         }
-        let Ok(target) = self.root.join(&rel).canonicalize() else {
+        let Some((target, size)) = self.target(r, &rel) else {
             return;
         };
+        if size > self.config_budget.left() {
+            self.configs_skipped += 1;
+            return;
+        }
+        match read_file(&target, MAX_INPUT) {
+            Ok(bytes) if self.config_budget.take(bytes.len() as u64) => self.push(rel, &bytes),
+            Ok(_) => self.configs_skipped += 1,
+            Err(e) => r.coverage.skip(
+                rel.display().to_string(),
+                crate::model::SkipReason::Unreadable,
+                format!("{e:#}"),
+            ),
+        }
+    }
+
+    fn push(&mut self, rel: PathBuf, bytes: &[u8]) {
+        self.files.push(File {
+            path: rel,
+            text: String::from_utf8_lossy(bytes).into_owned(),
+        });
+    }
+
+    /// Where `rel` leads and that file's size, if it is a regular file inside the
+    /// project. A link elsewhere is named in the coverage and never read.
+    fn target(&mut self, r: &mut Report, rel: &Path) -> Option<(PathBuf, u64)> {
+        let target = self.root.join(rel).canonicalize().ok()?;
+        self.taken.insert(rel.to_path_buf());
         if !target.starts_with(&self.root) {
-            self.taken.insert(rel.clone());
             r.coverage.skip(
                 rel.display().to_string(),
                 crate::model::SkipReason::NotApplicable,
@@ -803,22 +837,10 @@ impl Collector {
                     target.display()
                 ),
             );
-            return;
+            return None;
         }
-        if !target.is_file() {
-            return;
-        }
-        self.taken.insert(rel.clone());
-        let read = match head {
-            Some(n) => read_head(&target, n),
-            None => read_file(&target, MAX_INPUT),
-        };
-        if let Ok(bytes) = read {
-            self.files.push(File {
-                path: rel,
-                text: String::from_utf8_lossy(&bytes).into_owned(),
-            });
-        }
+        let meta = target.metadata().ok().filter(|m| m.is_file())?;
+        Some((target, meta.len()))
     }
 
     /// `.git/config`, unless `.git` or the file links outside the project: a
@@ -910,12 +932,23 @@ pub fn repo_check(dir: &Path) -> Result<Report> {
         sources: 0,
         source_bytes: 0,
         sources_skipped: 0,
+        config_budget: crate::limits::Budget::new(MAX_CONFIG_BYTES),
+        configs_skipped: 0,
     };
     // First what tools read at the root, which no number of other files can push out.
     let mut root: Vec<String> = std::fs::read_dir(&c.root)?
         .flatten()
+        .take(MAX_FILES + 1)
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
+    if root.len() > MAX_FILES {
+        root.truncate(MAX_FILES);
+        r.coverage.skip(
+            "Project root past its first 20,000 entries",
+            crate::model::SkipReason::LimitReached,
+            dir.display().to_string(),
+        );
+    }
     root.sort();
     for name in &root {
         if CONFIG_DIRS.contains(&name.as_str()) {
@@ -973,6 +1006,16 @@ pub fn repo_check(dir: &Path) -> Result<Report> {
             c.add_source(&mut r, rel, want);
         }
     }
+    if c.configs_skipped > 0 {
+        r.coverage.skip(
+            format!("{} configuration files", c.configs_skipped),
+            crate::model::SkipReason::LimitReached,
+            format!(
+                "Configuration files were read up to {} in total; these were not read",
+                crate::limits::size(MAX_CONFIG_BYTES)
+            ),
+        );
+    }
     if c.sources_skipped > 0 {
         r.coverage.skip(
             format!("{} source files", c.sources_skipped),
@@ -997,6 +1040,40 @@ pub fn repo_check(dir: &Path) -> Result<Report> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn links_to_one_large_file_are_charged_what_is_read() {
+        // P2-9: the source budget was charged the link's own few bytes while the
+        // 8 MiB target was read, so 5,000 links to it were about 40 GB.
+        crate::testing::bounded(
+            crate::test_name!("links_to_one_large_file_are_charged_what_is_read"),
+            256 << 20,
+            300,
+            || {
+                let d = tempfile::tempdir().unwrap();
+                let big = d.path().join("big.js");
+                std::fs::File::create(&big)
+                    .unwrap()
+                    .set_len(MAX_INPUT)
+                    .unwrap();
+                for i in 0..5000 {
+                    std::os::unix::fs::symlink("big.js", d.path().join(format!("l{i}.js")))
+                        .unwrap();
+                }
+                // And configuration files, which had no byte budget at all.
+                std::fs::create_dir(d.path().join(".vscode")).unwrap();
+                for i in 0..1000 {
+                    std::os::unix::fs::symlink(
+                        "../big.js",
+                        d.path().join(format!(".vscode/t{i}.json")),
+                    )
+                    .unwrap();
+                }
+                let r = repo_check(d.path()).unwrap();
+                assert!(r.is_incomplete(), "{:?}", r.coverage);
+            },
+        );
+    }
 
     #[test]
     fn strips_comments_and_trailing_commas_outside_strings() {
