@@ -1329,7 +1329,8 @@ fn receipt_hook(stage: Option<&[String]>, preview: bool, manager: Option<&str>) 
         return 0;
     }
     match manager.and_then(bigman_core::checks::preview::Manager::parse) {
-        Some(manager) => receipt_preview(manager),
+        // A panic would exit non-zero and stop the transaction too.
+        Some(manager) => std::panic::catch_unwind(|| receipt_preview(manager)).unwrap_or(0),
         None => {
             eprintln!("Bigman: --manager must be dnf, apt or pacman; the transaction continues.");
             0

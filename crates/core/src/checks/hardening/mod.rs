@@ -2086,7 +2086,7 @@ mod tests {
         };
         assert!(undo_change("harden.screen_lock", &lock("idle-delay")).is_ok());
         assert!(undo_change("harden.screen_lock", &lock("picture-uri")).is_err());
-        assert!(undo_change("harden.unknown", &Before::Fixed).is_err());
+        assert!(undo_change("nothing-bigman-suggests", &Before::Fixed).is_err());
         // The account comes from this process, never from the record.
         let docker = undo_change("harden.group.docker", &Before::Fixed);
         if let Some((me, _)) = gather::current_user() {
