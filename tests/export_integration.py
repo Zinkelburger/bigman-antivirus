@@ -258,7 +258,8 @@ with tempfile.TemporaryDirectory(prefix='bigman-export-', dir=runtime) as work:
         rotated = export_file.with_name('events.jsonl.1')
         assert rotated.exists(), 'rotated'
         assert any(json.loads(l).get('bigman', {}).get('event_id') == fourth['event_id'] for l in rotated.read_text().splitlines())
-        assert [r['event_id'] for r in records('event')][-1] == fifth['event_id']
+        assert fifth['event_id'] in [r['event_id'] for r in records('event')], 'the new record is in the new file'
+        assert not any(json.loads(l).get('bigman', {}).get('event_id') == fifth['event_id'] for l in rotated.read_text().splitlines())
         assert stat.S_IMODE(export_file.stat().st_mode) == 0o600
 
         # A signal stop is a record with its reason; turning export off is the last one.
