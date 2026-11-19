@@ -48,7 +48,7 @@ import trayAttention from "../tray/tray-attention.svg";
 import trayProblem from "../tray/tray-problem.svg";
 import trayQuiet from "../tray/tray-quiet.svg";
 
-export type StoryState = "loading" | "empty" | "findings" | "no findings" | "incomplete" | "disconnected" | "default";
+export type StoryState = "loading" | "empty" | "findings" | "no findings" | "incomplete" | "disconnected" | "default" | "locked";
 
 export interface Story {
   group: "Shell" | "Status" | "Data" | "Evidence" | "Charts" | "Actions" | "Feedback" | "Input";
@@ -347,6 +347,7 @@ export const STORIES: Story[] = [
   story("Input", "Checkbox", "default", () => <Checkbox checked label="Lock the screen" description="Locks every session of yours." onChange={() => undefined} />),
   story("Input", "Checkbox", "incomplete", () => <Checkbox checked={false} disabled label="Lock your account" description="Turn on reader identification first." onChange={() => undefined} />),
   story("Input", "Toggle", "default", () => <Toggle checked label="New listeners" description="Notify when a program starts listening on the network." onChange={() => undefined} />),
+  story("Input", "Toggle", "locked", () => <Toggle checked label="Check new downloads" description="Each new file in Downloads is checked once it finishes downloading." lockedBy="Set by your organization" onChange={() => undefined} />),
   story("Input", "Select", "default", () => <Select label="Theme" value="system" onChange={() => undefined} options={[{ value: "system", label: "Follow system" }, { value: "light", label: "Light" }, { value: "dark", label: "Dark" }]} />),
   story("Input", "SearchField", "default", () => <SearchField value="" onChange={() => undefined} />),
   story("Input", "TextField", "default", () => <TextField label="Extension ID" value="" onChange={() => undefined} mono hint="32 letters from a to p." />),

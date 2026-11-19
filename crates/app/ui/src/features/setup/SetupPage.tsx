@@ -6,6 +6,7 @@ import {
   applyTheme,
   AutomaticChecks,
   IncompleteNotice,
+  LOCKED_NOTE,
   PageHeader,
   PreviewDialog,
   Select,
@@ -19,6 +20,7 @@ import {
   formatTime,
   SKIP_REASON,
   SourceRemedy,
+  SWITCHES,
   type ThemeChoice,
 } from "@/design";
 import { useQueryClient } from "@tanstack/react-query";
@@ -30,11 +32,14 @@ import {
   useOpenTool,
   useSetNotifications,
   useExport,
+  useLocked,
+  usePolicy,
   useSources,
   useStatus,
   useToolGroups,
   type ExportSettings,
   type NotificationSettings,
+  type PolicyError,
 } from "@/ipc";
 
 /**
@@ -113,12 +118,13 @@ const SOURCE_OF: Partial<Record<string, string>> = {
 function Notifications({ disabled }: { disabled: boolean }) {
   const settings = useNotifications();
   const sources = useSources();
+  const locked = useLocked();
   // A category whose source cannot read would never notify; say so beside its switch.
   const blind = new Map((sources.data ?? []).filter((s) => !s.ok).map((s) => [s.name, s.label]));
   const save = useSetNotifications();
   const now = nowSeconds();
   if (disabled) return <p className="m-0 text-small text-ink-muted">Shown once background checks are running.</p>;
-  if (settings.isPending) return <Skeleton shape="rows" count={3} />;
+  if (settings.isPending || locked === null) return <Skeleton shape="rows" count={3} />;
   if (settings.isError) return <IncompleteNotice title="Notification settings could not be loaded" errors={[settings.error.message]} />;
   const current = settings.data;
   const paused = current.paused_until !== null && current.paused_until > now;
@@ -139,6 +145,7 @@ function Notifications({ disabled }: { disabled: boolean }) {
           description={blind.has(SOURCE_OF[c.key] ?? "") ? `${c.description} Not collected right now; see What is collected.` : c.description}
           checked={current[c.key]}
           disabled={save.isPending}
+          lockedBy={locked.has(`notifications.${c.key}`) ? LOCKED_NOTE : undefined}
           onChange={(checked) => save.mutate({ ...current, [c.key]: checked })}
         />
       ))}
@@ -160,15 +167,39 @@ function every(seconds: number): string {
 }
 
 /** Whether anything goes to a log collector, where, and the previewed way to change it. */
+/** The export settings a policy can fix, as Setup names them. */
+const EXPORT_LOCKS: Record<string, string> = {
+  "export.journald": "sending to the system journal",
+  "export.file": "the file",
+  "export.min_severity": "which entries are sent",
+  "export.evidence": "whether evidence is included",
+  "export.heartbeat_secs": "how often the heartbeat goes",
+};
+
+function joined(words: string[]): string {
+  return words.length < 2 ? (words[0] ?? "") : `${words.slice(0, -1).join(", ")} and ${words[words.length - 1] ?? ""}`;
+}
+
+/** The export settings `next` would change that the policy fixes. */
+function lockedChange(locked: ReadonlySet<string>, current: ExportSettings, next: ExportSettings): boolean {
+  return (Object.keys(current) as (keyof ExportSettings)[]).some((k) => current[k] !== next[k] && locked.has(`export.${k}`));
+}
+
 function Export({ disabled }: { disabled: boolean }) {
   const state = useExport();
+  const locked = useLocked();
   const now = nowSeconds();
   if (disabled) return <p className="m-0 text-small text-ink-muted">Shown once background checks are running.</p>;
-  if (state.isPending) return <Skeleton shape="rows" count={2} />;
+  if (state.isPending || locked === null) return <Skeleton shape="rows" count={2} />;
   if (state.isError) return <IncompleteNotice title="Sending settings could not be loaded" errors={[state.error.message]} />;
   const { settings, sinks, default_file } = state.data;
   const on = sinks.length > 0;
   const places = [settings.journald ? "the system journal" : null, settings.file].filter((p): p is string => p !== null).join(" and ");
+  const fixed = Object.keys(EXPORT_LOCKS).filter((k) => locked.has(k));
+  const offer = (next: ExportSettings) => ({ action: { kind: "export" as const, settings: next }, disabled: lockedChange(locked, settings, next) });
+  const journal = offer({ ...settings, journald: true });
+  const file = offer({ ...settings, file: default_file });
+  const off = offer({ ...settings, journald: false, file: null });
   return (
     <div className="flex flex-col gap-3">
       <p className="m-0 max-w-[56ch] text-ink">
@@ -193,19 +224,116 @@ function Export({ disabled }: { disabled: boolean }) {
           ))}
         </ul>
       )}
+      {fixed.length > 0 && (
+        <p className="m-0 max-w-[56ch] text-small text-ink">
+          {LOCKED_NOTE}: {joined(fixed.map((k) => EXPORT_LOCKS[k] ?? k))}.
+        </p>
+      )}
       <div className="flex flex-wrap gap-2">
         {!settings.journald && (
-          <ActionDialog
-            action={{ kind: "export", settings: { ...settings, journald: true } }}
-            label={on ? "Also send to the system journal…" : "Send to the system journal…"}
-          />
+          <ActionDialog {...journal} label={on ? "Also send to the system journal…" : "Send to the system journal…"} />
         )}
-        {settings.file === null && (
-          <ActionDialog action={{ kind: "export", settings: { ...settings, file: default_file } }} label={on ? "Also write a file…" : "Write to a file…"} variant="quiet" />
-        )}
-        {on && <ActionDialog action={{ kind: "export", settings: { ...settings, journald: false, file: null } }} label="Turn off…" variant="quiet" />}
+        {settings.file === null && <ActionDialog {...file} label={on ? "Also write a file…" : "Write to a file…"} variant="quiet" />}
+        {on && <ActionDialog {...off} label="Turn off…" variant="quiet" />}
       </div>
     </div>
+  );
+}
+
+const NOT_USED: Record<PolicyError, string> = {
+  symlink: "it is a symbolic link",
+  untrusted: "someone other than root could change it",
+  unreadable: "it cannot be read",
+  invalid: "it is not valid TOML",
+};
+
+/** Plain words for the switches a policy keeps on and off, from `labels` (key → label). */
+function keptSentence(locks: Record<string, unknown>, group: string, labels: readonly { key: string; label: string }[], what: string): string | null {
+  const kept = (value: boolean) => labels.filter((l) => locks[`${group}.${l.key}`] === value).map((l) => l.label);
+  const [on, off] = [kept(true), kept(false)];
+  if (on.length === 0 && off.length === 0) return null;
+  const parts = [on.length ? `${joined(on)} on` : null, off.length ? `${joined(off)} off` : null].filter((x): x is string => x !== null);
+  return `${what}: it keeps ${parts.join(", and ")}.`;
+}
+
+/**
+ * Said first in Setup whenever an organization's policy file is there: that
+ * Bigman is managed, what is fixed, exactly what is sent and where, who to ask,
+ * and that Bigman still runs as you. Nothing about being managed is left out.
+ */
+function Managed() {
+  const policy = usePolicy();
+  const state = useExport();
+  const p = policy.data;
+  if (!p || (p.admin && !p.in_force && p.error === null)) return null;
+  const tried = !p.admin;
+  const title = p.error !== null ? "Your organization's settings file is not used" : tried ? "A test policy file is in use" : "Managed by your organization";
+  const settings = state.data?.settings;
+  const sending = settings !== undefined && (settings.journald || settings.file !== null);
+  const places = settings ? [settings.journald ? "the system journal" : null, settings.file].filter((x): x is string => x !== null).join(" and ") : "";
+  const fixedExport = Object.keys(EXPORT_LOCKS).filter((k) => k in p.locks);
+  const contact = [p.contact.name, p.contact.email, p.contact.url].filter((x): x is string => x !== null);
+  const checks = keptSentence(p.locks, "checks", SWITCHES, "Checks that run on their own");
+  const notes = keptSentence(p.locks, "notifications", CATEGORIES, "Notifications");
+  return (
+    <Item title={title} done={null}>
+      {tried && (
+        <p className="m-0 max-w-[56ch] text-ink">
+          bigmand reads a test policy file, <span className="break-all font-mono">{p.path}</span>, instead of /etc/bigman/policy.toml,
+          because it was started with --policy-path. It applies that file as described here, but its records say a test file is in
+          use and do not report this computer as managed.
+        </p>
+      )}
+      {p.error !== null ? (
+        <>
+          <p className="m-0 max-w-[56ch] text-ink">
+            <span className="break-all font-mono">{p.path}</span> is there, but Bigman does not use it, because {NOT_USED[p.error]}.
+            Until it is fixed, nothing is set by your organization and every setting below is yours to choose. If records are sent,
+            every heartbeat tells your organization this.
+          </p>
+          {p.detail && <p className="m-0 max-w-[56ch] whitespace-pre-wrap break-all font-mono text-small text-ink-muted">{p.detail}</p>}
+        </>
+      ) : (
+        <>
+          {!tried && (
+            <p className="m-0 max-w-[56ch] text-ink">
+              Your organization manages Bigman on this computer. The settings it fixes are marked {LOCKED_NOTE} below and cannot be
+              changed here; everything else is still yours to choose.
+            </p>
+          )}
+          <p className="m-0 max-w-[56ch] text-ink-muted">{checks ?? "It does not fix which checks run on their own."}</p>
+          {notes && <p className="m-0 max-w-[56ch] text-ink-muted">{notes}</p>}
+          {settings && (
+            <p className="m-0 max-w-[56ch] text-ink-muted">
+              {sending
+                ? `What is sent: ${SENT[settings.min_severity]}${settings.evidence === "none" ? ", without its evidence," : ", with its evidence (the lines of scripts and files Bigman flagged, up to 8 KiB each),"} and a heartbeat ${every(settings.heartbeat_secs)} are written to ${places} on this computer, where your organization's log collector can pick them up. Records can contain file paths, program names, network addresses and package names. The heartbeat says that Bigman is running, which checks are on and which settings file is in force. Whole files and Bigman's reports are not sent.`
+                : "What is sent: nothing. Sending records is off, so your organization receives nothing from Bigman on this computer."}
+              {fixedExport.length > 0 ? ` Your organization fixes ${joined(fixedExport.map((k) => EXPORT_LOCKS[k] ?? k))}.` : ""}
+            </p>
+          )}
+          {(p.unknown.length > 0 || p.invalid.length > 0) && (
+            <p className="m-0 max-w-[56ch] text-ink-muted">
+              Some lines of the file are not used, so those settings stay yours:{" "}
+              {[...p.unknown.map((k) => `${k} (not something this version of Bigman knows)`), ...p.invalid.map((i) => `${i.key} (${i.message})`)].join("; ")}.
+            </p>
+          )}
+        </>
+      )}
+      <p className="m-0 max-w-[56ch] text-ink-muted">
+        Bigman still runs as you. It reads only what your account can read, and you can stop it under Background checks
+        {sending ? "; your organization then sees a last record saying it stopped, or heartbeats that stop arriving." : "."}
+      </p>
+      <p className="m-0 max-w-[56ch] text-ink-muted">
+        {contact.length > 0 ? (
+          <>
+            Who to ask about these settings: <span className="break-all">{contact.join(" · ")}</span>.
+          </>
+        ) : (
+          "The file names no one to ask; ask whoever looks after this computer."
+        )}
+        {!tried && ` The settings come from ${p.path}, which only an administrator of this computer can change.`}
+      </p>
+    </Item>
   );
 }
 
@@ -306,6 +434,7 @@ export function SetupPage() {
       <PageHeader title="Setup" />
       <div className="px-6 py-2">
         <ul className="m-0 list-none p-0">
+          <Managed />
           <Item title="Background checks" done={health.data ? true : down ? false : null}>
             <p className="m-0 max-w-[56ch] text-ink-muted">
               {health.data

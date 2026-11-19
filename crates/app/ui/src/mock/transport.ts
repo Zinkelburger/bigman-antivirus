@@ -11,6 +11,7 @@ import {
   type ExportSettings,
   type Live,
   type NotificationSettings,
+  type PolicyStatus,
   type Preferences,
   type Program,
   type Stops,
@@ -30,6 +31,7 @@ import rules from "@/ipc/generated/rules.json";
 import { checkup, history, NOW, report, scanWithFinding, statusScenarios } from "./fixtures";
 import { exportDone, exportPlan, exportSources, exportStatus, seedExport } from "./export";
 import { MockHardening } from "./hardening";
+import { keepStored, overlay, refusal, seedPolicy } from "./policy";
 import { runningReport, seedPrograms, seedRunning, stopWatchReport } from "./running";
 import { seedSkills, skillsReport } from "./skills";
 import { INTERFACES, networkSnapshot, RECEIPTS, securityUpdates, reportEvent, sampleAt, samplesFor, seedEvents, sourceStatuses, trafficFor } from "./live";
@@ -75,6 +77,8 @@ class MockDaemon {
   hook = false;
   preferences: Preferences = { check_updates: true, watch_downloads: true, watch_projects: true };
   exportSettings: ExportSettings;
+  /** The administrator's policy: settings below are your stored choice, and every reply shows them under its locks. */
+  policy: PolicyStatus;
   /** The journal sink cannot write (the "incomplete" scenario) until export is changed. */
   exportFailing: boolean;
   hardening: MockHardening;
@@ -95,6 +99,7 @@ class MockDaemon {
   ) {
     this.hardening = new MockHardening(scenario);
     this.exportSettings = seedExport(scenario);
+    this.policy = seedPolicy(scenario);
     this.exportFailing = scenario === "incomplete";
     this.runningRows = seedRunning(scenario);
     this.monitor = (statusScenarios[scenario] ?? statusScenarios.findings)?.monitor != null && scenario !== "empty";
@@ -182,7 +187,7 @@ class MockDaemon {
   plan(action: Action): ActionPlan {
     const plan = (title: string, verb: string, summary: string, details: string, undo: string | null = null, careful = false): ActionPlan => ({ title, verb, summary, details, undo, careful, facts: [], note: null, details_label: null });
     switch (action.kind) {
-      case "export": return exportPlan(this.exportSettings, action.settings);
+      case "export": return exportPlan(this.effectiveExport(), action.settings);
       case "receipt_hook": return action.remove
         ? plan("Stop previewing package changes", "Remove the hook", "Delete /etc/dnf/libdnf5-plugins/actions.d/bigman-preview.actions. dnf stops asking Bigman before a transaction; receipts afterwards continue.", "pkexec /bin/sh -c \"rm -f '/etc/dnf/libdnf5-plugins/actions.d/bigman-preview.actions'\"", "Turn the preview on again from Setup.")
         : plan("Preview package changes before they happen", "Install the hook", "Add a hook so dnf shows each transaction's receipt in Bigman first, with Continue and Abort. It continues on its own after a minute, so unattended upgrades never wait, and it continues whenever Bigman is not running or cannot read a package. Administrator approval is asked for by polkit.", "/etc/dnf/libdnf5-plugins/actions.d/bigman-preview.actions\n\n# Bigman install-receipt preview (opt-in from Bigman's Setup). Delete this file to turn it off.\npre_transaction:*:in::/usr/bin/bigman receipt --stage ${pkg.full_nevra} ${pkg.repo_id} ${pkg.location} ${pkg.action}\npre_transaction:::raise_error=1:/usr/bin/bigman receipt --preview --manager dnf", "Undo removes the hook file again.");
@@ -295,8 +300,8 @@ class MockDaemon {
     const done = (message: string, report: Report | null = null, undo: Action | null = null): ActionOutcome => ({ message, report, undo });
     switch (action.kind) {
       case "export": {
-        const old = this.exportSettings;
-        this.exportSettings = action.settings;
+        const old = this.effectiveExport();
+        this.exportSettings = keepStored(this.policy, "export", action.settings, this.exportSettings);
         this.exportFailing = false;
         return exportDone(old, action.settings);
       }
@@ -395,8 +400,35 @@ class MockDaemon {
     return { watching: this.watching, startable };
   }
 
+  effectiveExport(): ExportSettings {
+    return overlay(this.policy, "export", this.exportSettings);
+  }
+
+  effectivePreferences(): Preferences {
+    return overlay(this.policy, "checks", this.preferences);
+  }
+
+  effectiveNotifications(): NotificationSettings {
+    return overlay(this.policy, "notifications", this.notifications);
+  }
+
+  /** A change to a locked setting, refused whole as bigmand refuses it. */
+  refused(request: Request): Response | null {
+    const message =
+      request.type === "set_preferences"
+        ? refusal(this.policy, "checks", this.effectivePreferences(), request.preferences)
+        : request.type === "set_notifications"
+          ? refusal(this.policy, "notifications", this.effectiveNotifications(), request.settings)
+          : (request.type === "preview" || request.type === "apply") && request.action.kind === "export"
+            ? refusal(this.policy, "export", this.effectiveExport(), request.action.settings)
+            : null;
+    return message === null ? null : { type: "error", value: { message } };
+  }
+
   async handle(request: Request, token?: string): Promise<Response> {
     const r = (value: Report): Response => ({ type: "report", value });
+    const refused = this.refused(request);
+    if (refused) return refused;
     switch (request.type) {
       case "shutdown": return { type: "done", value: { message: "Background checks stopped.", report: null, undo: null } };
       case "health": return { type: "health", value: { version: "0.2.0", pid: 4100, started: NOW - 3_600, state_dir: "/home/sam/.local/share/bigman" } };
@@ -537,17 +569,22 @@ class MockDaemon {
         const snapshot = networkSnapshot(this.scenario);
         return { type: "network", value: this.scenario === "empty" ? { ...snapshot, connections: [], listeners: [] } : snapshot };
       }
-      case "sources": return { type: "sources", value: [...sourceStatuses(this.scenario, this.preferences), ...exportSources(this.exportSettings, this.exportFailing)] };
-      case "export": return { type: "export", value: exportStatus(this.exportSettings, this.exportFailing) };
+      case "sources": return { type: "sources", value: [...sourceStatuses(this.scenario, this.effectivePreferences()), ...exportSources(this.effectiveExport(), this.exportFailing)] };
+      case "export": return { type: "export", value: exportStatus(this.effectiveExport(), this.exportFailing) };
+      case "policy": return { type: "policy", value: this.policy };
       case "export_test": {
-        const status = exportStatus(this.exportSettings, this.exportFailing);
+        const status = exportStatus(this.effectiveExport(), this.exportFailing);
         if (status.sinks.length === 0) return { type: "error", value: { message: "Nothing is being sent. Turn on the system journal or a file first: bigman export set --journald on" } };
         return { type: "export_test", value: status.sinks.map((k) => ({ name: k.name, target: k.target, ok: k.ok, detail: k.ok ? `94499280517b513105d49e38497f0a6d:1000:9f3c2a7d51e04b86:test:${String(Date.now())}` : (k.last_error ?? "") })) };
       }
-      case "notifications": return { type: "notifications", value: this.notifications };
-      case "preferences": return { type: "preferences", value: this.preferences };
-      case "set_preferences": this.preferences = request.preferences; return { type: "preferences", value: this.preferences };
-      case "set_notifications": this.notifications = request.settings; return { type: "notifications", value: this.notifications };
+      case "notifications": return { type: "notifications", value: this.effectiveNotifications() };
+      case "preferences": return { type: "preferences", value: this.effectivePreferences() };
+      case "set_preferences":
+        this.preferences = keepStored(this.policy, "checks", request.preferences, this.preferences);
+        return { type: "preferences", value: this.effectivePreferences() };
+      case "set_notifications":
+        this.notifications = keepStored(this.policy, "notifications", request.settings, this.notifications);
+        return { type: "notifications", value: this.effectiveNotifications() };
       case "subscribe": return { type: "error", value: { message: "Subscribe needs a connection of its own" } };
       case "preview": return { type: "plan", value: this.plan(request.action) };
       case "apply": await sleep(700 * this.speed); return { type: "done", value: this.apply(request.action) };
