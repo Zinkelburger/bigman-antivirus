@@ -1,0 +1,768 @@
+//! The export forwarder: sends timeline entries and lifecycle records to the
+//! sinks the user turned on, on its own thread so collection never waits for it.
+//!
+//! Delivery is at least once. Each sink has a cursor in the settings table: the
+//! last timeline entry and the last queued lifecycle record it has. A record is
+//! counted only after the sink took it (the file sink after the data reached the
+//! disk), so a crash or a failing sink resends rather than skips. A sink turned
+//! on starts from the newest entry. A failing sink keeps its cursor, is retried
+//! with growing pauses, and shows as a gap among the source statuses, which
+//! Setup lists and every heartbeat carries.
+use crate::{timeline::Timeline, Daemon};
+use anyhow::Result;
+use bigman_core::{
+    checks::heartbeat::Tracker,
+    export::{
+        self,
+        file::FileSink,
+        journald::Journald,
+        record::{Health, Kind},
+        Change, Cursor, ExportSettings, ExportStatus, Identity, Partial, Record, Sink, SinkResult,
+        SinkStatus, SINKS,
+    },
+    model::{now, SkipReason},
+    sources::{label, Preferences, SourceStatus, DAEMON_STOPPED},
+    store::db::Db,
+};
+use std::{
+    collections::BTreeMap,
+    sync::{Condvar, Mutex, MutexGuard},
+    time::{Duration, Instant},
+};
+
+/// Records read from the store per send.
+const BATCH: u32 = 200;
+/// The longest pause between retries of a failing sink.
+const MAX_BACKOFF: u64 = 300;
+/// Lifecycle records older than this are dropped even if a sink never took them.
+const KEEP_QUEUED: u64 = 30 * 86_400;
+/// How long the last records may take on the way out (shutdown, a sink turned off).
+pub const FINAL_WAIT: Duration = Duration::from_secs(3);
+
+fn load_cursor(db: &Db, sink: &str) -> Option<Cursor> {
+    Cursor::load(db, sink)
+}
+
+fn save_cursor(db: &Db, sink: &str, c: &Cursor) {
+    if let Err(e) = c.save(db, sink) {
+        eprintln!("bigmand: could not save the export position of {sink}: {e:#}");
+    }
+}
+
+fn open_sink(sink: &str, settings: &ExportSettings) -> Option<Box<dyn Sink>> {
+    match sink {
+        "journald" if settings.journald => {
+            Some(Box::new(Journald::new(&export::journald::socket_path())))
+        }
+        "file" => settings
+            .file
+            .as_deref()
+            .map(|p| Box::new(FileSink::new(p)) as Box<dyn Sink>),
+        _ => None,
+    }
+}
+
+/// How a sink is doing, kept apart from the sink itself so status reads never
+/// wait on a slow send.
+#[derive(Debug, Clone, Default)]
+struct SinkHealth {
+    failures: u32,
+    retry_at: u64,
+    last_error: Option<String>,
+    why: Option<SkipReason>,
+    last_sent: Option<u64>,
+}
+
+struct Active {
+    target: String,
+    sink: Box<dyn Sink>,
+}
+
+struct Beat {
+    next: u64,
+    last: u64,
+}
+
+pub struct Exporter {
+    pub identity: Identity,
+    active: Mutex<BTreeMap<&'static str, Active>>,
+    health: Mutex<BTreeMap<&'static str, SinkHealth>>,
+    beat: Mutex<Beat>,
+    woken: Mutex<bool>,
+    wake: Condvar,
+}
+
+/// A policy file in force, by its SHA-256. The policy branch reads
+/// /etc/bigman/policy.toml here; until then nothing is managed.
+pub fn policy() -> Option<String> {
+    None
+}
+
+/// When the daemon last stopped and whether that was a clean stop, read before
+/// this run's heartbeat source overwrites it: a clean stop is recorded at exit
+/// (DAEMON_STOPPED); otherwise the last time the heartbeat source ran is the
+/// best estimate.
+pub fn previous_stop(db: &Db) -> Option<(u64, bool)> {
+    let setting = |k: &str| db.setting(k).ok().flatten();
+    let stopped: Option<u64> = setting(DAEMON_STOPPED).and_then(|s| s.parse().ok());
+    let last = setting(Tracker::KEY)
+        .and_then(|s| serde_json::from_str::<Tracker>(&s).ok())
+        .and_then(|t| t.daemon_last());
+    match (stopped, last) {
+        // The stop is written after the last heartbeat run, so a later run
+        // means a start after it that ended without one.
+        (Some(s), Some(l)) if s >= l => Some((s, true)),
+        (_, Some(l)) => Some((l, false)),
+        (Some(s), None) => Some((s, true)),
+        (None, None) => None,
+    }
+}
+
+/// The plain reason for a failure, from the first I/O error in the chain.
+fn reason(e: &anyhow::Error) -> SkipReason {
+    let denied = e.chain().any(|c| {
+        c.downcast_ref::<std::io::Error>()
+            .is_some_and(|io| io.kind() == std::io::ErrorKind::PermissionDenied)
+    });
+    if denied {
+        SkipReason::PermissionDenied
+    } else {
+        SkipReason::Failed
+    }
+}
+
+impl Exporter {
+    pub fn new(db: &Db) -> Result<Self> {
+        Ok(Exporter {
+            identity: Identity::current(&export::store_id(db)?),
+            active: Mutex::default(),
+            health: Mutex::default(),
+            beat: Mutex::new(Beat { next: 0, last: 0 }),
+            woken: Mutex::new(false),
+            wake: Condvar::new(),
+        })
+    }
+
+    fn active(&self) -> MutexGuard<'_, BTreeMap<&'static str, Active>> {
+        self.active.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn health(&self) -> MutexGuard<'_, BTreeMap<&'static str, SinkHealth>> {
+        self.health.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Makes the next pass send a heartbeat.
+    pub fn beat_now(&self) {
+        self.beat.lock().unwrap().next = 0;
+    }
+
+    /// Runs the next pass now rather than within a second.
+    pub fn wake(&self) {
+        *self.woken.lock().unwrap() = true;
+        self.wake.notify_all();
+    }
+
+    fn sleep(&self, timeout: Duration) {
+        let woken = self.woken.lock().unwrap();
+        let (mut woken, _) = self
+            .wake
+            .wait_timeout_while(woken, timeout, |w| !*w)
+            .unwrap();
+        *woken = false;
+    }
+
+    /// Opens sinks that were turned on and closes ones turned off, so the
+    /// active set matches the settings. A sink with no cursor for its target
+    /// starts from now.
+    fn sync(
+        &self,
+        active: &mut BTreeMap<&'static str, Active>,
+        db: &Db,
+        settings: &ExportSettings,
+        now: u64,
+    ) {
+        for sink in SINKS {
+            let target = export::sink_target(sink, settings);
+            let current = active.get(sink).map(|a| a.target.clone());
+            if current == target {
+                continue;
+            }
+            active.remove(sink);
+            self.health().remove(sink);
+            let (Some(target), Some(opened)) = (target, open_sink(sink, settings)) else {
+                continue;
+            };
+            if load_cursor(db, sink).is_none_or(|c| c.target != target) {
+                match Cursor::from_now(db, &target) {
+                    Ok(c) => save_cursor(db, sink, &c),
+                    Err(e) => {
+                        eprintln!("bigmand: could not start exporting to {target}: {e:#}");
+                        continue;
+                    }
+                }
+            }
+            active.insert(
+                sink,
+                Active {
+                    target,
+                    sink: opened,
+                },
+            );
+            self.health().insert(sink, SinkHealth::default());
+            // A sink just turned on gets a heartbeat right away.
+            self.beat.lock().unwrap().next = now;
+        }
+    }
+
+    /// Sends everything after `cursor` to one sink, until it is all sent, the
+    /// sink fails or `deadline` passes. `saved` is called after each batch the
+    /// sink took. Returns how many records went out.
+    fn deliver(
+        &self,
+        db: &Db,
+        sink: &mut dyn Sink,
+        cursor: &mut Cursor,
+        settings: &ExportSettings,
+        deadline: Instant,
+        saved: &mut dyn FnMut(&Cursor),
+    ) -> Result<usize> {
+        let mut sent = 0;
+        // Lifecycle records first: started, stopped, settings changed.
+        while Instant::now() < deadline {
+            let rows = db.export_after(cursor.records, BATCH)?;
+            let Some(&(last, _)) = rows.last() else { break };
+            let batch: Vec<(i64, Record)> = rows
+                .into_iter()
+                .filter_map(|(id, line)| Record::from_line(&line).ok().map(|r| (id, r)))
+                .collect();
+            let records: Vec<Record> = batch.iter().map(|(_, r)| r.clone()).collect();
+            match sink.send(&records) {
+                Ok(()) => cursor.records = last,
+                Err(Partial { sent: n, error }) => {
+                    cursor.records = batch[n].0 - 1;
+                    saved(cursor);
+                    return Err(error);
+                }
+            }
+            sent += records.len();
+            saved(cursor);
+        }
+        while Instant::now() < deadline {
+            let events = db.events_after(cursor.events, BATCH)?;
+            let Some(last) = events.last().map(|e| e.id) else {
+                break;
+            };
+            let batch: Vec<(i64, Record)> = events
+                .iter()
+                .filter(|e| settings.sends(e.severity))
+                .map(|e| (e.id, Record::event(e, &self.identity, settings.evidence)))
+                .collect();
+            let records: Vec<Record> = batch.iter().map(|(_, r)| r.clone()).collect();
+            match sink.send(&records) {
+                Ok(()) => cursor.events = last,
+                Err(Partial { sent: n, error }) => {
+                    cursor.events = batch[n].0 - 1;
+                    saved(cursor);
+                    return Err(error);
+                }
+            }
+            sent += records.len();
+            saved(cursor);
+        }
+        Ok(sent)
+    }
+
+    fn succeeded(&self, sink: &'static str, sent: usize, now: u64) {
+        let mut health = self.health();
+        let h = health.entry(sink).or_default();
+        *h = SinkHealth {
+            last_sent: if sent > 0 { Some(now) } else { h.last_sent },
+            ..SinkHealth::default()
+        };
+    }
+
+    fn failed(&self, sink: &'static str, e: &anyhow::Error, now: u64) {
+        let mut health = self.health();
+        let h = health.entry(sink).or_default();
+        h.failures = h.failures.saturating_add(1);
+        h.retry_at = now + (1u64 << h.failures.min(9)).min(MAX_BACKOFF);
+        h.last_error = Some(format!("{e:#}"));
+        h.why = Some(reason(e));
+    }
+
+    /// Mirrors each sink's health into the source statuses.
+    fn publish(&self, timeline: &Timeline) {
+        let health = self.health();
+        for sink in SINKS {
+            let name = export::status_name(sink);
+            timeline.set_extra_status(
+                name,
+                health.get(sink).map(|h| SourceStatus {
+                    name: name.into(),
+                    label: label(name).into(),
+                    last_run: h.last_sent,
+                    ok: h.why.is_none(),
+                    off: false,
+                    why: h.why,
+                    detail: h.last_error.clone().unwrap_or_default(),
+                }),
+            );
+        }
+    }
+
+    fn health_body<'a>(
+        &self,
+        settings: &'a ExportSettings,
+        preferences: &'a Preferences,
+        sources: &'a [SourceStatus],
+        uptime: u64,
+        last_event_id: Option<i64>,
+    ) -> Health<'a> {
+        Health {
+            interval_secs: settings.heartbeat_secs,
+            uptime_secs: uptime,
+            policy: policy(),
+            preferences,
+            export: settings,
+            sources,
+            last_event_id,
+        }
+    }
+
+    /// A heartbeat as it would be sent now.
+    pub fn heartbeat(
+        &self,
+        timeline: &Timeline,
+        settings: &ExportSettings,
+        now: u64,
+        started: u64,
+    ) -> Record {
+        let preferences = Preferences::load(&timeline.db);
+        let sources = timeline.statuses();
+        let last = timeline.db.last_event_id().ok().flatten();
+        Record::lifecycle(&self.identity, Kind::Heartbeat, now, now).with_health(&self.health_body(
+            settings,
+            &preferences,
+            &sources,
+            now.saturating_sub(started),
+            last,
+        ))
+    }
+
+    /// One round: match the settings, deliver to every sink that is due, send
+    /// a heartbeat when one is due, show how each sink is doing, and drop
+    /// lifecycle records every sink has.
+    pub fn pass(&self, timeline: &Timeline, started: u64, deadline: Instant, retry_all: bool) {
+        let db = &timeline.db;
+        let settings = ExportSettings::load(db);
+        let now = now();
+        // Sources that started or stopped working since the last pass.
+        let flips = timeline.take_flips();
+        if settings.enabled() {
+            for (at, status) in &flips {
+                if let Err(e) = self.queue(db, |n| {
+                    Record::source_changed(&self.identity, n, *at, status)
+                }) {
+                    eprintln!("bigmand: could not queue a source change: {e:#}");
+                }
+            }
+        }
+        let mut active = self.active();
+        self.sync(&mut active, db, &settings, now);
+        // A sink just turned on shows as working until a send says otherwise,
+        // so its first failure is a flip like any later one.
+        self.publish(timeline);
+        let heartbeat = {
+            let mut beat = self.beat.lock().unwrap();
+            // Never two heartbeats in one second: the second is part of the id.
+            let due = !retry_all && now >= beat.next && now > beat.last && !active.is_empty();
+            if due {
+                beat.last = now;
+                beat.next = now + settings.heartbeat_secs;
+            }
+            due
+        };
+        let heartbeat = heartbeat.then(|| self.heartbeat(timeline, &settings, now, started));
+        for (&name, a) in active.iter_mut() {
+            let due = retry_all || self.health().get(name).is_none_or(|h| h.retry_at <= now);
+            if !due {
+                continue;
+            }
+            let Some(mut cursor) = load_cursor(db, name) else {
+                continue;
+            };
+            let mut save = |c: &Cursor| save_cursor(db, name, c);
+            let result = self
+                .deliver(
+                    db,
+                    a.sink.as_mut(),
+                    &mut cursor,
+                    &settings,
+                    deadline,
+                    &mut save,
+                )
+                .and_then(|n| match &heartbeat {
+                    Some(r) => a
+                        .sink
+                        .send(std::slice::from_ref(r))
+                        .map(|()| n + 1)
+                        .map_err(|p| p.error),
+                    None => Ok(n),
+                });
+            match result {
+                Ok(n) => self.succeeded(name, n, now),
+                Err(e) => self.failed(name, &e, now),
+            }
+        }
+        let through = active
+            .keys()
+            .map(|name| load_cursor(db, name).map_or(0, |c| c.records))
+            .min()
+            .unwrap_or(i64::MAX);
+        drop(active);
+        if let Err(e) = db.prune_export(through, now.saturating_sub(KEEP_QUEUED)) {
+            eprintln!("bigmand: could not drop sent export records: {e:#}");
+        }
+        self.publish(timeline);
+    }
+
+    /// Queues a lifecycle record for every sink; `make` gets the record number.
+    fn queue(&self, db: &Db, make: impl FnOnce(u64) -> Record) -> Result<()> {
+        db.queue_export(now(), |id| make(id as u64).to_line())?;
+        Ok(())
+    }
+
+    /// Records that the daemon started, when anything is being sent, with
+    /// `previous`: when it last stopped and whether cleanly (`previous_stop`).
+    pub fn started(&self, timeline: &Timeline, started: u64, previous: Option<(u64, bool)>) {
+        let settings = ExportSettings::load(&timeline.db);
+        if !settings.enabled() {
+            return;
+        }
+        let preferences = Preferences::load(&timeline.db);
+        let sources = timeline.statuses();
+        let last = timeline.db.last_event_id().ok().flatten();
+        let body = self.health_body(&settings, &preferences, &sources, 0, last);
+        let at = now().max(started);
+        if let Err(e) = self.queue(&timeline.db, |n| {
+            Record::lifecycle(&self.identity, Kind::Started, n, at)
+                .with_health(&body)
+                .with_previous(previous)
+        }) {
+            eprintln!("bigmand: could not queue the started record: {e:#}");
+        }
+        self.wake();
+    }
+
+    /// Records the stop and gives the sinks a last chance to take what is left.
+    pub fn stopped(&self, timeline: &Timeline, started: u64, reason: &str) {
+        if !ExportSettings::load(&timeline.db).enabled() {
+            return;
+        }
+        let at = now();
+        if let Err(e) = self.queue(&timeline.db, |n| {
+            Record::stopped(&self.identity, n, at, reason)
+        }) {
+            eprintln!("bigmand: could not queue the stopped record: {e:#}");
+        }
+        self.pass(timeline, started, Instant::now() + FINAL_WAIT, true);
+    }
+
+    /// Applies a settings change around `save`: sinks being turned on start
+    /// from now, every change is queued as a settings_changed record, and a
+    /// sink being turned off is sent what it has not had, the change included,
+    /// before it is closed. Holding the sinks for the whole change keeps a
+    /// concurrent pass from mixing old and new positions.
+    pub fn change(
+        &self,
+        timeline: &Timeline,
+        old: &ExportSettings,
+        new: &ExportSettings,
+        changes: &[Change],
+        save: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        let db = &timeline.db;
+        // Only a change to the export itself touches the sinks; a check or a
+        // notification category does not wait for a pass in progress.
+        let mut active = (old != new).then(|| self.active());
+        let mut leaving = vec![];
+        for sink in SINKS {
+            let (was, will) = (
+                export::sink_target(sink, old),
+                export::sink_target(sink, new),
+            );
+            if was == will {
+                continue;
+            }
+            if was.is_some() {
+                let opened = active.as_mut().and_then(|a| a.remove(sink));
+                leaving.push((sink, opened, load_cursor(db, sink)));
+                self.health().remove(sink);
+            }
+            match &will {
+                Some(target) => Cursor::from_now(db, target)?.save(db, sink)?,
+                None => Cursor::clear(db, sink)?,
+            }
+        }
+        if old.enabled() || new.enabled() {
+            let at = now();
+            for c in changes {
+                self.queue(db, |n| Record::settings_changed(&self.identity, n, at, c))?;
+            }
+        }
+        save()?;
+        let deadline = Instant::now() + FINAL_WAIT;
+        for (sink, opened, cursor) in leaving {
+            let (Some(mut a), Some(mut cursor)) = (
+                opened.or_else(|| {
+                    export::sink_target(sink, old)
+                        .and_then(|target| open_sink(sink, old).map(|sink| Active { target, sink }))
+                }),
+                cursor,
+            ) else {
+                continue;
+            };
+            if let Err(e) =
+                self.deliver(db, a.sink.as_mut(), &mut cursor, old, deadline, &mut |_| {})
+            {
+                eprintln!(
+                    "bigmand: the last records did not reach {}: {e:#}",
+                    a.target
+                );
+            }
+        }
+        drop(active);
+        self.publish(timeline);
+        self.wake();
+        Ok(())
+    }
+
+    /// Settings, each sink's cursor and how it is doing.
+    pub fn status(&self, timeline: &Timeline) -> Result<ExportStatus> {
+        let db = &timeline.db;
+        let settings = ExportSettings::load(db);
+        let health = self.health();
+        let mut sinks = vec![];
+        for sink in SINKS {
+            let Some(target) = export::sink_target(sink, &settings) else {
+                continue;
+            };
+            let h = health.get(sink).cloned().unwrap_or_default();
+            let cursor = load_cursor(db, sink).filter(|c| c.target == target);
+            sinks.push(SinkStatus {
+                name: sink.into(),
+                label: label(export::status_name(sink)).into(),
+                target,
+                ok: h.why.is_none(),
+                last_error: h.last_error,
+                last_sent: h.last_sent,
+                retry_at: (h.retry_at > 0).then_some(h.retry_at),
+                pending: cursor
+                    .as_ref()
+                    .map_or(Ok(0), |c| db.count_events_after(c.events))?,
+                cursor: cursor.map(|c| c.events),
+            });
+        }
+        Ok(ExportStatus {
+            settings,
+            default_file: export::default_file(),
+            sinks,
+        })
+    }
+
+    /// Sends one test record through each sink that is on. Positions do not move.
+    pub fn test(&self, timeline: &Timeline) -> Result<Vec<SinkResult>> {
+        let settings = ExportSettings::load(&timeline.db);
+        if !settings.enabled() {
+            anyhow::bail!("Nothing is being sent. Turn on the system journal or a file first: bigman export set --journald on");
+        }
+        let millis = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        let record = Record::test(&self.identity, millis);
+        let mut active = self.active();
+        self.sync(&mut active, &timeline.db, &settings, now());
+        Ok(active
+            .iter_mut()
+            .map(|(name, a)| {
+                let result = a.sink.send(std::slice::from_ref(&record));
+                SinkResult {
+                    name: (*name).into(),
+                    target: a.target.clone(),
+                    ok: result.is_ok(),
+                    detail: match result {
+                        Ok(()) => record.id.clone(),
+                        Err(p) => format!("{:#}", p.error),
+                    },
+                }
+            })
+            .collect())
+    }
+}
+
+/// The forwarder thread: a pass every second, or at once when woken.
+pub fn start(
+    daemon: &std::sync::Arc<Daemon>,
+    stop: &bigman_core::runner::Cancel,
+) -> std::thread::JoinHandle<()> {
+    let (daemon, stop) = (daemon.clone(), stop.clone());
+    std::thread::spawn(move || {
+        while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+            daemon.exporter.pass(
+                &daemon.timeline,
+                daemon.started,
+                Instant::now() + Duration::from_secs(10),
+                false,
+            );
+            daemon.exporter.sleep(Duration::from_secs(1));
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bigman_core::model::{Observation, Severity, SourceId};
+
+    /// Takes `room` records, then fails until given more room.
+    struct Flaky {
+        room: usize,
+        got: Vec<String>,
+    }
+
+    impl Sink for Flaky {
+        fn send(&mut self, records: &[Record]) -> Result<(), Partial> {
+            for (sent, r) in records.iter().enumerate() {
+                if self.room == 0 {
+                    return Err(Partial {
+                        sent,
+                        error: anyhow::anyhow!("full"),
+                    });
+                }
+                self.room -= 1;
+                self.got.push(r.summary.clone().unwrap_or_default());
+            }
+            Ok(())
+        }
+    }
+
+    fn record(db: &Db, key: &str, severity: Severity) {
+        db.record(&Observation {
+            at: 100,
+            source: SourceId::Scan,
+            key: key.into(),
+            rule: None,
+            severity,
+            summary: key.into(),
+            evidence: String::new(),
+            link: None,
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_send_that_stops_part_way_resumes_at_the_first_record_not_taken() {
+        let d = tempfile::tempdir().unwrap();
+        let db = Db::open(&d.path().join("bigman.db")).unwrap();
+        let exporter = Exporter::new(&db).unwrap();
+        let settings = ExportSettings {
+            min_severity: Severity::Review,
+            ..ExportSettings::default()
+        };
+        for (key, severity) in [
+            ("a", Severity::High),
+            ("skipped", Severity::Info),
+            ("b", Severity::Review),
+            ("c", Severity::High),
+            ("d", Severity::High),
+        ] {
+            record(&db, key, severity);
+        }
+        db.queue_export(100, |n| {
+            Record::stopped(&exporter.identity, n as u64, 100, "signal").to_line()
+        })
+        .unwrap();
+        let mut cursor = Cursor {
+            target: "t".into(),
+            events: 0,
+            records: 0,
+        };
+        let mut sink = Flaky {
+            room: 3,
+            got: vec![],
+        };
+        let far = Instant::now() + Duration::from_secs(5);
+        let mut saves = 0;
+        let error = exporter
+            .deliver(&db, &mut sink, &mut cursor, &settings, far, &mut |_| {
+                saves += 1
+            })
+            .unwrap_err();
+        assert_eq!(error.to_string(), "full");
+        assert_eq!(sink.got, ["Bigman stopped (signal)", "a", "b"]);
+        // "c" (id 4) is the first not taken: everything before it is done,
+        // including the Info entry that was skipped on purpose.
+        assert_eq!((cursor.records, cursor.events), (1, 3));
+        assert!(saves >= 2, "the position is saved as it moves");
+
+        sink.room = 10;
+        let sent = exporter
+            .deliver(&db, &mut sink, &mut cursor, &settings, far, &mut |_| {})
+            .unwrap();
+        assert_eq!(sent, 2);
+        assert_eq!(
+            sink.got,
+            ["Bigman stopped (signal)", "a", "b", "c", "d"],
+            "nothing lost, nothing twice"
+        );
+        assert_eq!(cursor.events, 5);
+    }
+
+    #[test]
+    fn the_previous_stop_is_clean_only_when_recorded_after_the_last_heartbeat() {
+        let d = tempfile::tempdir().unwrap();
+        let db = Db::open(&d.path().join("bigman.db")).unwrap();
+        assert_eq!(previous_stop(&db), None, "a first start knows nothing");
+        let beat = |last: u64| {
+            let mut t: serde_json::Value = serde_json::to_value(Tracker::default()).unwrap();
+            t["daemon_last"] = last.into();
+            db.set_setting(Tracker::KEY, &t.to_string()).unwrap();
+        };
+        beat(1_000);
+        assert_eq!(
+            previous_stop(&db),
+            Some((1_000, false)),
+            "killed: last seen alive"
+        );
+        db.set_setting(DAEMON_STOPPED, "1002").unwrap();
+        assert_eq!(previous_stop(&db), Some((1_002, true)));
+        // Started again and killed a few seconds after the clean stop.
+        beat(1_010);
+        assert_eq!(previous_stop(&db), Some((1_010, false)));
+    }
+
+    #[test]
+    fn failures_back_off_up_to_five_minutes_and_a_success_clears_them() {
+        let d = tempfile::tempdir().unwrap();
+        let db = Db::open(&d.path().join("bigman.db")).unwrap();
+        let exporter = Exporter::new(&db).unwrap();
+        let e = anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        let waits: Vec<u64> = (0..12)
+            .map(|_| {
+                exporter.failed("file", &e, 1_000);
+                exporter.health()["file"].retry_at - 1_000
+            })
+            .collect();
+        assert_eq!(waits, [2, 4, 8, 16, 32, 64, 128, 256, 300, 300, 300, 300]);
+        assert_eq!(
+            exporter.health()["file"].why,
+            Some(SkipReason::PermissionDenied)
+        );
+        exporter.succeeded("file", 1, 2_000);
+        let h = exporter.health()["file"].clone();
+        assert!(
+            h.why.is_none() && h.retry_at == 0 && h.failures == 0 && h.last_sent == Some(2_000)
+        );
+    }
+}

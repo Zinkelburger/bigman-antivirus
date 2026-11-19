@@ -20,8 +20,9 @@ function GapDetails({ gaps }: { gaps: SourceStatus[] }) {
   return (
     <div className="flex flex-col gap-4">
       <p className="m-0 max-w-[56ch] text-ink">
-        Entries from {gaps.length === 1 ? "this source" : "these sources"} are missing until it can read again; nothing is
-        assumed in the meantime.
+        {gaps.every((s) => s.name.startsWith("export_"))
+          ? "Records wait and are sent once sending works again."
+          : `Entries from ${gaps.length === 1 ? "this source" : "these sources"} are missing until it can read again; nothing is assumed in the meantime.`}
       </p>
       <CoverageList coverage={{ checked: [], notes: [], skipped: gaps.map((s) => ({ what: s.label, why: s.why ?? "failed", detail: s.detail })) }} />
       {gaps.map((s) => (
@@ -43,8 +44,10 @@ export function SourceGapLine() {
   const since = first.last_run === null ? "" : ` at ${formatTime(first.last_run)}`;
   const text =
     gaps.length === 1
-      ? `${first.label}: not collected${since} (${SKIP_REASON[first.why ?? "failed"].toLowerCase()}).`
-      : `${String(gaps.length)} sources are not being collected.`;
+      ? first.name.startsWith("export_")
+        ? `${first.label}: not sending; records wait and are retried.`
+        : `${first.label}: not collected${since} (${SKIP_REASON[first.why ?? "failed"].toLowerCase()}).`
+      : `${String(gaps.length)} sources are not being ${gaps.some((s) => s.name.startsWith("export_")) ? "collected or sent" : "collected"}.`;
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-body text-ink-muted">
       <CircleSlash aria-hidden size={16} className="shrink-0" />

@@ -1,0 +1,1055 @@
+//! The `bigman.event/1` record: one JSON object per line, everything under a
+//! top-level `bigman` key so a collector's flattened names are `bigman.<field>`.
+//! Absent optional fields are omitted, never null. A field is never renamed or
+//! retyped within `/1`; new fields may be added.
+use super::{EvidenceMode, ExportSettings};
+use crate::{
+    model::{Event, Link, Severity, SkipReason, SourceId},
+    sources::{Preferences, SourceStatus},
+};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+
+pub const SCHEMA: &str = "bigman.event/1";
+/// Evidence longer than this many bytes is cut on a character boundary.
+pub const EVIDENCE_CAP: usize = 8 * 1024;
+/// The HMAC message that turns the machine ID into `host_id`.
+pub const HOST_ID_MESSAGE: &[u8] = b"bigman.export.host/1";
+const MACHINE_ID: &str = "/etc/machine-id";
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    /// A timeline row.
+    Event,
+    Heartbeat,
+    Started,
+    Stopped,
+    SettingsChanged,
+    /// A source (or export sink) stopped or started working, or was turned off or on.
+    SourceChanged,
+    /// Sent by `bigman export test`; never a finding.
+    Test,
+}
+
+impl Kind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Kind::Event => "event",
+            Kind::Heartbeat => "heartbeat",
+            Kind::Started => "started",
+            Kind::Stopped => "stopped",
+            Kind::SettingsChanged => "settings_changed",
+            Kind::SourceChanged => "source_changed",
+            Kind::Test => "test",
+        }
+    }
+}
+
+/// A source's health as a heartbeat carries it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SourceState {
+    pub name: String,
+    pub ok: bool,
+    pub off: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<SkipReason>,
+}
+
+/// What the export itself is set to, so a heartbeat shows whether entries are
+/// being held back.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ExportState {
+    pub journald: bool,
+    pub file: bool,
+    pub min_severity: Severity,
+    pub evidence: EvidenceMode,
+}
+
+/// When the daemon last stopped, carried by `started`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Previous {
+    pub at: String,
+    /// It stopped normally; false when it was killed, crashed or lost power.
+    pub clean: bool,
+}
+
+/// No encoded record is longer than this: Wazuh cuts log lines and journal
+/// messages at about 64 KiB including its own prefix.
+pub const MAX_RECORD: usize = 60_000;
+
+/// One record. Which fields are present depends on `kind` (docs/export.md).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Record {
+    pub schema: String,
+    pub kind: Kind,
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub event_id: Option<i64>,
+    pub at: String,
+    pub host: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    pub uid: u32,
+    pub version: String,
+    /// Random per event store, so ids stay unique after Bigman's data is reset.
+    pub store_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rule: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub severity: Option<Severity>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub level: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub evidence_truncated: Option<bool>,
+    /// Set when `summary` or `key` was shortened to keep the record under
+    /// `MAX_RECORD` bytes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub truncated: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_seen: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seen_before: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link: Option<Link>,
+    // Heartbeat and started.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interval_secs: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uptime_secs: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub managed: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub policy_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checks: Option<BTreeMap<String, bool>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub export: Option<ExportState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sources: Option<Vec<SourceState>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_event_id: Option<i64>,
+    // Started.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous: Option<Previous>,
+    // Stopped.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    // Settings changed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub setting: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lowered: Option<bool>,
+    // Source changed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ok: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub off: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<SkipReason>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Envelope<T> {
+    bigman: T,
+}
+
+/// Who and where a record comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Identity {
+    pub host: String,
+    pub host_id: Option<String>,
+    pub user: Option<String>,
+    pub uid: u32,
+    pub version: String,
+    pub store_id: String,
+}
+
+impl Identity {
+    /// This process: kernel hostname, derived host ID, account and version.
+    pub fn current(store_id: &str) -> Identity {
+        let uid = unsafe { libc::geteuid() };
+        Identity {
+            host: hostname(),
+            host_id: std::fs::read(MACHINE_ID).ok().and_then(|b| host_id(&b)),
+            user: user_name(uid),
+            uid,
+            version: env!("CARGO_PKG_VERSION").into(),
+            store_id: store_id.into(),
+        }
+    }
+
+    /// The start every record id shares: host, account and event store.
+    fn prefix(&self) -> String {
+        format!(
+            "{}:{}:{}",
+            self.host_id.as_deref().unwrap_or(&self.host),
+            self.uid,
+            self.store_id
+        )
+    }
+}
+
+/// The kernel hostname, or an empty string when it cannot be read.
+fn hostname() -> String {
+    let mut buf = [0u8; 256];
+    let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) };
+    if rc != 0 {
+        return String::new();
+    }
+    let end = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
+    String::from_utf8_lossy(&buf[..end]).into_owned()
+}
+
+fn user_name(uid: u32) -> Option<String> {
+    let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut buf = vec![0u8; 4096];
+    let mut result: *mut libc::passwd = std::ptr::null_mut();
+    let rc = unsafe {
+        libc::getpwuid_r(
+            uid,
+            &mut pwd,
+            buf.as_mut_ptr().cast(),
+            buf.len(),
+            &mut result,
+        )
+    };
+    if rc != 0 || result.is_null() || pwd.pw_name.is_null() {
+        return None;
+    }
+    let name = unsafe { std::ffi::CStr::from_ptr(pwd.pw_name) };
+    Some(name.to_string_lossy().into_owned())
+}
+
+/// HMAC-SHA256 (RFC 2104) with SHA-256's 64-byte block.
+pub fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+    let mut block = [0u8; 64];
+    if key.len() > 64 {
+        block[..32].copy_from_slice(&Sha256::digest(key));
+    } else {
+        block[..key.len()].copy_from_slice(key);
+    }
+    let mut inner = Sha256::new();
+    inner.update(block.map(|b| b ^ 0x36));
+    inner.update(message);
+    let mut outer = Sha256::new();
+    outer.update(block.map(|b| b ^ 0x5c));
+    outer.update(inner.finalize());
+    outer.finalize().into()
+}
+
+/// The first 32 hex characters of HMAC-SHA256(key = the machine ID as read,
+/// trimmed; message = `bigman.export.host/1`). The machine ID itself is
+/// confidential (machine-id(5)) and never sent. None for an empty ID.
+pub fn host_id(machine_id: &[u8]) -> Option<String> {
+    let trimmed = machine_id.trim_ascii();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mac = hmac_sha256(trimmed, HOST_ID_MESSAGE);
+    Some(mac[..16].iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// RFC 3339 in UTC to the second with a `Z` suffix: `2026-11-19T14:02:11Z`.
+pub fn rfc3339(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let rest = secs % 86_400;
+    // Howard Hinnant's civil_from_days, for the proleptic Gregorian calendar.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        rest / 3_600,
+        rest % 3_600 / 60,
+        rest % 60
+    )
+}
+
+/// Severity as a number a collector can compare: Info 1, Review 2, High 3.
+pub fn level(s: Severity) -> u8 {
+    match s {
+        Severity::Info => 1,
+        Severity::Review => 2,
+        Severity::High => 3,
+    }
+}
+
+fn severity_str(s: Severity) -> &'static str {
+    match s {
+        Severity::Info => "info",
+        Severity::Review => "review",
+        Severity::High => "high",
+    }
+}
+
+/// Cuts `text` to at most `EVIDENCE_CAP` bytes without splitting a character.
+pub fn cap_evidence(text: &str) -> (String, bool) {
+    if text.len() <= EVIDENCE_CAP {
+        return (text.to_string(), false);
+    }
+    let mut end = EVIDENCE_CAP;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    (text[..end].to_string(), true)
+}
+
+/// What a heartbeat (and `started`) reports besides identity.
+#[derive(Debug, Clone)]
+pub struct Health<'a> {
+    pub interval_secs: u64,
+    pub uptime_secs: u64,
+    /// A policy file is in force, and its SHA-256.
+    pub policy: Option<String>,
+    pub preferences: &'a Preferences,
+    pub export: &'a ExportSettings,
+    pub sources: &'a [SourceStatus],
+    pub last_event_id: Option<i64>,
+}
+
+impl Record {
+    fn base(identity: &Identity, kind: Kind, id: String, at: u64) -> Record {
+        Record {
+            schema: SCHEMA.into(),
+            kind,
+            id,
+            event_id: None,
+            at: rfc3339(at),
+            host: identity.host.clone(),
+            host_id: identity.host_id.clone(),
+            user: identity.user.clone(),
+            uid: identity.uid,
+            version: identity.version.clone(),
+            store_id: identity.store_id.clone(),
+            source: None,
+            rule: None,
+            severity: None,
+            level: None,
+            summary: None,
+            evidence: None,
+            evidence_truncated: None,
+            truncated: None,
+            key: None,
+            first_seen: None,
+            seen_before: None,
+            first_at: None,
+            link: None,
+            interval_secs: None,
+            uptime_secs: None,
+            managed: None,
+            policy_sha256: None,
+            checks: None,
+            export: None,
+            sources: None,
+            last_event_id: None,
+            previous: None,
+            reason: None,
+            setting: None,
+            from: None,
+            to: None,
+            lowered: None,
+            name: None,
+            ok: None,
+            off: None,
+            why: None,
+        }
+    }
+
+    /// A timeline row.
+    pub fn event(e: &Event, identity: &Identity, evidence: EvidenceMode) -> Record {
+        let (evidence, truncated) = match evidence {
+            EvidenceMode::Full => {
+                let (text, cut) = cap_evidence(&e.evidence);
+                (Some(text), Some(cut))
+            }
+            EvidenceMode::None => (None, None),
+        };
+        Record {
+            event_id: Some(e.id),
+            source: Some(e.source.as_str().into()),
+            rule: e.rule.clone(),
+            severity: Some(e.severity),
+            level: Some(level(e.severity)),
+            summary: Some(e.summary.clone()),
+            evidence,
+            evidence_truncated: truncated,
+            key: Some(e.key.clone()),
+            first_seen: Some(e.seen_before == 0),
+            seen_before: Some(e.seen_before),
+            first_at: Some(rfc3339(e.first_at)),
+            link: e.link.clone(),
+            ..Record::base(
+                identity,
+                Kind::Event,
+                format!("{}:{}", identity.prefix(), e.id),
+                e.at,
+            )
+        }
+    }
+
+    /// A record that is not a timeline row. `n` makes the id unique: the
+    /// outbox row for queued records, the second or millisecond otherwise.
+    pub fn lifecycle(identity: &Identity, kind: Kind, n: u64, at: u64) -> Record {
+        let id = format!("{}:{}:{n}", identity.prefix(), kind.as_str());
+        Record::base(identity, kind, id, at)
+    }
+
+    /// Fills in the heartbeat body (also the body of `started`).
+    pub fn with_health(mut self, h: &Health) -> Record {
+        let p = h.preferences;
+        self.interval_secs = Some(h.interval_secs);
+        self.uptime_secs = Some(h.uptime_secs);
+        self.managed = Some(h.policy.is_some());
+        self.policy_sha256 = h.policy.clone();
+        self.checks = Some(BTreeMap::from([
+            ("check_updates".into(), p.check_updates),
+            ("watch_downloads".into(), p.watch_downloads),
+            ("watch_projects".into(), p.watch_projects),
+        ]));
+        self.export = Some(ExportState {
+            journald: h.export.journald,
+            file: h.export.file.is_some(),
+            min_severity: h.export.min_severity,
+            evidence: h.export.evidence,
+        });
+        self.sources = Some(
+            h.sources
+                .iter()
+                .map(|s| SourceState {
+                    name: s.name.clone(),
+                    ok: s.ok,
+                    off: s.off,
+                    why: s.why,
+                })
+                .collect(),
+        );
+        self.last_event_id = h.last_event_id;
+        self.summary = Some(match self.kind {
+            Kind::Started => "Bigman started".into(),
+            _ => "Bigman is running".into(),
+        });
+        self
+    }
+
+    /// When the daemon last stopped and whether cleanly, for `started`.
+    pub fn with_previous(mut self, previous: Option<(u64, bool)>) -> Record {
+        self.previous = previous.map(|(at, clean)| Previous {
+            at: rfc3339(at),
+            clean,
+        });
+        self
+    }
+
+    pub fn stopped(identity: &Identity, n: u64, at: u64, reason: &str) -> Record {
+        Record {
+            reason: Some(reason.into()),
+            summary: Some(format!("Bigman stopped ({reason})")),
+            ..Record::lifecycle(identity, Kind::Stopped, n, at)
+        }
+    }
+
+    pub fn settings_changed(identity: &Identity, n: u64, at: u64, c: &super::Change) -> Record {
+        let text = |v: &Option<serde_json::Value>| match v {
+            None => "unset".to_string(),
+            Some(serde_json::Value::String(s)) => s.clone(),
+            Some(other) => other.to_string(),
+        };
+        Record {
+            summary: Some(format!(
+                "Changed {} from {} to {}",
+                c.setting,
+                text(&c.from),
+                text(&c.to)
+            )),
+            setting: Some(c.setting.clone()),
+            from: c.from.clone(),
+            to: c.to.clone(),
+            lowered: Some(c.lowered),
+            ..Record::lifecycle(identity, Kind::SettingsChanged, n, at)
+        }
+    }
+
+    /// A source's status flipped: it stopped or started working, or was
+    /// turned off or on.
+    pub fn source_changed(identity: &Identity, n: u64, at: u64, s: &SourceStatus) -> Record {
+        let sink = s.name.starts_with("export_");
+        let state = match (s.off, s.ok, sink) {
+            (true, _, _) => "turned off",
+            (false, true, false) => "collecting",
+            (false, true, true) => "sending",
+            (false, false, false) => "not collected",
+            (false, false, true) => "not sending",
+        };
+        Record {
+            summary: Some(format!("{}: {state}", s.label)),
+            name: Some(s.name.clone()),
+            ok: Some(s.ok),
+            off: Some(s.off),
+            why: s.why,
+            ..Record::lifecycle(identity, Kind::SourceChanged, n, at)
+        }
+    }
+
+    /// The record `bigman export test` sends.
+    pub fn test(identity: &Identity, millis: u64) -> Record {
+        Record {
+            summary: Some("Test record from bigman export test; not a finding".into()),
+            ..Record::lifecycle(identity, Kind::Test, millis, millis / 1_000)
+        }
+    }
+
+    /// The record as one line of JSON, without the newline, never longer than
+    /// `MAX_RECORD` bytes.
+    pub fn to_line(&self) -> String {
+        // Serializing plain strings, numbers and maps cannot fail.
+        let line = serde_json::to_string(&Envelope { bigman: self }).unwrap_or_default();
+        if line.len() <= MAX_RECORD {
+            return line;
+        }
+        self.fitted().to_line_unchecked()
+    }
+
+    fn to_line_unchecked(&self) -> String {
+        serde_json::to_string(&Envelope { bigman: self }).unwrap_or_default()
+    }
+
+    /// A copy short enough to send: evidence is cut further first, then the
+    /// summary, then the key, each on a character boundary and flagged.
+    pub fn fitted(&self) -> Record {
+        let mut r = self.clone();
+        for field in 0..3 {
+            loop {
+                let over = r.to_line_unchecked().len().saturating_sub(MAX_RECORD);
+                if over == 0 {
+                    return r;
+                }
+                let text = match field {
+                    0 => r.evidence.as_mut(),
+                    1 => r.summary.as_mut(),
+                    _ => r.key.as_mut(),
+                };
+                let Some(text) = text.filter(|t| !t.is_empty()) else {
+                    break;
+                };
+                // Escaping only grows text, so cutting `over` raw bytes removes at
+                // least `over` encoded ones; a second round mops up the rest.
+                let mut end = text.len().saturating_sub(over);
+                while !text.is_char_boundary(end) {
+                    end -= 1;
+                }
+                text.truncate(end);
+                if field == 0 {
+                    r.evidence_truncated = Some(true);
+                } else {
+                    r.truncated = Some(true);
+                }
+            }
+        }
+        r
+    }
+
+    /// The same record indented for reading, fields in the order they are sent.
+    pub fn to_pretty(&self) -> String {
+        serde_json::to_string_pretty(&Envelope {
+            bigman: self.fitted(),
+        })
+        .unwrap_or_default()
+    }
+
+    pub fn from_line(line: &str) -> serde_json::Result<Record> {
+        Ok(serde_json::from_str::<Envelope<Record>>(line)?.bigman)
+    }
+
+    /// The syslog priority journald files it under: 6 for Info and every
+    /// lifecycle record, 5 for Review, 4 for High.
+    pub fn priority(&self) -> u8 {
+        match self.severity {
+            Some(Severity::High) => 4,
+            Some(Severity::Review) => 5,
+            _ => 6,
+        }
+    }
+
+    pub fn severity_str(&self) -> Option<&'static str> {
+        self.severity.map(severity_str)
+    }
+}
+
+/// Fixed records, one per kind plus an event without the optional fields, for
+/// integrators to test against. `bigman export sample` prints these and
+/// tests/golden/export-sample.jsonl keeps a copy.
+pub fn samples() -> Vec<Record> {
+    let identity = Identity {
+        host: "dev-laptop-17".into(),
+        host_id: host_id(b"4c4c4544003910548052b4c04f4b4d32\n"),
+        user: Some("alice".into()),
+        uid: 1000,
+        version: env!("CARGO_PKG_VERSION").into(),
+        store_id: "9f3c2a7d51e04b86".into(),
+    };
+    let at = 1_795_096_931; // 2026-11-19T14:02:11Z
+    let first = Event {
+        id: 4812,
+        at,
+        source: SourceId::Skill,
+        key: "skill:claude:/home/alice/.claude/skills/pdf-tools".into(),
+        rule: Some("skill.runs-on-load".into()),
+        severity: Severity::Review,
+        summary: "A skill runs shell commands as soon as it is used: pdf-tools".into(),
+        evidence: "/home/alice/.claude/skills/pdf-tools/SKILL.md:7\n  !`pdftotext -v`".into(),
+        seen_before: 0,
+        first_at: at,
+        link: Some(Link::Report {
+            id: "1795096931-skills-3a9e".into(),
+        }),
+    };
+    let repeat = Event {
+        id: 4813,
+        at: at + 40,
+        source: SourceId::Network,
+        key: "net:firefox:151.101.0.0/16".into(),
+        rule: None,
+        severity: Severity::Info,
+        summary: "Firefox connected to 151.101.1.69".into(),
+        evidence: "firefox (pid 3120) → 151.101.1.69:443 tcp".into(),
+        seen_before: 3,
+        first_at: at - 86_400,
+        link: None,
+    };
+    let preferences = Preferences {
+        watch_projects: false,
+        ..Preferences::default()
+    };
+    let export = ExportSettings {
+        journald: true,
+        ..ExportSettings::default()
+    };
+    let status = |name: &str, ok: bool, off: bool, why: Option<SkipReason>| SourceStatus {
+        name: name.into(),
+        label: crate::sources::label(name).into(),
+        last_run: Some(at),
+        ok,
+        off,
+        why,
+        detail: String::new(),
+    };
+    let sources = [
+        status("connections", true, false, None),
+        status("denials", false, false, Some(SkipReason::PermissionDenied)),
+        status("downloads", true, false, None),
+        status("projects", true, true, None),
+        status("export_journald", true, false, None),
+    ];
+    let health = |interval_secs| Health {
+        interval_secs,
+        uptime_secs: 0,
+        policy: None,
+        preferences: &preferences,
+        export: &export,
+        sources: &sources,
+        last_event_id: Some(4811),
+    };
+    let heartbeat =
+        Record::lifecycle(&identity, Kind::Heartbeat, at + 300, at + 300).with_health(&Health {
+            uptime_secs: 7_500,
+            last_event_id: Some(4813),
+            ..health(300)
+        });
+    let projects_off = super::changes(
+        super::CHECKS,
+        &Preferences::default(),
+        &Preferences {
+            watch_projects: false,
+            ..Preferences::default()
+        },
+    );
+    vec![
+        Record::event(&first, &identity, EvidenceMode::Full),
+        Record::event(&repeat, &identity, EvidenceMode::None),
+        heartbeat,
+        Record::lifecycle(&identity, Kind::Started, 17, at - 7_200)
+            .with_health(&health(300))
+            .with_previous(Some((at - 7_260, false))),
+        Record::stopped(&identity, 18, at + 600, "signal"),
+        Record::settings_changed(&identity, 19, at + 660, &projects_off[0]),
+        Record::source_changed(&identity, 20, at - 7_195, &sources[1]),
+        Record::test(&identity, (at + 720) * 1_000),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    #[test]
+    fn hmac_matches_rfc_4231() {
+        // Test case 1.
+        assert_eq!(
+            hex(&hmac_sha256(&[0x0b; 20], b"Hi There")),
+            "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
+        );
+        // Test case 2.
+        assert_eq!(
+            hex(&hmac_sha256(b"Jefe", b"what do ya want for nothing?")),
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+        );
+        // Test case 6: a key longer than the block is hashed first.
+        assert_eq!(
+            hex(&hmac_sha256(
+                &[0xaa; 131],
+                b"Test Using Larger Than Block-Size Key - Hash Key First"
+            )),
+            "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
+        );
+    }
+
+    #[test]
+    fn host_id_is_a_keyed_hash_of_the_trimmed_machine_id() {
+        let id = host_id(b"4c4c4544003910548052b4c04f4b4d32\n").unwrap();
+        assert_eq!(id.len(), 32);
+        assert!(id
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+        assert_eq!(
+            id,
+            hex(&hmac_sha256(
+                b"4c4c4544003910548052b4c04f4b4d32",
+                HOST_ID_MESSAGE
+            ))[..32]
+        );
+        assert_eq!(
+            host_id(b"  4c4c4544003910548052b4c04f4b4d32 \n").unwrap(),
+            id
+        );
+        assert!(
+            !id.contains("4c4c4544"),
+            "the machine ID itself never appears"
+        );
+        assert_eq!(host_id(b"\n"), None);
+        assert_eq!(host_id(b""), None);
+    }
+
+    #[test]
+    fn timestamps_are_utc_seconds_with_z() {
+        assert_eq!(rfc3339(0), "1970-01-01T00:00:00Z");
+        assert_eq!(rfc3339(1_795_096_931), "2026-11-19T14:02:11Z");
+        assert_eq!(rfc3339(951_782_400), "2000-02-29T00:00:00Z");
+        assert_eq!(rfc3339(4_107_542_399), "2100-02-28T23:59:59Z");
+        assert_eq!(rfc3339(4_107_542_400), "2100-03-01T00:00:00Z");
+        assert_eq!(rfc3339(1_704_067_199), "2023-12-31T23:59:59Z");
+    }
+
+    #[test]
+    fn evidence_is_cut_on_a_character_boundary() {
+        let short = "x".repeat(EVIDENCE_CAP);
+        assert_eq!(cap_evidence(&short), (short.clone(), false));
+        // "é" is two bytes; 8191 ASCII bytes then "é" would end at 8193.
+        let text = format!("{}é tail", "x".repeat(EVIDENCE_CAP - 1));
+        let (cut, truncated) = cap_evidence(&text);
+        assert!(truncated);
+        assert_eq!(cut.len(), EVIDENCE_CAP - 1);
+        assert!(cut.ends_with('x'));
+        let emoji = "🦀".repeat(EVIDENCE_CAP); // 4 bytes each
+        let (cut, truncated) = cap_evidence(&emoji);
+        assert!(truncated && cut.len() == EVIDENCE_CAP && cut.chars().all(|c| c == '🦀'));
+    }
+
+    fn identity(host_id: Option<&str>) -> Identity {
+        Identity {
+            host: "dev-laptop-17".into(),
+            host_id: host_id.map(String::from),
+            user: Some("alice".into()),
+            uid: 1000,
+            version: "0.2.0".into(),
+            store_id: "9f3c2a7d51e04b86".into(),
+        }
+    }
+
+    fn event(severity: Severity, seen_before: u32, rule: Option<&str>) -> Event {
+        Event {
+            id: 7,
+            at: 1_795_096_931,
+            source: SourceId::Download,
+            key: "download:/home/alice/Downloads/x".into(),
+            rule: rule.map(String::from),
+            severity,
+            summary: "A file arrived in Downloads".into(),
+            evidence: "line one\nline two".into(),
+            seen_before,
+            first_at: 1_795_000_000,
+            link: None,
+        }
+    }
+
+    #[test]
+    fn an_event_record_has_every_field_the_contract_names() {
+        let r = Record::event(
+            &event(Severity::Review, 0, Some("download.desktop-file")),
+            &identity(Some("0123456789abcdef0123456789abcdef")),
+            EvidenceMode::Full,
+        );
+        let line = r.to_line();
+        assert!(!line.contains('\n'), "one line per record");
+        let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+        let b = &v["bigman"];
+        assert_eq!(v.as_object().unwrap().len(), 1, "everything under one key");
+        assert_eq!(b["schema"], "bigman.event/1");
+        assert_eq!(b["kind"], "event");
+        assert_eq!(
+            b["id"],
+            "0123456789abcdef0123456789abcdef:1000:9f3c2a7d51e04b86:7"
+        );
+        assert_eq!(b["event_id"], 7);
+        assert_eq!(b["at"], "2026-11-19T14:02:11Z");
+        assert_eq!(b["first_at"], rfc3339(1_795_000_000));
+        assert_eq!(b["host"], "dev-laptop-17");
+        assert_eq!(b["user"], "alice");
+        assert_eq!(b["uid"], 1000);
+        assert_eq!(b["source"], "download");
+        assert_eq!(b["rule"], "download.desktop-file");
+        assert_eq!(
+            (b["severity"].as_str(), b["level"].as_u64()),
+            (Some("review"), Some(2))
+        );
+        assert_eq!(b["evidence"], "line one\nline two");
+        assert_eq!(b["evidence_truncated"], false);
+        assert_eq!(
+            (b["first_seen"].as_bool(), b["seen_before"].as_u64()),
+            (Some(true), Some(0))
+        );
+        assert!(b.get("link").is_none());
+        assert_eq!(Record::from_line(&line).unwrap(), r);
+        assert!(
+            !line.contains("null"),
+            "absent fields are omitted, never null"
+        );
+    }
+
+    #[test]
+    fn optional_fields_are_omitted_not_null() {
+        let r = Record::event(
+            &event(Severity::Info, 2, None),
+            &identity(None),
+            EvidenceMode::None,
+        );
+        let v: serde_json::Value = serde_json::from_str(&r.to_line()).unwrap();
+        let b = v["bigman"].as_object().unwrap();
+        for absent in [
+            "rule",
+            "host_id",
+            "evidence",
+            "evidence_truncated",
+            "link",
+            "setting",
+            "reason",
+        ] {
+            assert!(!b.contains_key(absent), "{absent} should be omitted");
+        }
+        assert_eq!(b["first_seen"], false);
+        // Without a host ID the hostname keeps the id unique per machine.
+        assert_eq!(b["id"], "dev-laptop-17:1000:9f3c2a7d51e04b86:7");
+    }
+
+    #[test]
+    fn levels_and_priorities_follow_severity() {
+        let id = identity(None);
+        for (s, l, p) in [
+            (Severity::Info, 1, 6),
+            (Severity::Review, 2, 5),
+            (Severity::High, 3, 4),
+        ] {
+            let r = Record::event(&event(s, 0, None), &id, EvidenceMode::Full);
+            assert_eq!((r.level, r.priority()), (Some(l), p));
+        }
+        assert_eq!(Record::stopped(&id, 1, 0, "signal").priority(), 6);
+    }
+
+    #[test]
+    fn long_evidence_is_capped_and_marked() {
+        let mut e = event(Severity::High, 0, None);
+        e.evidence = "é".repeat(EVIDENCE_CAP);
+        let r = Record::event(&e, &identity(None), EvidenceMode::Full);
+        assert_eq!(r.evidence_truncated, Some(true));
+        assert_eq!(r.evidence.unwrap().len(), EVIDENCE_CAP);
+    }
+
+    #[test]
+    fn lifecycle_ids_name_the_kind() {
+        let id = identity(Some("ab"));
+        assert_eq!(
+            Record::stopped(&id, 18, 0, "request").id,
+            "ab:1000:9f3c2a7d51e04b86:stopped:18"
+        );
+        let t = Record::test(&id, 1_795_096_931_250);
+        assert_eq!(
+            (t.id.as_str(), t.at.as_str()),
+            (
+                "ab:1000:9f3c2a7d51e04b86:test:1795096931250",
+                "2026-11-19T14:02:11Z"
+            )
+        );
+    }
+
+    #[test]
+    fn samples_match_the_golden_file() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/golden/export-sample.jsonl");
+        let actual: String = samples().iter().map(|r| r.to_line() + "\n").collect();
+        if std::env::var_os("BIGMAN_UPDATE_GOLDEN").is_some() {
+            std::fs::write(&path, &actual).unwrap();
+        }
+        let golden = std::fs::read_to_string(&path).unwrap_or_default();
+        assert!(
+            golden == actual,
+            "tests/golden/export-sample.jsonl is out of date; after an intentional change run \
+             BIGMAN_UPDATE_GOLDEN=1 cargo test -p bigman-core export::record"
+        );
+        let kinds: Vec<Kind> = samples().iter().map(|r| r.kind).collect();
+        for k in [
+            Kind::Event,
+            Kind::Heartbeat,
+            Kind::Started,
+            Kind::Stopped,
+            Kind::SettingsChanged,
+            Kind::SourceChanged,
+            Kind::Test,
+        ] {
+            assert!(kinds.contains(&k), "{k:?} missing from the samples");
+        }
+    }
+
+    #[test]
+    fn samples_rate_each_rule_as_the_registry_does() {
+        for r in samples().iter().filter(|r| r.kind == Kind::Event) {
+            if let Some(rule) = &r.rule {
+                let registered = crate::rules::get(rule).expect("a registered rule");
+                assert_eq!(r.severity, Some(registered.severity), "{rule}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_pathological_record_is_shortened_to_fit_and_says_so() {
+        let mut e = event(Severity::High, 0, Some("download.desktop-file"));
+        // Control characters escape to six bytes each; quotes to two.
+        e.evidence = "\"".repeat(EVIDENCE_CAP);
+        e.summary = "\u{1}".repeat(5_000) + "é" + &"x".repeat(40_000);
+        e.key = "🦀".repeat(1_000);
+        let r = Record::event(&e, &identity(Some("ab")), EvidenceMode::Full);
+        let line = r.to_line();
+        assert!(line.len() <= MAX_RECORD, "{} bytes", line.len());
+        assert!(
+            line.len() > MAX_RECORD - 64,
+            "cut no more than needed: {}",
+            line.len()
+        );
+        let back = Record::from_line(&line).unwrap();
+        assert_eq!(back.evidence_truncated, Some(true));
+        assert_eq!(back.truncated, Some(true));
+        assert_eq!(back.evidence.as_deref(), Some(""), "evidence goes first");
+        let summary = back.summary.unwrap();
+        assert!(summary.starts_with('\u{1}') && summary.len() < e.summary.len());
+        assert_eq!(
+            back.key.as_deref(),
+            Some(e.key.as_str()),
+            "the key is kept when that is enough"
+        );
+
+        // Then the key, on a character boundary.
+        e.key = "🦀".repeat(30_000);
+        let line = Record::event(&e, &identity(Some("ab")), EvidenceMode::Full).to_line();
+        assert!(line.len() <= MAX_RECORD, "{} bytes", line.len());
+        let back = Record::from_line(&line).unwrap();
+        assert!(back.key.unwrap().chars().all(|c| c == '🦀'));
+        assert_eq!(back.truncated, Some(true));
+        let r = Record::event(&e, &identity(Some("ab")), EvidenceMode::Full);
+        // An ordinary record is left alone, without the flag.
+        let plain = Record::event(
+            &event(Severity::Info, 0, None),
+            &identity(None),
+            EvidenceMode::Full,
+        );
+        assert_eq!(Record::from_line(&plain.to_line()).unwrap(), plain);
+        assert!(!plain.to_line().contains("\"truncated\""));
+        // The journal entry carrying it stays under the cap plus its few fields.
+        let fields = super::super::journald::fields(&r);
+        assert!(fields.iter().all(|(_, v)| !v.is_empty()));
+        assert!(
+            fields
+                .iter()
+                .map(|(k, v)| k.len() + v.len() + 2)
+                .sum::<usize>()
+                < MAX_RECORD + 200
+        );
+    }
+
+    #[test]
+    fn source_changes_and_previous_stops_have_their_fields() {
+        let id = identity(Some("ab"));
+        let s = SourceStatus {
+            name: "export_file".into(),
+            label: "Sending records to a file".into(),
+            last_run: None,
+            ok: false,
+            off: false,
+            why: Some(SkipReason::PermissionDenied),
+            detail: "denied".into(),
+        };
+        let r = Record::source_changed(&id, 5, 0, &s);
+        let v: serde_json::Value = serde_json::from_str(&r.to_line()).unwrap();
+        let b = &v["bigman"];
+        assert_eq!(
+            (b["kind"].as_str(), b["name"].as_str()),
+            (Some("source_changed"), Some("export_file"))
+        );
+        assert_eq!(
+            (b["ok"].as_bool(), b["off"].as_bool(), b["why"].as_str()),
+            (Some(false), Some(false), Some("permission_denied"))
+        );
+        assert_eq!(b["summary"], "Sending records to a file: not sending");
+        assert!(
+            b.get("detail").is_none(),
+            "error text stays in the status, not the record"
+        );
+        let started = Record::lifecycle(&id, Kind::Started, 1, 100).with_previous(Some((40, true)));
+        let v: serde_json::Value = serde_json::from_str(&started.to_line()).unwrap();
+        assert_eq!(
+            v["bigman"]["previous"],
+            serde_json::json!({"at": "1970-01-01T00:00:40Z", "clean": true})
+        );
+        assert!(Record::lifecycle(&id, Kind::Started, 1, 100)
+            .with_previous(None)
+            .previous
+            .is_none());
+    }
+}

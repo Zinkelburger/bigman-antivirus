@@ -51,6 +51,17 @@ with tempfile.TemporaryDirectory(prefix='bigman-golden-') as work:
             failures.append(name)
             (root / name).write_text(actual)
             subprocess.run(['diff', '-u', str(golden), str(root / name)])
+    # The export samples are a plain JSON-lines file integrators consume, so it
+    # holds exactly what `bigman export sample` prints, without an exit line.
+    sample = subprocess.run([str(binary), '--state', str(root / 'state'), 'export', 'sample'],
+                            env=env, capture_output=True, timeout=60)
+    golden = here / 'export-sample.jsonl'
+    if update:
+        golden.write_bytes(sample.stdout)
+    elif sample.returncode != 0 or golden.read_bytes() != sample.stdout:
+        failures.append('export-sample.jsonl')
+        (root / 'export-sample.jsonl').write_bytes(sample.stdout)
+        subprocess.run(['diff', '-u', str(golden), str(root / 'export-sample.jsonl')])
     if failures:
         sys.exit(f'FAIL: golden output differs for {", ".join(failures)}')
-    print('UPDATED' if update else 'PASS', ', '.join(name for name, _, _ in cases))
+    print('UPDATED' if update else 'PASS', ', '.join([name for name, _, _ in cases] + ['export-sample.jsonl']))

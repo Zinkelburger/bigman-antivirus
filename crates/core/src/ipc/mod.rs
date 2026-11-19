@@ -18,6 +18,7 @@ use crate::{
         setup::ToolGroup,
         skills::SkillItem,
     },
+    export::{ExportStatus, SinkResult},
     model::{Event, Report, Sample, SampleSeries, SourceId, TrafficReport, Unread},
     notify::NotificationSettings,
     rules::RuleInfo,
@@ -196,6 +197,11 @@ pub enum Request {
     SetNotifications {
         settings: NotificationSettings,
     },
+    /// The export settings and each sink's cursor and last error. Changing
+    /// them is `Action::Export`, previewed like any other change.
+    Export,
+    /// Sends one record marked as a test through every sink that is on.
+    ExportTest,
     /// Pushes `Live` frames carrying this request's id until the connection closes.
     /// It keeps its connection busy, so open one for it.
     Subscribe {
@@ -240,6 +246,8 @@ pub enum Response {
     Sources(Vec<SourceStatus>),
     Notifications(NotificationSettings),
     Preferences(Preferences),
+    Export(Box<ExportStatus>),
+    ExportTest(Vec<SinkResult>),
     Live(Live),
     Plan(Box<ActionPlan>),
     Done(Box<ActionOutcome>),
