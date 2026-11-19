@@ -4,6 +4,7 @@
 mod connections;
 mod denials;
 mod downloads;
+mod hardening;
 mod heartbeat;
 mod listeners;
 mod packages;
@@ -21,6 +22,7 @@ mod updates;
 pub use connections::Connections;
 pub use denials::Denials;
 pub use downloads::Downloads;
+pub use hardening::{hardening_key, open_suggestions, Hardening};
 pub use heartbeat::{Heartbeat, DAEMON_STOPPED};
 pub use listeners::Listeners;
 pub use packages::{transaction_summary, Packages};
@@ -36,7 +38,7 @@ pub use traffic::{traffic_report, Traffic, STEP as TRAFFIC_STEP};
 pub use updates::Updates;
 
 use crate::{
-    model::{FlowSample, Observation, Sample, SkipReason},
+    model::{FlowSample, Observation, Sample, SkipReason, SourceId},
     store::{db::Db, Store},
 };
 use anyhow::Result;
@@ -56,6 +58,13 @@ pub struct Collected {
     pub observations: Vec<Observation>,
     pub samples: Vec<Sample>,
     pub traffic: Vec<FlowSample>,
+    /// Items of this source that no longer apply: what they were about is no
+    /// longer there to decide on (a hardening setting now in place). The daemon
+    /// closes those that are open.
+    pub no_longer: Vec<(SourceId, String)>,
+    /// Enter these without a notification: things the person could already
+    /// see elsewhere (a source's first run after upgrading).
+    pub quiet: bool,
 }
 
 /// Why a source could not see what it is meant to.
@@ -111,6 +120,7 @@ pub fn label(name: &str) -> &'static str {
         "heartbeat" => "Gaps in Bigman's monitoring",
         "skills" => "AI skills and plugins, as they are installed or change",
         "running" => "Running programs, kernel modules and sockets, every ten minutes",
+        "hardening" => "Hardening suggestions, every ten minutes",
         _ => "Other",
     }
 }
@@ -161,6 +171,7 @@ pub fn linux_sources(stop: crate::runner::Cancel) -> Vec<Box<dyn Source>> {
         Box::new(Heartbeat::new(Box::new(linux::KernelClock))),
         Box::new(Skills::new(crate::checks::skills::Places::current())),
         Box::new(Running::new(stop.clone())),
+        Box::new(Hardening::new(stop.clone())),
     ];
     if let Some(history) = linux::package_history() {
         sources.push(Box::new(Packages::new(

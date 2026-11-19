@@ -1367,7 +1367,7 @@ pub fn assess(
 const KEPT: &str = "hardening-kept.json";
 const APPLIED: &str = "hardening-applied.json";
 
-fn kept(store: &Store) -> BTreeSet<String> {
+pub fn kept(store: &Store) -> BTreeSet<String> {
     store.read(KEPT).unwrap_or_default()
 }
 

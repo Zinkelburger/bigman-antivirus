@@ -148,11 +148,11 @@ fn subscription(
     use std::sync::mpsc::RecvTimeoutError;
     let pushes = daemon.timeline.subscribe(events, samples);
     if events {
-        // Start from the current unread count, so a client needs no separate request.
-        if let Ok(unread) = daemon.timeline.db.unread() {
+        // Start from the current open count, so a client needs no separate request.
+        if let Ok(attention) = daemon.timeline.db.attention() {
             let _ = tx.send(Event::Push(ServerFrame {
                 id,
-                response: Response::Live(bigman_core::ipc::Live::Unread(unread)),
+                response: Response::Live(bigman_core::ipc::Live::Attention(attention)),
             }));
         }
     }

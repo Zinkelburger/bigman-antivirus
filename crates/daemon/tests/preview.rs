@@ -76,7 +76,7 @@ fn the_app_stops_a_previewed_transaction_and_nobody_answering_continues() {
     });
     assert!(matches!(
         rx.recv_timeout(Duration::from_secs(5)).unwrap(),
-        Live::Unread(_)
+        Live::Attention(_)
     ));
 
     // The hook asks; the app sees the preview and answers Abort.

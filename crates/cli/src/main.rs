@@ -485,6 +485,7 @@ fn run() -> Result<()> {
                 Some(action) if apply || undo || keep || suggest_again => {
                     let done = bigman_core::actions::apply(&action, &store, &stop)?;
                     println!("{}", done.message);
+                    tell_daemon();
                     None
                 }
                 Some(action) => {
@@ -528,11 +529,15 @@ fn run() -> Result<()> {
             approve_sha256,
         }) => Some(inspect::sandbox(&store, &report, &approve_sha256, &stop)?),
         Some(Commands::Changes { accept_baseline }) => {
+            let accepting = accept_baseline.is_some();
             let r = match accept_baseline {
                 Some(id) => changes::accept_reviewed_baseline(&store, &id)?,
                 None => changes::changes(&store, &runner::cancel())?,
             };
             store.save(&r)?;
+            if accepting {
+                tell_daemon();
+            }
             Some(r)
         }
         Some(Commands::Try {
@@ -586,10 +591,12 @@ fn run() -> Result<()> {
             (Some(args), _) => {
                 let key = checks::skills::key_for(&store, &args[0], &args[1])?;
                 println!("{}", checks::skills::approve(&store, &args[0], &key)?);
+                tell_daemon();
                 None
             }
             (None, Some(key)) => {
                 println!("{}", checks::skills::revoke(&store, &key)?);
+                tell_daemon();
                 None
             }
             (None, None) => Some(checks::skills::inventory(&store)?),
@@ -602,10 +609,12 @@ fn run() -> Result<()> {
             (Some(args), _) => {
                 let key = checks::running::key_for(&store, &args[0], &args[1])?;
                 println!("{}", checks::running::mark(&store, &args[0], &key, &stop)?);
+                tell_daemon();
                 None
             }
             (None, Some(key)) => {
                 println!("{}", checks::running::forget(&store, &key)?);
+                tell_daemon();
                 None
             }
             (None, None) => {
@@ -825,6 +834,7 @@ fn run() -> Result<()> {
                 "{}",
                 serde_json::to_string_pretty(&scan::quarantine(&store, &report, index)?)?
             );
+            tell_daemon();
             None
         }
         Some(Commands::Restore { id }) => {
@@ -832,6 +842,7 @@ fn run() -> Result<()> {
                 "Restored without executable permissions: {}",
                 scan::restore(&store, &id)?.display()
             );
+            tell_daemon();
             None
         }
         Some(Commands::Quarantined) => {
@@ -1041,6 +1052,17 @@ fn daemon_status(json: bool) -> Result<()> {
         other => bail!("Unexpected daemon response: {other:?}"),
     }
     Ok(())
+}
+
+/// After a decision made here rather than through bigmand: asks bigmand, if it
+/// is running, to close or reopen the entries Bigman's records now decide. It
+/// checks its own records, so a daemon for another state directory changes
+/// nothing. Not running is fine: it reconciles when it starts.
+fn tell_daemon() {
+    if let Ok(mut client) = Client::connect() {
+        let _ = client.set_timeout(Some(std::time::Duration::from_secs(10)));
+        let _ = client.request(ipc::Request::Reconcile);
+    }
 }
 
 fn daemon_stop() -> Result<()> {

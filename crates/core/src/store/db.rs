@@ -1,8 +1,8 @@
 //! The daemon's SQLite store: timeline events with first-seen counts, throughput
 //! samples, receipts and settings. Only bigmand opens it; clients ask the daemon.
 use crate::model::{
-    clean, Coverage, Event, Flow, FlowSample, Link, Observation, ProgramSeries, ProgramTotal,
-    Sample, Severity, SourceId, TrafficReport, Unread,
+    clean, Attention, Closing, Coverage, Event, Flow, FlowSample, Link, Observation, ProgramSeries,
+    ProgramTotal, Sample, Severity, SourceId, TrafficReport, Verb,
 };
 use anyhow::{bail, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -12,6 +12,7 @@ use std::{path::Path, sync::Mutex};
 const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0001_initial.sql"),
     include_str!("migrations/0002_traffic.sql"),
+    include_str!("migrations/0003_attention.sql"),
 ];
 
 /// How many program, address and port combinations a traffic report lists.
@@ -69,6 +70,87 @@ fn event_from_row(row: &rusqlite::Row) -> rusqlite::Result<Event> {
         seen_before: row.get::<_, i64>(8)? as u32,
         first_at: row.get::<_, i64>(9)? as u64,
         link: link.and_then(|l| serde_json::from_str::<Link>(&l).ok()),
+    })
+}
+
+/// Every item with a Review or High entry, with its newest such entry.
+const ITEMS: &str = "SELECT source, key, max(id) AS last FROM events
+                     WHERE severity != 'info' GROUP BY source, key";
+
+const CLOSING_COLUMNS: &str = "id, at, source, key, verb, reopen, by, through, subject";
+
+fn closing_from_row(row: &rusqlite::Row) -> rusqlite::Result<Closing> {
+    let source: String = row.get(2)?;
+    let verb: String = row.get(4)?;
+    Ok(Closing {
+        id: row.get(0)?,
+        at: row.get::<_, i64>(1)? as u64,
+        source: SourceId::parse(&source).unwrap_or(SourceId::Import),
+        key: row.get(3)?,
+        verb: Verb::parse(&verb).unwrap_or(Verb::Looked),
+        reopen: row.get(5)?,
+        by: row.get(6)?,
+        through: row.get(7)?,
+        subject: row.get(8)?,
+    })
+}
+
+/// The newest Review or High entry of an item, if it has one.
+fn item_last(conn: &Connection, source: SourceId, key: &str) -> Result<Option<i64>> {
+    Ok(conn.query_row(
+        "SELECT max(id) FROM events WHERE severity != 'info' AND source = ?1 AND key = ?2",
+        params![source.as_str(), key],
+        |r| r.get(0),
+    )?)
+}
+
+fn closed_through(conn: &Connection, source: SourceId, key: &str) -> Result<i64> {
+    Ok(conn
+        .query_row(
+            "SELECT closed_through FROM attention WHERE source = ?1 AND key = ?2",
+            params![source.as_str(), key],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(0))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn log_closing(
+    conn: &Connection,
+    at: u64,
+    source: SourceId,
+    key: &str,
+    verb: Verb,
+    reopen: bool,
+    by: &str,
+    through: i64,
+    subject: &str,
+) -> Result<Closing> {
+    conn.execute(
+        "INSERT INTO closings (at, source, key, verb, reopen, by, through, subject)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            at as i64,
+            source.as_str(),
+            key,
+            verb.as_str(),
+            reopen,
+            by,
+            through,
+            subject
+        ],
+    )?;
+    Ok(Closing {
+        id: conn.last_insert_rowid(),
+        at,
+        source,
+        key: key.into(),
+        verb,
+        reopen,
+        by: by.into(),
+        through,
+        subject: subject.into(),
     })
 }
 
@@ -207,33 +289,6 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// What arrived since the user last marked everything as seen.
-    pub fn unread(&self) -> Result<Unread> {
-        let through = self
-            .setting("activity.seen_through")?
-            .and_then(|v| v.parse::<i64>().ok())
-            .unwrap_or(0);
-        let (first_seen, to_review, latest) = self.lock().query_row(
-            "SELECT coalesce(sum(seen_before = 0), 0), coalesce(sum(severity != 'info'), 0), max(id)
-             FROM events WHERE id > ?1",
-            [through],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, Option<i64>>(2)?)),
-        )?;
-        Ok(Unread {
-            first_seen,
-            to_review,
-            through: latest.unwrap_or(through),
-            seen_through: through,
-        })
-    }
-
-    /// Marks everything up to event `through` as seen: the id the client showed, so
-    /// an event arriving meanwhile stays unread. A lower id (Undo) marks entries
-    /// after it unread again.
-    pub fn mark_seen(&self, through: i64) -> Result<()> {
-        self.set_setting("activity.seen_through", &through.max(0).to_string())
-    }
-
     /// When `key` was first seen, if ever.
     pub fn first_at(&self, key: &str) -> Result<Option<u64>> {
         Ok(self
@@ -245,6 +300,268 @@ impl Db {
             )
             .optional()?
             .map(|at| at as u64))
+    }
+
+    /// How many items are open and how many of those are rated High. An item is
+    /// one source and key; it is open while its newest Review or High entry is
+    /// newer than its last closing.
+    pub fn attention(&self) -> Result<Attention> {
+        let (open, high) = self.lock().query_row(
+            &format!(
+                "SELECT count(*), coalesce(sum(e.severity = 'high'), 0) FROM ({ITEMS}) i
+                 JOIN events e ON e.id = i.last
+                 LEFT JOIN attention a ON a.source = i.source AND a.key = i.key
+                 WHERE coalesce(a.closed_through, 0) < i.last"
+            ),
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok(Attention { open, high })
+    }
+
+    /// The newest Review or High entry of every open item: High first, then newest.
+    pub fn open_items(&self) -> Result<Vec<Event>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT e.id, e.at, e.source, e.key, e.rule, e.severity, e.summary, e.evidence,
+                    e.seen_before, e.first_at, e.link
+             FROM ({ITEMS}) i
+             JOIN events e ON e.id = i.last
+             LEFT JOIN attention a ON a.source = i.source AND a.key = i.key
+             WHERE coalesce(a.closed_through, 0) < i.last
+             ORDER BY e.severity = 'high' DESC, e.at DESC, e.id DESC"
+        ))?;
+        let rows = stmt.query_map([], event_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The id of an item's newest Review or High entry, if it has one.
+    pub fn last_entry(&self, source: SourceId, key: &str) -> Result<Option<i64>> {
+        item_last(&self.lock(), source, key)
+    }
+
+    /// The id of the newest Review or High entry that links to this report or receipt.
+    pub fn last_linking(&self, link: &Link) -> Result<Option<i64>> {
+        Ok(self.lock().query_row(
+            "SELECT max(id) FROM events WHERE severity != 'info' AND link = ?1",
+            [serde_json::to_string(link)?],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Whether this item is open now.
+    pub fn is_open(&self, source: SourceId, key: &str) -> Result<bool> {
+        let conn = self.lock();
+        let last = item_last(&conn, source, key)?;
+        Ok(last.is_some_and(|last| closed_through(&conn, source, key).unwrap_or(0) < last))
+    }
+
+    /// Closes an item with a verb: everything up to its newest Review or High
+    /// entry counts as dealt with. Nothing happens to an item that is already
+    /// closed or has no such entry. Only bigmand's single closing function calls
+    /// this, so every closing is also recorded there.
+    pub fn close(
+        &self,
+        source: SourceId,
+        key: &str,
+        verb: Verb,
+        by: &str,
+        subject: &str,
+        at: u64,
+    ) -> Result<Option<Closing>> {
+        self.close_through(source, key, verb, by, subject, at, None)
+    }
+
+    /// Like `close`, covering entries only up to `through` when given: the
+    /// newest one the person was shown. One that arrived after it keeps the
+    /// item open.
+    #[allow(clippy::too_many_arguments)]
+    pub fn close_through(
+        &self,
+        source: SourceId,
+        key: &str,
+        verb: Verb,
+        by: &str,
+        subject: &str,
+        at: u64,
+        through: Option<i64>,
+    ) -> Result<Option<Closing>> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let Some(newest) = item_last(&tx, source, key)? else {
+            return Ok(None);
+        };
+        let last = through.map_or(newest, |t| t.min(newest));
+        if closed_through(&tx, source, key)? >= last {
+            return Ok(None);
+        }
+        tx.execute(
+            "INSERT INTO attention (source, key, closed_through) VALUES (?1, ?2, ?3)
+             ON CONFLICT(source, key) DO UPDATE SET closed_through = excluded.closed_through",
+            params![source.as_str(), key, last],
+        )?;
+        let closing = log_closing(&tx, at, source, key, verb, false, by, last, subject)?;
+        tx.commit()?;
+        Ok(Some(closing))
+    }
+
+    /// Opens a closed item again, when the decision behind its closing is taken
+    /// back. The person did that themselves, so it is not announced again.
+    pub fn reopen(
+        &self,
+        source: SourceId,
+        key: &str,
+        verb: Verb,
+        by: &str,
+        subject: &str,
+        at: u64,
+    ) -> Result<Option<Closing>> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let Some(last) = item_last(&tx, source, key)? else {
+            return Ok(None);
+        };
+        if closed_through(&tx, source, key)? < last {
+            return Ok(None);
+        }
+        tx.execute(
+            "UPDATE attention SET closed_through = 0, notified_through = max(notified_through, ?3)
+             WHERE source = ?1 AND key = ?2",
+            params![source.as_str(), key, last],
+        )?;
+        let closing = log_closing(&tx, at, source, key, verb, true, by, 0, subject)?;
+        tx.commit()?;
+        Ok(Some(closing))
+    }
+
+    /// The newest closing or reopening of an item.
+    pub fn last_closing(&self, source: SourceId, key: &str) -> Result<Option<Closing>> {
+        Ok(self
+            .lock()
+            .query_row(
+                &format!(
+                    "SELECT {CLOSING_COLUMNS} FROM closings WHERE source = ?1 AND key = ?2
+                     ORDER BY id DESC LIMIT 1"
+                ),
+                params![source.as_str(), key],
+                closing_from_row,
+            )
+            .optional()?)
+    }
+
+    /// Closings and reopenings after `after`, oldest first: the record of what
+    /// people decided, for anything that forwards it elsewhere.
+    pub fn closings(&self, after: i64, limit: u32) -> Result<Vec<Closing>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {CLOSING_COLUMNS} FROM closings WHERE id > ?1 ORDER BY id LIMIT ?2"
+        ))?;
+        let rows = stmt.query_map(params![after, limit.max(1)], closing_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Items whose newest closing record closed them with `verb`, with the
+    /// subject that closing named.
+    pub fn closed_with(&self, verb: Verb) -> Result<Vec<(SourceId, String, String)>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT c.source, c.key, c.subject FROM closings c
+             WHERE c.verb = ?1 AND c.reopen = 0
+               AND c.id = (SELECT max(id) FROM closings WHERE source = c.source AND key = c.key)",
+        )?;
+        let rows = stmt.query_map([verb.as_str()], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?;
+        Ok(rows
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .filter_map(|(s, k, subject)| Some((SourceId::parse(&s)?, k, subject)))
+            .collect())
+    }
+
+    /// Items with a Review or High entry whose key starts with `prefix`.
+    pub fn items_with_prefix(&self, source: SourceId, prefix: &str) -> Result<Vec<String>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT key FROM events
+             WHERE severity != 'info' AND source = ?1 AND substr(key, 1, length(?2)) = ?2",
+        )?;
+        let rows = stmt.query_map(params![source.as_str(), prefix], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Items with a Review or High entry that links to this report or receipt.
+    pub fn items_linking(&self, link: &Link) -> Result<Vec<(SourceId, String)>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT source, key FROM events WHERE severity != 'info' AND link = ?1",
+        )?;
+        let rows = stmt.query_map([serde_json::to_string(link)?], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        Ok(rows
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .filter_map(|(s, k)| Some((SourceId::parse(&s)?, k)))
+            .collect())
+    }
+
+    /// Whether a just-recorded entry should be announced: it is rated Review or
+    /// High and its item has not been announced since it last closed. Records
+    /// the announcement, so a recurring entry is announced once per opening.
+    pub fn announce(&self, e: &Event) -> Result<bool> {
+        if e.severity == Severity::Info {
+            return Ok(false);
+        }
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let (closed, notified): (i64, i64) = tx
+            .query_row(
+                "SELECT closed_through, notified_through FROM attention WHERE source = ?1 AND key = ?2",
+                params![e.source.as_str(), e.key],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .unwrap_or((0, 0));
+        if e.id <= closed || notified > closed {
+            return Ok(false);
+        }
+        tx.execute(
+            "INSERT INTO attention (source, key, notified_through) VALUES (?1, ?2, ?3)
+             ON CONFLICT(source, key) DO UPDATE SET notified_through = excluded.notified_through",
+            params![e.source.as_str(), e.key, e.id],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Whether this item is closed and its newest entry had this rule and
+    /// severity: seeing the same thing again is then not a change, and sources
+    /// that watch a state stay quiet about it.
+    pub fn closed_unchanged(
+        &self,
+        source: SourceId,
+        key: &str,
+        rule: Option<&str>,
+        severity: Severity,
+    ) -> Result<bool> {
+        let conn = self.lock();
+        let Some(last) = item_last(&conn, source, key)? else {
+            return Ok(false);
+        };
+        if closed_through(&conn, source, key)? < last {
+            return Ok(false);
+        }
+        let (was_rule, was_severity): (Option<String>, String) = conn.query_row(
+            "SELECT rule, severity FROM events WHERE id = ?1",
+            [last],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok(was_rule.as_deref() == rule && severity_parse(&was_severity) == severity)
     }
 
     pub fn add_samples(&self, samples: &[Sample]) -> Result<()> {
@@ -546,15 +863,10 @@ mod tests {
         let again = db.record(&observation("firefox", 200)).unwrap();
         assert_eq!((first.seen_before, first.first_at), (0, 100));
         assert_eq!((again.seen_before, again.first_at), (1, 100));
-        let unread = db.unread().unwrap();
-        assert_eq!((unread.first_seen, unread.to_review), (1, 0));
-        db.mark_seen(unread.through).unwrap();
-        assert_eq!(db.unread().unwrap().first_seen, 0);
-        db.mark_seen(0).unwrap();
         assert_eq!(
-            db.unread().unwrap().first_seen,
-            1,
-            "undo marks them unread again"
+            db.attention().unwrap(),
+            Attention::default(),
+            "Info entries are never open items"
         );
         let events = db
             .events(&EventQuery {
@@ -705,6 +1017,283 @@ mod tests {
         );
         db.downsample(start + 40 * 86_400).unwrap();
         assert_eq!(count(&db), 0, "traffic older than thirty days is dropped");
+    }
+
+    fn finding(source: SourceId, key: &str, severity: Severity, at: u64) -> Observation {
+        Observation {
+            source,
+            rule: Some("rule.one".into()),
+            severity,
+            ..observation(key, at)
+        }
+    }
+
+    #[test]
+    fn an_item_opens_closes_with_a_verb_and_reopens_on_a_new_entry() {
+        let d = tempfile::tempdir().unwrap();
+        let db = Db::open(&d.path().join("events.sqlite")).unwrap();
+        let l = SourceId::Listener;
+        db.record(&finding(l, "listener:a", Severity::Review, 100))
+            .unwrap();
+        db.record(&finding(l, "listener:a", Severity::Review, 110))
+            .unwrap();
+        db.record(&finding(l, "listener:b", Severity::High, 120))
+            .unwrap();
+        db.record(&observation("net:curl", 130)).unwrap();
+        assert_eq!(
+            db.attention().unwrap(),
+            Attention { open: 2, high: 1 },
+            "repeats fold into one item; Info is not an item"
+        );
+        let open = db.open_items().unwrap();
+        assert_eq!(
+            open.iter()
+                .map(|e| (e.key.as_str(), e.at))
+                .collect::<Vec<_>>(),
+            [("listener:b", 120), ("listener:a", 110)],
+            "High first, each with its newest entry"
+        );
+
+        let closing = db
+            .close(l, "listener:a", Verb::Looked, "sam", "listener:a", 200)
+            .unwrap()
+            .expect("an open item closes");
+        assert_eq!(
+            (closing.verb, closing.reopen, closing.by.as_str()),
+            (Verb::Looked, false, "sam")
+        );
+        assert_eq!(db.attention().unwrap(), Attention { open: 1, high: 1 });
+        assert!(!db.is_open(l, "listener:a").unwrap());
+        assert!(
+            db.close(l, "listener:a", Verb::Looked, "sam", "", 201)
+                .unwrap()
+                .is_none(),
+            "closing a closed item records nothing"
+        );
+        assert!(db
+            .close(l, "listener:none", Verb::Looked, "sam", "", 201)
+            .unwrap()
+            .is_none());
+
+        // The same thing seen again after it closed opens it again.
+        db.record(&finding(l, "listener:a", Severity::Review, 300))
+            .unwrap();
+        assert_eq!(db.attention().unwrap(), Attention { open: 2, high: 1 });
+        // An Info entry for a closed item does not.
+        db.close(l, "listener:a", Verb::Looked, "sam", "", 310)
+            .unwrap();
+        db.record(&Observation {
+            source: l,
+            ..observation("listener:a", 320)
+        })
+        .unwrap();
+        assert!(!db.is_open(l, "listener:a").unwrap());
+
+        // Marked as reviewed from what was shown: an entry that arrived after
+        // that keeps the item open, and closing it later covers the rest.
+        let shown = db
+            .reopen(l, "listener:a", Verb::Reopen, "sam", "", 321)
+            .unwrap();
+        assert!(shown.is_some());
+        let newer = db
+            .record(&finding(l, "listener:a", Severity::High, 322))
+            .unwrap();
+        db.close_through(
+            l,
+            "listener:a",
+            Verb::Looked,
+            "sam",
+            "",
+            323,
+            Some(newer.id - 1),
+        )
+        .unwrap();
+        assert!(
+            db.is_open(l, "listener:a").unwrap(),
+            "the High entry was not shown yet"
+        );
+        db.close(l, "listener:a", Verb::Looked, "sam", "", 324)
+            .unwrap();
+        assert!(!db.is_open(l, "listener:a").unwrap());
+
+        // Taking a decision back reopens it, and that is recorded too.
+        let back = db
+            .reopen(l, "listener:a", Verb::Reopen, "sam", "", 330)
+            .unwrap()
+            .expect("a closed item reopens");
+        assert!(back.reopen);
+        assert!(db.is_open(l, "listener:a").unwrap());
+        assert!(db
+            .reopen(l, "listener:a", Verb::Reopen, "sam", "", 331)
+            .unwrap()
+            .is_none());
+        let log = db.closings(0, 100).unwrap();
+        assert_eq!(
+            log.iter().map(|c| (c.verb, c.reopen)).collect::<Vec<_>>(),
+            [
+                (Verb::Looked, false),
+                (Verb::Looked, false),
+                (Verb::Reopen, true),
+                (Verb::Looked, false),
+                (Verb::Looked, false),
+                (Verb::Reopen, true)
+            ]
+        );
+        assert_eq!(db.closings(log[4].id, 100).unwrap().len(), 1);
+        assert_eq!(db.last_closing(l, "listener:a").unwrap(), Some(back));
+    }
+
+    #[test]
+    fn an_opening_is_announced_once_and_again_after_it_reopens() {
+        let d = tempfile::tempdir().unwrap();
+        let db = Db::open(&d.path().join("events.sqlite")).unwrap();
+        let l = SourceId::Listener;
+        let first = db
+            .record(&finding(l, "listener:a", Severity::Review, 100))
+            .unwrap();
+        assert!(db.announce(&first).unwrap());
+        let repeat = db
+            .record(&finding(l, "listener:a", Severity::Review, 110))
+            .unwrap();
+        assert!(
+            !db.announce(&repeat).unwrap(),
+            "no repeat while it stays open"
+        );
+        let info = db.record(&observation("net:curl", 115)).unwrap();
+        assert!(!db.announce(&info).unwrap());
+        db.close(l, "listener:a", Verb::Looked, "sam", "", 120)
+            .unwrap();
+        let again = db
+            .record(&finding(l, "listener:a", Severity::Review, 130))
+            .unwrap();
+        assert!(db.announce(&again).unwrap(), "a new one when it reopens");
+        // Reopened by taking the decision back: the person knows; no announcement.
+        db.close(l, "listener:a", Verb::Looked, "sam", "", 140)
+            .unwrap();
+        db.reopen(l, "listener:a", Verb::Reopen, "sam", "", 150)
+            .unwrap();
+        let after_undo = db
+            .record(&finding(l, "listener:a", Severity::Review, 160))
+            .unwrap();
+        assert!(!db.announce(&after_undo).unwrap());
+    }
+
+    #[test]
+    fn a_closed_state_seen_again_unchanged_is_known_to_sources() {
+        let d = tempfile::tempdir().unwrap();
+        let db = Db::open(&d.path().join("events.sqlite")).unwrap();
+        let l = SourceId::Listener;
+        db.record(&finding(l, "listener:a", Severity::Review, 100))
+            .unwrap();
+        assert!(!db
+            .closed_unchanged(l, "listener:a", Some("rule.one"), Severity::Review)
+            .unwrap());
+        db.close(l, "listener:a", Verb::Looked, "sam", "", 110)
+            .unwrap();
+        assert!(db
+            .closed_unchanged(l, "listener:a", Some("rule.one"), Severity::Review)
+            .unwrap());
+        assert!(!db
+            .closed_unchanged(l, "listener:a", Some("rule.one"), Severity::High)
+            .unwrap());
+        assert!(!db
+            .closed_unchanged(l, "listener:a", Some("rule.two"), Severity::Review)
+            .unwrap());
+    }
+
+    #[test]
+    fn items_are_found_by_key_prefix_and_by_link() {
+        let d = tempfile::tempdir().unwrap();
+        let db = Db::open(&d.path().join("events.sqlite")).unwrap();
+        let link = Link::Report { id: "r1".into() };
+        db.record(&Observation {
+            link: Some(link.clone()),
+            ..finding(
+                SourceId::Scan,
+                "report:File scan:/d:review",
+                Severity::Review,
+                1,
+            )
+        })
+        .unwrap();
+        db.record(&finding(
+            SourceId::Running,
+            "running:a:1",
+            Severity::High,
+            2,
+        ))
+        .unwrap();
+        db.record(&finding(
+            SourceId::Running,
+            "running:ab:1",
+            Severity::High,
+            3,
+        ))
+        .unwrap();
+        let mut found = db
+            .items_with_prefix(SourceId::Running, "running:a:")
+            .unwrap();
+        found.sort();
+        assert_eq!(found, ["running:a:1"]);
+        assert_eq!(
+            db.items_linking(&link).unwrap(),
+            [(SourceId::Scan, "report:File scan:/d:review".to_string())]
+        );
+    }
+
+    #[test]
+    fn upgrading_keeps_what_was_marked_seen_dealt_with_and_announces_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("events.sqlite");
+        // A version 2 store, as the previous release left it.
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE schema_version (version INTEGER NOT NULL);
+                 INSERT INTO schema_version (version) VALUES (1), (2);",
+            )
+            .unwrap();
+            conn.execute_batch(MIGRATIONS[0]).unwrap();
+            conn.execute_batch(MIGRATIONS[1]).unwrap();
+            let row = |id: i64, key: &str, severity: &str| {
+                conn.execute(
+                    "INSERT INTO events (id, at, source, key, rule, severity, summary, evidence, seen_before, first_at, link)
+                     VALUES (?1, ?1, 'listener', ?2, NULL, ?3, 's', '', 0, ?1, NULL)",
+                    params![id, key, severity],
+                )
+                .unwrap();
+            };
+            row(1, "listener:old", "review");
+            row(2, "listener:new", "high");
+            row(3, "listener:info", "info");
+            conn.execute(
+                "INSERT INTO settings (key, value) VALUES ('activity.seen_through', '1')",
+                [],
+            )
+            .unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
+        assert_eq!(db.attention().unwrap(), Attention { open: 1, high: 1 });
+        assert!(!db.is_open(SourceId::Listener, "listener:old").unwrap());
+        let log = db.closings(0, 10).unwrap();
+        assert_eq!(log.len(), 1);
+        assert_eq!(
+            (log[0].verb, log[0].by.as_str()),
+            (Verb::Seen, crate::model::BY_BIGMAND)
+        );
+        let recur = db
+            .record(&finding(
+                SourceId::Listener,
+                "listener:new",
+                Severity::High,
+                10,
+            ))
+            .unwrap();
+        assert!(
+            !db.announce(&recur).unwrap(),
+            "already announced before the upgrade"
+        );
     }
 
     #[test]

@@ -40,7 +40,14 @@ pub struct SignatureState {
     /// Modification time of the newest daily database file.
     pub updated: u64,
     pub location: PathBuf,
+    /// Older than `SIGNATURES_STALE_SECS` when they were read.
+    #[serde(default)]
+    pub stale: bool,
 }
+
+/// Signatures older than this are out of date. The one threshold behind the
+/// checkup, Overview, Protect > Scans and the tray.
+pub const SIGNATURES_STALE_SECS: u64 = 3 * 86_400;
 
 pub fn tools() -> Vec<ToolState> {
     TOOLS
@@ -66,6 +73,7 @@ pub fn signatures(store: &Store) -> Option<SignatureState> {
     Some(SignatureState {
         updated: newest,
         location: root,
+        stale: now().saturating_sub(newest) > SIGNATURES_STALE_SECS,
     })
 }
 
@@ -79,6 +87,14 @@ pub struct DoctorInputs {
     pub monitor: Option<crate::checks::canary::Health>,
     /// Global git credential helpers, or None when git is not installed.
     pub git_helpers: Option<Vec<String>>,
+    /// Canaries are set up, so the monitor should be running. Fixtures from
+    /// before this field assumed so.
+    #[serde(default = "yes")]
+    pub monitor_expected: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// The checkup's rules, over gathered inputs. No commands, no paths.
@@ -99,7 +115,7 @@ pub fn assess(r: &mut Report, inputs: &DoctorInputs) {
             "Private Bigman signatures and /var/lib/clamav checked",
             "Update definitions or confirm a custom ClamAV database location.",
         ),
-        Some(sig) if inputs.now.saturating_sub(sig.updated) > 3 * 86400 => r.add(
+        Some(sig) if inputs.now.saturating_sub(sig.updated) > SIGNATURES_STALE_SECS => r.add(
             "clamav.stale",
             Severity::Review,
             "Definitions appear stale",
@@ -119,6 +135,9 @@ pub fn assess(r: &mut Report, inputs: &DoctorInputs) {
             ));
             r.errors.extend(h.errors.iter().cloned());
         }
+        // Canaries are optional: without any, a monitor that is not running is
+        // how it should be, not something to review.
+        None if !inputs.monitor_expected => {}
         None => r.add(
             "monitor.stopped",
             Severity::Review,
@@ -163,6 +182,7 @@ pub fn doctor(store: &Store, stop: &Cancel) -> Result<Report> {
             .ok()
             .filter(|h| now().saturating_sub(h.updated) < 10),
         git_helpers,
+        monitor_expected: crate::checks::canary::setup::expected(store),
     };
     assess(&mut r, &inputs);
     for (name, args) in [
@@ -184,4 +204,41 @@ pub fn doctor(store: &Store, stop: &Cancel) -> Result<Report> {
     r.coverage.push("Read-only local tool/configuration check. No vulnerability feeds refreshed, no credentials read, and no claim that existing malware is absent. Listening sockets are inventory, not detections.".into());
     store.save(&r)?;
     Ok(r)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn inputs(monitor_expected: bool, updated: u64) -> DoctorInputs {
+        DoctorInputs {
+            now: 10 * 86_400,
+            tools: vec![],
+            signatures: Some(SignatureState {
+                updated,
+                location: "/var/lib/clamav".into(),
+                stale: false,
+            }),
+            monitor: None,
+            git_helpers: None,
+            monitor_expected,
+        }
+    }
+
+    fn rules(i: &DoctorInputs) -> Vec<String> {
+        let mut r = Report::new("Security checkup", "fixture");
+        assess(&mut r, i);
+        r.findings.into_iter().map(|f| f.rule).collect()
+    }
+
+    #[test]
+    fn canaries_are_optional_and_signatures_share_one_threshold() {
+        let fresh = 10 * 86_400 - SIGNATURES_STALE_SECS;
+        assert!(
+            rules(&inputs(false, fresh)).is_empty(),
+            "no canaries set up: nothing about the monitor"
+        );
+        assert_eq!(rules(&inputs(true, fresh)), ["monitor.stopped"]);
+        assert_eq!(rules(&inputs(false, fresh - 1)), ["clamav.stale"]);
+    }
 }

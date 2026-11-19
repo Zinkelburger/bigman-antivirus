@@ -21,4 +21,9 @@ receipt_hook: string | null,
  * The background services are installed: bigmand, the canary monitor and
  * the daily signature update also start at login.
  */
-services: boolean, };
+services: boolean, 
+/**
+ * Canaries are set up, so the monitor should be running. Without them
+ * nothing about the monitor is shown.
+ */
+monitor_expected: boolean, };

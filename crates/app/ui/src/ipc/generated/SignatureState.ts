@@ -4,4 +4,8 @@ export type SignatureState = {
 /**
  * Modification time of the newest daily database file.
  */
-updated: number, location: string, };
+updated: number, location: string, 
+/**
+ * Older than `SIGNATURES_STALE_SECS` when they were read.
+ */
+stale: boolean, };

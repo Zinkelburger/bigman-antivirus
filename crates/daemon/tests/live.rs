@@ -1,9 +1,9 @@
 //! Live collection end to end over the socket, with fake platforms: a new listener
-//! reaches a subscriber within seconds, lands in the timeline and the unread count,
-//! and throughput history survives for a later client.
+//! reaches a subscriber within seconds, lands in the timeline, opens an item that
+//! Mark as reviewed closes, and throughput history survives for a later client.
 use bigman_core::{
     ipc::{client::Client, Live, Request, Response},
-    model::{Severity, SourceId},
+    model::{Attention, Severity, SourceId, Verb},
     notify::NotificationSettings,
     platform::{
         InterfaceCounters, NetworkCounters, Notifier, ProcessInfo, ProcessSockets, Protocol, Socket,
@@ -61,7 +61,7 @@ fn listener(name: &str, local: &str) -> Socket {
 }
 
 #[test]
-fn a_new_listener_reaches_subscribers_the_timeline_and_the_unread_count() {
+fn a_new_listener_reaches_subscribers_the_timeline_and_the_open_count() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(Some(dir.path().join("state"))).unwrap();
     let runtime = tempfile::Builder::new()
@@ -101,7 +101,7 @@ fn a_new_listener_reaches_subscribers_the_timeline_and_the_unread_count() {
         let _ = client.subscribe(true, false, |live| tx.send(live).is_ok());
     });
     assert!(
-        matches!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), Live::Unread(u) if u.first_seen == 0)
+        matches!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), Live::Attention(a) if a.open == 0)
     );
 
     std::thread::sleep(Duration::from_millis(500));
@@ -139,22 +139,75 @@ fn a_new_listener_reaches_subscribers_the_timeline_and_the_unread_count() {
     };
     assert_eq!(events.iter().map(|e| e.id).collect::<Vec<_>>(), [event.id]);
 
-    let Response::Unread(unread) = client.request(Request::Unread).unwrap() else {
-        panic!("unread")
+    let attention = |client: &mut Client| match client.request(Request::Attention).unwrap() {
+        Response::Attention(a) => a,
+        other => panic!("attention: {other:?}"),
     };
+    assert_eq!(attention(&mut client), Attention { open: 1, high: 1 });
+    let Response::OpenItems(open) = client.request(Request::OpenItems).unwrap() else {
+        panic!("open items")
+    };
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].event.id, event.id);
     assert_eq!(
-        (unread.first_seen, unread.to_review, unread.through),
-        (1, 1, event.id)
+        open[0].decide,
+        Verb::Looked,
+        "a listener has no verb of its own"
     );
-    let Response::Unread(after) = client
-        .request(Request::MarkSeen {
-            through: unread.through,
+    // The subscriber hears the count change.
+    let pushed_count = |rx: &std::sync::mpsc::Receiver<Live>| loop {
+        if let Live::Attention(a) = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("an attention push")
+        {
+            break a;
+        }
+    };
+    assert_eq!(pushed_count(&rx).open, 1);
+
+    // Mark as reviewed closes it at once; its undo reopens it.
+    let close = Request::CloseItem {
+        source: SourceId::Listener,
+        key: event.key.clone(),
+        through: event.id,
+    };
+    let Response::Attention(after) = client.request(close.clone()).unwrap() else {
+        panic!("close")
+    };
+    assert_eq!(after.open, 0);
+    assert_eq!(pushed_count(&rx).open, 0);
+    let Response::Attention(back) = client
+        .request(Request::ReopenItem {
+            source: SourceId::Listener,
+            key: event.key.clone(),
         })
         .unwrap()
     else {
-        panic!("mark seen")
+        panic!("reopen")
     };
-    assert_eq!(after.first_seen, 0);
+    assert_eq!(back.open, 1);
+    client.request(close).unwrap();
+    assert!(matches!(
+        client
+            .request(Request::CloseItem {
+                source: SourceId::Network,
+                key: "net:nothing".into(),
+                through: 0,
+            })
+            .unwrap(),
+        Response::Error(_)
+    ));
+
+    // The same listener going away and coming back unchanged stays closed.
+    sockets.0.lock().unwrap().retain(|s| s.local.port() != 2375);
+    std::thread::sleep(Duration::from_millis(3_500));
+    sockets
+        .0
+        .lock()
+        .unwrap()
+        .push(listener("dockerd", "0.0.0.0:2375"));
+    std::thread::sleep(Duration::from_millis(3_500));
+    assert_eq!(attention(&mut client).open, 0, "a restart is not a change");
 
     let Response::Network(net) = client.request(Request::Network).unwrap() else {
         panic!("network")

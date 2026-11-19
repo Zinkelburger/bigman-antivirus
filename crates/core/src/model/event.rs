@@ -29,6 +29,8 @@ pub enum SourceId {
     Skill,
     /// Running programs, kernel modules and sockets that need a look.
     Running,
+    /// Hardening suggestions rated Review or High, as they become open.
+    Hardening,
 }
 
 impl SourceId {
@@ -51,6 +53,7 @@ impl SourceId {
             SourceId::Ssh => "ssh",
             SourceId::Skill => "skill",
             SourceId::Running => "running",
+            SourceId::Hardening => "hardening",
         }
     }
     pub fn parse(s: &str) -> Option<SourceId> {
@@ -58,7 +61,7 @@ impl SourceId {
     }
 }
 
-pub const ALL_SOURCES: [SourceId; 17] = [
+pub const ALL_SOURCES: [SourceId; 18] = [
     SourceId::Network,
     SourceId::Listener,
     SourceId::Receipt,
@@ -76,6 +79,7 @@ pub const ALL_SOURCES: [SourceId; 17] = [
     SourceId::Ssh,
     SourceId::Skill,
     SourceId::Running,
+    SourceId::Hardening,
 ];
 
 /// Where an event's evidence lives.
@@ -131,20 +135,6 @@ pub struct Sample {
     pub iface: String,
     pub rx: f64,
     pub tx: f64,
-}
-
-/// What arrived since the user last marked Activity as seen.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default, TS)]
-#[ts(export)]
-pub struct Unread {
-    /// Things seen for the first time.
-    pub first_seen: u32,
-    /// Entries rated Review or High.
-    pub to_review: u32,
-    /// The newest event id counted; pass it back to mark exactly these as seen.
-    pub through: i64,
-    /// The id everything up to was already seen; passing it back undoes a mark.
-    pub seen_through: i64,
 }
 
 /// Throughput samples averaged into buckets of `bucket` seconds. A missing bucket

@@ -47,6 +47,9 @@ pub struct Timeline {
     notifier: Mutex<Option<Arc<dyn Notifier>>>,
     /// How long a preview waits for an answer; tests shorten it.
     pub decision_wait: Mutex<Duration>,
+    /// The account whose daemon this is: who a closing made over the socket
+    /// is recorded as (only this account can connect).
+    pub person: String,
 }
 
 impl Timeline {
@@ -59,6 +62,8 @@ impl Timeline {
             decisions: Mutex::default(),
             notifier: Mutex::default(),
             decision_wait: Mutex::new(Duration::from_secs(DECISION_SECS)),
+            person: bigman_core::checks::setup::login_name()
+                .unwrap_or_else(|_| format!("uid {}", unsafe { libc::geteuid() })),
         })
     }
 
@@ -81,7 +86,7 @@ impl Timeline {
     pub fn publish(&self, push: Live) {
         self.subscribers.lock().unwrap().retain(|s| {
             let wanted = match push {
-                Live::Event(_) | Live::Unread(_) | Live::Preview(_) | Live::PreviewDone(_) => {
+                Live::Event(_) | Live::Attention(_) | Live::Preview(_) | Live::PreviewDone(_) => {
                     s.events
                 }
                 Live::Samples(_) => s.samples,
@@ -94,9 +99,10 @@ impl Timeline {
         });
     }
 
-    pub fn publish_unread(&self) {
-        if let Ok(unread) = self.db.unread() {
-            self.publish(Live::Unread(unread));
+    /// Pushes the open count; clients reload the open items when it arrives.
+    pub fn publish_attention(&self) {
+        if let Ok(attention) = self.db.attention() {
+            self.publish(Live::Attention(attention));
         }
     }
 
@@ -165,7 +171,7 @@ impl Timeline {
         };
         if let Ok(e) = self.db.record(&o) {
             self.publish(Live::Event(e));
-            self.publish_unread();
+            self.publish_attention();
         }
         decision
     }
@@ -181,6 +187,16 @@ impl Timeline {
             Some(tx) if tx.send(proceed).is_ok() => Ok(()),
             _ => anyhow::bail!("That transaction is no longer waiting; it went ahead after a minute or was answered elsewhere."),
         }
+    }
+
+    /// The notification due now, if any: its title is the open count, and an
+    /// entry whose item was dealt with while it waited is left out.
+    pub fn due_notice(&self, now: u64) -> Option<bigman_core::notify::Notice> {
+        let settings = self.notifications();
+        let open = self.db.attention().map(|a| a.open).unwrap_or(0);
+        self.batch.lock().unwrap().due(&settings, now, open, |e| {
+            self.db.is_open(e.source, &e.key).unwrap_or(true)
+        })
     }
 
     pub fn statuses(&self) -> Vec<SourceStatus> {
@@ -288,11 +304,24 @@ impl Timeline {
             let settings = self.notifications();
             let mut batch = self.batch.lock().unwrap();
             for e in &events {
-                batch.push(&settings, e, now);
+                // An item announces its opening once; the store remembers that,
+                // also while findings notifications are off or the source is quiet.
+                let opens = self.db.announce(e).unwrap_or(false) && !collected.quiet;
+                batch.push(&settings, e, opens, now);
                 self.publish(Live::Event(e.clone()));
             }
             drop(batch);
-            self.publish_unread();
+            self.supersede(&events);
+            self.decided_before(store, &events);
+            self.publish_attention();
+        }
+        if !collected.no_longer.is_empty() {
+            self.record_closings(
+                &collected.no_longer,
+                bigman_core::model::Verb::NoLongerApplies,
+                bigman_core::model::BY_BIGMAND,
+                source.name(),
+            );
         }
         events
     }
@@ -340,9 +369,7 @@ pub fn start(
         let mut last_downsample = 0;
         loop {
             let now = now();
-            let settings = daemon.timeline.notifications();
-            let notice = daemon.timeline.batch.lock().unwrap().due(&settings, now);
-            if let Some(n) = notice {
+            if let Some(n) = daemon.timeline.due_notice(now) {
                 notifier.notify(&n.title, &n.body);
             }
             if now >= last_downsample + 3600 {

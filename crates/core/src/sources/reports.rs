@@ -73,6 +73,45 @@ pub fn report_outcome(r: &Report) -> String {
     }
 }
 
+/// Reports whose rated rows are entered, and decided, one at a time by a source
+/// of their own: their rows are the items, so the whole report is not one.
+const ITEMIZED: [&str; 2] = [
+    crate::checks::running::KIND,
+    crate::checks::skills::INVENTORY,
+];
+
+/// The timeline entry for a saved report.
+pub fn report_observation(r: &Report) -> Observation {
+    let severity = r
+        .findings
+        .iter()
+        .map(|f| f.severity)
+        .max()
+        .unwrap_or(Severity::Info);
+    Observation {
+        at: r.created,
+        source: if r.kind == "Canary triggered" {
+            SourceId::Canary
+        } else {
+            SourceId::Scan
+        },
+        key: report_key(r),
+        rule: r
+            .findings
+            .iter()
+            .max_by_key(|f| f.severity)
+            .map(|f| f.rule.clone()),
+        severity: if ITEMIZED.contains(&r.kind.as_str()) {
+            Severity::Info
+        } else {
+            severity
+        },
+        summary: report_sentence(r),
+        evidence: r.subject.clone(),
+        link: Some(Link::Report { id: r.id.clone() }),
+    }
+}
+
 impl Source for Reports {
     fn name(&self) -> &'static str {
         "reports"
@@ -122,29 +161,7 @@ impl Source for Reports {
             if bookkeeping || (first_run && r.created + 7 * 86_400 < ctx.now) {
                 continue;
             }
-            observations.push(Observation {
-                at: r.created,
-                source: if r.kind == "Canary triggered" {
-                    SourceId::Canary
-                } else {
-                    SourceId::Scan
-                },
-                key: report_key(r),
-                rule: r
-                    .findings
-                    .iter()
-                    .max_by_key(|f| f.severity)
-                    .map(|f| f.rule.clone()),
-                severity: r
-                    .findings
-                    .iter()
-                    .map(|f| f.severity)
-                    .max()
-                    .unwrap_or(Severity::Info),
-                summary: report_sentence(r),
-                evidence: r.subject.clone(),
-                link: Some(Link::Report { id: r.id.clone() }),
-            });
+            observations.push(report_observation(r));
         }
         if first_run {
             let _ = ctx.db.set_setting(SEEDED, "1");

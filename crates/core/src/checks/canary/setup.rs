@@ -83,6 +83,12 @@ fn mode(store: &Store) -> Mode {
 pub fn wanted(store: &Store) -> bool {
     mode(store).wanted(&boot())
 }
+/// Whether canaries are set up, so the monitor should be running: monitoring is
+/// on and there is a decoy to watch. Someone who never set up a canary is told
+/// nothing about the monitor.
+pub fn expected(store: &Store) -> bool {
+    wanted(store) && super::list(store).is_ok_and(|c| !c.is_empty())
+}
 /// Switches the monitor on for good, for a login service from an earlier version.
 pub fn keep_on(store: &Store) -> Result<()> {
     store.write(MODE, &Mode::On)

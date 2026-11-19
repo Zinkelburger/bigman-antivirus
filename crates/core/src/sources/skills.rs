@@ -175,9 +175,12 @@ impl Source for Skills {
             .iter()
             .filter_map(|p| p.split('\0').next())
             .collect();
+        // A version you approved exactly as it is (installed again, say) is not
+        // new to you: approving it closed its entry, and it stays closed.
         let observations = items
             .iter()
             .filter(|i| !previous.contains(&format!("{}\0{}", i.key, i.hash)))
+            .filter(|i| i.status != Status::Approved)
             .map(|i| observation(ctx.now, i, known.contains(i.key.as_str()), &report))
             .collect();
         Ok(Collected {

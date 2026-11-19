@@ -126,7 +126,7 @@ pub fn tool_plan(tool: &str) -> Result<Vec<String>> {
     Ok(cmd)
 }
 /// Your login name, from the password database rather than the environment.
-fn login_name() -> Result<String> {
+pub fn login_name() -> Result<String> {
     let entry = unsafe { libc::getpwuid(libc::geteuid()) };
     if entry.is_null() {
         bail!("Your account is not in the password database");
