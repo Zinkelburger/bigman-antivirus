@@ -463,6 +463,7 @@ As built in milestone 5 (`core/src/checks/receipt.rs`, `preview.rs`, `hooks.rs`)
 - dnf5's actions plugin gives no local path for a downloaded package, so the dnf hook stages each incoming package (`${pkg.full_nevra} ${pkg.repo_id} ${pkg.location} ${pkg.action}`) and the final `pre_transaction` action finds the archives in `/var/cache/libdnf5/<repo>-*/packages`. Setup installs `libdnf5-plugin-actions` when it is missing. apt's `DPkg::Pre-Install-Pkgs` passes `.deb` paths; pacman's `NeedsTargets` passes names, found in `/var/cache/pacman/pkg`.
 - The hook runs Bigman as root, so Setup refuses to install it unless the `bigman` binary and every directory above it are root-owned and not writable by others. The daemon accepts connections from root as well as its own user; root can already do anything as that user.
 - Every failure in the preview path (no daemon, unreadable archive, timeout) lets the transaction continue.
+- Only the account that started the transaction is asked: `SUDO_UID` or `PKEXEC_UID`, else the audit login UID. Its socket must sit in folders that account owns and be served by that UID (`SO_PEERCRED`), and the whole exchange has one 75-second deadline. With no such account (systemd timers, PackageKit, a root login) nobody is asked. The hook is handled before the store is opened, since root's timers run it with no `HOME`. (The first version asked every account's daemon when no invoking UID was set, which let any local account stop or hang root's transactions.)
 
 ---
 

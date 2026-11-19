@@ -39,6 +39,15 @@ impl Client {
         self.writer.set_read_timeout(timeout)?;
         Ok(())
     }
+    /// Bounds how long sending a request may wait for the other side to read.
+    pub fn set_write_timeout(&self, timeout: Option<Duration>) -> Result<()> {
+        self.writer.set_write_timeout(timeout)?;
+        Ok(())
+    }
+    /// The user ID of the process serving this socket, from the kernel.
+    pub fn peer_uid(&self) -> Result<u32> {
+        Ok(bigman_canary_helper::server::peer_uid(&self.writer)?)
+    }
     pub fn request(&mut self, request: Request) -> Result<Response> {
         let id = self.next_id;
         self.next_id += 1;
