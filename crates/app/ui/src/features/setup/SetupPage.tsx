@@ -299,7 +299,8 @@ export function SetupPage() {
   const down = health.error instanceof DisconnectedError;
   const clamav = groups.data?.find((g) => g.id === "clamav")?.installed;
   const signatures = status.data?.signatures;
-  const scanning = clamav === undefined || !status.data ? null : clamav && signatures !== null && nowSeconds() - (signatures?.updated ?? 0) <= 3 * 86_400;
+  // The daemon's one signature threshold (SIGNATURES_STALE_SECS), as Overview and the tray use it.
+  const scanning = clamav === undefined || !status.data ? null : clamav && !!signatures && !signatures.stale;
 
   return (
     <>
