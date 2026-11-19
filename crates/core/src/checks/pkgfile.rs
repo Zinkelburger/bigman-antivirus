@@ -968,8 +968,18 @@ fn pkgbuild(path: &Path) -> Result<Report> {
     let install = scalar(&text, "install").map(|i| expand(&text, &i));
     let mut script = None;
     if let Some(name) = &install {
-        let file = path.with_file_name(name.trim_start_matches("./"));
-        match read_file(&file, MAX_SCRIPT) {
+        let file = name.trim_start_matches("./");
+        // makepkg takes the install file from the PKGBUILD's own folder; a name
+        // that leaves it (../x, /etc/x, a/b) is not read, so nothing outside
+        // the folder can be pulled into the report.
+        let result = if file.contains('/') || file == ".." || file.is_empty() {
+            Err(anyhow::anyhow!(
+                "install= names a file outside the PKGBUILD's folder; it was not read."
+            ))
+        } else {
+            read_file(&path.with_file_name(file), MAX_SCRIPT)
+        };
+        match result {
             Ok(b) => {
                 r.coverage.checked(name.clone());
                 script = Some((name.clone(), String::from_utf8_lossy(&b).into_owned()));
@@ -1382,6 +1392,37 @@ mod tests {
         shared_dir_rpm(&path, 2, 4, 9);
         let e = rpm(&path).unwrap_err();
         assert!(format!("{e:#}").contains("damaged"), "{e:#}");
+    }
+
+    #[test]
+    fn a_pkgbuild_install_file_outside_its_folder_is_not_read() {
+        // P2-12: install=../.ssh/id_ed25519 put the key into the report.
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join(".ssh")).unwrap();
+        std::fs::write(
+            d.path().join(".ssh/id_ed25519"),
+            "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n",
+        )
+        .unwrap();
+        let pkg = d.path().join("Downloads");
+        std::fs::create_dir(&pkg).unwrap();
+        for install in [
+            "../.ssh/id_ed25519",
+            "/etc/passwd",
+            "sub/../../.ssh/id_ed25519",
+        ] {
+            std::fs::write(
+                pkg.join("PKGBUILD"),
+                format!("pkgname=fixture\ninstall={install}\n"),
+            )
+            .unwrap();
+            let r = pkgbuild(&pkg.join("PKGBUILD")).unwrap();
+            let json = serde_json::to_string(&r).unwrap();
+            assert!(!json.contains("b3BlbnNzaC1rZXktdjEAAAAA"), "{json}");
+            assert!(!json.contains("root:x:0"), "{json}");
+            assert!(r.is_incomplete(), "{install}");
+            assert!(!r.coverage.checked.iter().any(|c| c.contains(install)));
+        }
     }
 
     #[test]
