@@ -152,7 +152,9 @@ impl Daemon {
     fn apply_export(&self, new: &ExportSettings) -> anyhow::Result<actions::ActionOutcome> {
         let old = ExportSettings::load(&self.timeline.db);
         self.change_settings(Setting::Export(new.clone()))?;
-        let message = if !new.enabled() {
+        let message = if !new.enabled() && !old.enabled() {
+            "Saved. Export stays off.".to_string()
+        } else if !new.enabled() {
             format!(
                 "Bigman no longer sends records. A last record saying so went to {}.",
                 records::destinations(&old)

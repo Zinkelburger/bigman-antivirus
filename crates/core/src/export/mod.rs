@@ -378,6 +378,19 @@ pub fn plan(
         value,
     };
     let undo = Some("Undo puts the previous settings back.".to_string());
+    if !current.enabled() && !new.enabled() {
+        return Ok(ActionPlan {
+            title: "Change export settings".into(),
+            verb: "Save".into(),
+            summary: "Export stays off and nothing is sent. These settings apply when you turn on the system journal or a file.".into(),
+            details: String::new(),
+            undo,
+            careful: false,
+            facts: vec![],
+            note: None,
+            details_label: None,
+        });
+    }
     if !new.enabled() {
         return Ok(ActionPlan {
             title: "Stop sending Bigman's records".into(),
@@ -676,6 +689,13 @@ mod tests {
         assert!(p.summary.starts_with("Bigman writes each Activity entry rated High, and a heartbeat every hour, to the system journal."), "{}", p.summary);
         assert!(p.summary.contains("evidence is left out"));
         assert!(p.note.is_none() && p.details.is_empty());
+        let still_off = ExportSettings {
+            evidence: EvidenceMode::None,
+            ..Default::default()
+        };
+        let p = plan(&ExportSettings::default(), &still_off, None).unwrap();
+        assert_eq!(p.verb, "Save");
+        assert!(p.summary.starts_with("Export stays off"), "{}", p.summary);
         let off = plan(&on, &ExportSettings::default(), None).unwrap();
         assert_eq!(off.verb, "Stop sending");
         assert!(off
