@@ -1,0 +1,45 @@
+<!--
+  Missing-heartbeat check: Wazuh agent 4.14 on each Linux computer.
+
+  Install the script first (root-owned, so users cannot change it):
+
+    install -o root -g root -m 0755 -D bigman-heartbeat-check \
+        /usr/local/libexec/bigman-wazuh/bigman-heartbeat-check
+
+  Then append this block to /var/ossec/etc/ossec.conf and restart the agent.
+
+  The agent runs the script as root every 10 minutes and sends each line it
+  prints to the manager; rule 117371 alerts when a logged-in user's bigmand
+  has not reported for more than 960 seconds of the computer being awake.
+  The tag must stay "bigman-heartbeat": the manager's rule 117370 accepts
+  the check's output only from the location "command_bigman-heartbeat".
+
+  Keep interval longer than Bigman's heartbeat interval (export setting
+  heartbeat_secs, default 300) and max-age at least twice that interval plus a
+  margin. If the policy file sets heartbeat_secs = 900, for example, use
+  interval 20m and max-age 2000.
+
+  For the file sink instead of journald, add "sink file" to the command:
+    <command>/usr/local/libexec/bigman-wazuh/bigman-heartbeat-check --sink file --max-age 960</command>
+
+  In a centralized agent.conf (agent groups), Wazuh refuses commands unless
+  each agent has wazuh_command.remote_commands=1 in
+  /var/ossec/etc/local_internal_options.conf; putting this block in the
+  agent's own ossec.conf needs no such setting.
+
+  verify_sha256: optional but recommended; with it the agent runs the script
+  only if its hash matches. Fill in the value from
+  "sha256sum bigman-heartbeat-check" for the copy you deploy, and uncomment.
+-->
+<ossec_config>
+  <wodle name="command">
+    <disabled>no</disabled>
+    <tag>bigman-heartbeat</tag>
+    <command>/usr/local/libexec/bigman-wazuh/bigman-heartbeat-check --max-age 960</command>
+    <interval>10m</interval>
+    <run_on_start>yes</run_on_start>
+    <ignore_output>no</ignore_output>
+    <timeout>120</timeout>
+    <!-- <verify_sha256>FILL IN</verify_sha256> -->
+  </wodle>
+</ossec_config>

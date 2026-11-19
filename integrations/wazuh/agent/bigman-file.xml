@@ -1,0 +1,41 @@
+<!--
+  Bigman file path: Wazuh agent 4.14 on each Linux computer.
+
+  Use this only where the journald path cannot be used (see the README: a user
+  can edit or forge their own export file, and the manager cannot tell).
+
+  Append this block to /var/ossec/etc/ossec.conf, or paste the <localfile>
+  element into a centralized agent.conf group, then restart the agent.
+
+  What it collects: the JSON lines Bigman's file sink writes at its default
+  path, ~/.local/state/bigman/export/events.jsonl, in every home folder under
+  /home. The agent runs as root, so it can read these files although they are
+  mode 0600 and their folder 0700.
+
+  - location: the "*" stands for a whole path component and matches every
+    user's home folder. The agent expands it at start and again every
+    logcollector.vcheck_files seconds (64 by default), so a file that appears
+    later, for a new user or after the export is turned on, is picked up
+    within about a minute.
+  - Only events.jsonl itself is named. Bigman rotates by renaming it to
+    events.jsonl.1 and starting a new events.jsonl; the agent keeps reading
+    the renamed file through the handle it holds until its next file check
+    (the same 64 seconds), then opens the new file from its start. A pattern
+    such as events.jsonl* would read the rotated copies again.
+  - log_format json: each line must be one JSON object; anything else is
+    dropped by the agent. A line still being written (no newline yet) is read
+    again once complete.
+  - only-future-events "no": after an agent restart, carry on where it left
+    off instead of skipping lines written while it was down.
+
+  If users have moved their state folder (XDG_STATE_HOME) or the policy file
+  sets another [export] file path, change location to match. Homes outside
+  /home need their own <localfile> block.
+-->
+<ossec_config>
+  <localfile>
+    <location>/home/*/.local/state/bigman/export/events.jsonl</location>
+    <log_format>json</log_format>
+    <only-future-events>no</only-future-events>
+  </localfile>
+</ossec_config>

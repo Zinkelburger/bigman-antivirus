@@ -1,0 +1,48 @@
+<!--
+  Bigman journald path: Wazuh agent 4.14 on each Linux computer.
+
+  Append this block to /var/ossec/etc/ossec.conf (a file may hold several
+  <ossec_config> blocks), or paste the <localfile> element into a centralized
+  agent.conf group. Then restart the agent.
+
+  What it collects: journal entries that bigmand wrote with the native
+  journal protocol (Bigman's export setting "journald"), for every user on the
+  computer. The agent runs as root and reads the system journal directly.
+
+  The filters are ANDed, and each is a PCRE2 expression on one journal field:
+
+  - SYSLOG_IDENTIFIER=bigman: Bigman's entries.
+  - _EXE=/usr/bin/bigmand: journald fills in fields that start with "_" itself,
+    from the kernel's view of the sending process; a program cannot set them.
+    An entry another program wrote with the identifier "bigman" (logger -t
+    bigman, systemd-cat -t bigman, a script) has a different _EXE and is
+    dropped here, before it reaches the manager. The manager never sees _EXE,
+    _UID or any other journal field except the host name, identifier, PID and
+    MESSAGE, so this check can only be made here. /usr/bin/bigmand is where
+    Bigman's .deb, .rpm and Arch packages install the daemon; a copy installed
+    from the tarball into ~/.local/bin is owned by the user, who can replace
+    it, so a managed fleet should use the packages and keep this path.
+  - BIGMAN_SCHEMA: a Bigman export record of any schema version.
+
+  only-future-events "no": after the agent restarts it resumes from the last
+  entry it read, instead of skipping what was written while it was down.
+  Bigman's own at-least-once delivery ends at the journal, so without this an
+  agent restart would lose records.
+
+  Interaction with other journald blocks: Wazuh 4.14 merges every journald
+  <localfile> on an agent into one reader. The filters of all blocks are ORed
+  together (each block's own filters stay ANDed), but a block with no filter
+  then no longer collects everything, and only-future-events and target are
+  taken from the last block. If this agent already has a journald block, read
+  the README section "If the agent already collects from journald".
+-->
+<ossec_config>
+  <localfile>
+    <location>journald</location>
+    <log_format>journald</log_format>
+    <filter field="SYSLOG_IDENTIFIER">^bigman$</filter>
+    <filter field="_EXE">^/usr/bin/bigmand$</filter>
+    <filter field="BIGMAN_SCHEMA">^bigman\.event/</filter>
+    <only-future-events>no</only-future-events>
+  </localfile>
+</ossec_config>
