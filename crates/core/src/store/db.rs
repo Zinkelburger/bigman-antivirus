@@ -632,6 +632,16 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// The newest closings and reopenings first, for Protect > Decisions.
+    pub fn recent_closings(&self, limit: u32) -> Result<Vec<Closing>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {CLOSING_COLUMNS} FROM closings ORDER BY id DESC LIMIT ?1"
+        ))?;
+        let rows = stmt.query_map(params![limit.max(1)], closing_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// The newest Review or High entry of an item numbered `through` or lower
     /// (any, when `through` is 0): what a closing covered.
     pub fn item_entry(&self, source: SourceId, key: &str, through: i64) -> Result<Option<Event>> {

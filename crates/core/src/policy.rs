@@ -64,6 +64,11 @@ const SETTINGS: &[(&str, Want, &str)] = &[
         "Check new project folders",
     ),
     (
+        "checks.update_signatures",
+        Want::Bool,
+        "Update malware signatures",
+    ),
+    (
         "notifications.findings",
         Want::Bool,
         "Notifications for findings to review",

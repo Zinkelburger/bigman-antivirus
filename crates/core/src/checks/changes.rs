@@ -1027,15 +1027,33 @@ pub fn compare(
         }
     }
 }
-/// Puts back the baseline that the last acceptance replaced.
+/// Takes back the last time the startup files were marked as known: puts
+/// back the baseline it replaced, or, when it was the first, removes it, so
+/// the next comparison lists every file again for you to look through.
 pub fn restore_previous_baseline(store: &Store) -> Result<()> {
     let _lock = store.lock("baseline.lock")?;
+    if !has_previous_baseline(store) {
+        if !store.root.join("baseline.json").exists() {
+            bail!("The startup files are not marked as known, so there is nothing to take back");
+        }
+        std::fs::remove_file(store.root.join("baseline.json"))?;
+        return Ok(());
+    }
     let previous: Baseline = store
         .read("baseline-previous.json")
         .context("There is no earlier baseline to restore")?;
     store.write("baseline.json", &previous)?;
     std::fs::remove_file(store.root.join("baseline-previous.json"))?;
     Ok(())
+}
+/// When the startup files were last marked as known: the baseline's time.
+pub fn baseline_at(store: &Store) -> Option<u64> {
+    std::fs::metadata(store.root.join("baseline.json"))
+        .and_then(|m| m.modified())
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_secs())
 }
 pub fn has_previous_baseline(store: &Store) -> bool {
     store.root.join("baseline-previous.json").exists()

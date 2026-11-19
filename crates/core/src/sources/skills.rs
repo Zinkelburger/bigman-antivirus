@@ -83,7 +83,10 @@ pub fn observation(at: u64, item: &SkillItem, before: bool, report: &Report) -> 
         n => format!("{n} findings to review"),
     };
     let summary = match (item.status, before) {
-        (Status::Changed, _) => format!("{} changed since you approved it · {outcome}", item.name),
+        (Status::Changed, _) => format!(
+            "{} changed since you marked it as known · {outcome}",
+            item.name
+        ),
         (_, true) => format!("{} changed · {outcome}", item.name),
         _ => format!("New {label}: {} · {outcome}", item.name),
     };

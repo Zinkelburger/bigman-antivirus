@@ -93,8 +93,8 @@ Every finding Bigman shows comes from one of these rules. Each has a synthetic f
 | `skill.memory-write` | Review | A skill changes agent memory or settings files | SC-25, SC-21, HI-05 |
 | `skill.html-comment` | Review | A skill has text hidden in an HTML comment | SC-25, SC-21 |
 | `skill.script-exfil` | High | A skill's code reads credentials and connects out | SC-25, SC-23 |
-| `skill.changed` | Review | An approved skill or plugin changed | SC-25, SC-05, DS-06 |
-| `skill.unreviewed` | Info | Skills and plugins not reviewed yet | SC-25 |
+| `skill.changed` | Review | A skill or plugin you marked as known changed | SC-25, SC-05, DS-06 |
+| `skill.unreviewed` | Info | Skills and plugins not marked as known yet | SC-25 |
 | `lockfile.non-registry` | Review | A dependency comes from outside the registry | SC-02, SC-13 |
 | `lockfile.missing-integrity` | Review | A dependency has no integrity hash | SC-13 |
 | `lockfile.install-hook` | Info | A dependency runs an install script | SC-01 |
@@ -890,19 +890,19 @@ What you can do: Read what it reads and where it sends it before running it.
 
 ## `skill.changed`
 
-**An approved skill or plugin changed** (Review)
+**A skill or plugin you marked as known changed** (Review)
 
-A file of a skill or plugin you approved was added, removed or changed since your approval. Updates are usually ordinary; a trusted skill turning malicious in an update looks exactly the same.
+A file of a skill or plugin you marked as known was added, removed or changed since you marked it. Updates are usually ordinary; a trusted skill turning malicious in an update looks exactly the same.
 
-What you can do: Read the changed files, then approve the new version in Protect > AI skills.
+What you can do: Read the changed files, then mark the new version as known in Protect > AI skills.
 
 ## `skill.unreviewed`
 
-**Skills and plugins not reviewed yet** (Info)
+**Skills and plugins not marked as known yet** (Info)
 
-Installed skills and plugins you have not approved. Approving records the exact files you read so a later change is reported; it is not a verdict on the skill.
+Installed skills and plugins you have not marked as known. Marking one records the exact files you read so a later change is reported; it is not a verdict on the skill.
 
-What you can do: Read each one in Protect > AI skills and approve the version you read.
+What you can do: Read each one in Protect > AI skills and mark the version you read as known.
 
 ## `lockfile.non-registry`
 

@@ -15,6 +15,9 @@ pub struct Preferences {
     pub watch_downloads: bool,
     /// Check each new project folder as it is cloned or unpacked.
     pub watch_projects: bool,
+    /// Download ClamAV's malware signatures once a day, into Bigman's private
+    /// folder. This uses the network for public data only; nothing is sent.
+    pub update_signatures: bool,
 }
 
 impl Default for Preferences {
@@ -23,6 +26,7 @@ impl Default for Preferences {
             check_updates: true,
             watch_downloads: true,
             watch_projects: true,
+            update_signatures: true,
         }
     }
 }
@@ -54,6 +58,7 @@ impl Preferences {
             "updates" => self.check_updates,
             "downloads" => self.watch_downloads,
             "projects" => self.watch_projects,
+            "signatures" => self.update_signatures,
             _ => true,
         }
     }

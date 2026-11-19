@@ -452,21 +452,21 @@ pub fn preview(action: &Action, store: &Store) -> Result<ActionPlan> {
                 .context("This suggestion no longer applies: the setting may have changed since you last looked")?;
             ActionPlan {
                 undo: Some(if *keep {
-                    format!("Suggest again… under Left as it is (bigman harden {id} --suggest-again).")
+                    format!("Take back… under Left as it is, or in Protect › Decisions (bigman harden {id} --suggest-again).")
                 } else {
                     format!("Leave as it is… on the suggestion (bigman harden {id} --keep).")
                 }),
                 ..plan(
                     &if *keep {
-                        format!("Stop suggesting: {title}")
+                        format!("Leave as it is: {title}")
                     } else {
-                        format!("Suggest again: {title}")
+                        format!("Take back: {title}")
                     },
-                    if *keep { "Stop suggesting" } else { "Suggest again" },
+                    if *keep { "Leave as it is" } else { "Take back" },
                     if *keep {
                         "Bigman stops counting this suggestion and lists it under Left as it is. Nothing on this computer changes."
                     } else {
-                        "Bigman counts this suggestion again. Nothing on this computer changes."
+                        "Bigman suggests this again and counts it until you make the change or leave it as it is. Nothing on this computer changes."
                     },
                     "",
                 )
@@ -542,18 +542,18 @@ pub fn preview(action: &Action, store: &Store) -> Result<ActionPlan> {
             let changed = if recorded > 0 { 0 } else { r.findings.len() };
             ActionPlan {
                 undo: Some(if store.root.join("baseline.json").exists() {
-                    "Bigman keeps the baseline this replaces; Undo puts it back.".into()
+                    "Bigman keeps the list this replaces; Take back puts it back.".into()
                 } else {
-                    "Compare again and accept a newer inventory at any time.".into()
+                    "Take back forgets this list, and the next comparison lists every startup file again.".into()
                 }),
                 ..plan(
-                    "Accept startup baseline",
-                    "Accept",
+                    "Mark the startup files as known",
+                    "Mark as known",
                     if changed > 0 {
                         let entries = if changed == 1 { "the changed startup entry".to_string() } else { format!("the {changed} changed startup entries") };
-                        format!("Treat {entries} below as expected from now on. Accept only if you know why it changed. Bigman refuses if anything changed since this report.")
+                        format!("Mark {entries} below as known, as they are now. Do it only if you know why they changed. Later comparisons show only what changes after this. It does not say they are trustworthy, and Bigman refuses if anything changed since this list was made.")
                     } else {
-                        format!("Record these {recorded} startup entries as the baseline to compare against. Bigman refuses if anything changed since this report.")
+                        format!("Mark these {recorded} startup entries as known, as they are now. Later comparisons show only what changes after this. It does not say they are trustworthy, and Bigman refuses if anything changed since this list was made.")
                     },
                     baseline_entries(&r),
                 )
@@ -562,15 +562,16 @@ pub fn preview(action: &Action, store: &Store) -> Result<ActionPlan> {
         Action::ApproveSkill { report, key } => {
             let (summary, details) = skills::approval_plan(store, report, key)?;
             ActionPlan {
-                undo: Some("Undo takes the approval back, restoring any earlier one.".into()),
-                ..plan("Approve this version", "Approve", summary, details)
+                undo: Some("Take the mark back at any time; an earlier mark is restored.".into()),
+                details_label: Some("What the mark records".into()),
+                ..plan("Mark this version as known", "Mark as known", summary, details)
             }
         }
         Action::RevokeSkillApproval { key } => plan(
-            "Take back the approval",
+            "Take back the mark",
             "Take back",
             format!(
-                "Stop treating {} as reviewed. An earlier approval comes back if there was one; otherwise it is listed as not reviewed.",
+                "Stop treating {} as known. An earlier mark comes back if there was one; otherwise it is listed as not marked as known.",
                 skills::approved_name(store, key).unwrap_or_else(|| "this skill or plugin".into())
             ),
             key.clone(),
@@ -620,9 +621,13 @@ pub fn preview(action: &Action, store: &Store) -> Result<ActionPlan> {
             }
         }
         Action::RestorePreviousBaseline => plan(
-            "Restore the previous baseline",
-            "Restore",
-            "Put back the startup baseline that the last acceptance replaced.",
+            "Take back the mark on startup files",
+            "Take back",
+            if changes::has_previous_baseline(store) {
+                "Put back the list of startup files that was marked as known before this one. Nothing on this computer changes."
+            } else {
+                "Forget the list of startup files marked as known, so the next comparison lists every startup file again for you to look through. Nothing on this computer changes."
+            },
             "",
         ),
         Action::Quarantine { report, index } => {
@@ -889,14 +894,10 @@ pub fn apply(action: &Action, store: &Store, stop: &Cancel) -> Result<ActionOutc
         Action::PackagePolicy { path } => message(packages::policy(path, true)?),
         Action::AcceptBaseline { report } => {
             let saved = with_report(
-                "Baseline saved.",
+                "Marked as known. Later comparisons show only what changes after this.",
                 changes::accept_reviewed_baseline(store, report)?,
             );
-            if changes::has_previous_baseline(store) {
-                undoable(saved, Action::RestorePreviousBaseline)
-            } else {
-                saved
-            }
+            undoable(saved, Action::RestorePreviousBaseline)
         }
         Action::ApproveSkill { report, key } => undoable(
             message(skills::approve(store, report, key)?),
@@ -913,8 +914,13 @@ pub fn apply(action: &Action, store: &Store, stop: &Cancel) -> Result<ActionOutc
         }
         Action::StartAgain { report } => message(respawn::start_again(store, report)?),
         Action::RestorePreviousBaseline => {
+            let had = changes::has_previous_baseline(store);
             changes::restore_previous_baseline(store)?;
-            message("The previous baseline is back.")
+            message(if had {
+                "The list marked as known before is back."
+            } else {
+                "The startup files are no longer marked as known."
+            })
         }
         Action::Quarantine { report, index } => {
             let q = scan::quarantine(store, report, *index)?;
@@ -1138,11 +1144,21 @@ mod tests {
         let stop = crate::runner::cancel();
         let first = changes::changes(&store, &crate::runner::cancel()).unwrap();
         store.save(&first).unwrap();
-        let accept = Action::AcceptBaseline { report: first.id };
-        assert!(
-            apply(&accept, &store, &stop).unwrap().undo.is_none(),
-            "nothing to undo to yet"
+        let accept = Action::AcceptBaseline {
+            report: first.id.clone(),
+        };
+        assert_eq!(
+            apply(&accept, &store, &stop).unwrap().undo,
+            Some(Action::RestorePreviousBaseline),
+            "the first mark can be taken back too"
         );
+        apply(&Action::RestorePreviousBaseline, &store, &stop).unwrap();
+        assert!(
+            changes::baseline_at(&store).is_none(),
+            "taking back the first mark forgets the list"
+        );
+        assert!(apply(&Action::RestorePreviousBaseline, &store, &stop).is_err());
+        apply(&accept, &store, &stop).unwrap();
         let second = changes::changes(&store, &crate::runner::cancel()).unwrap();
         store.save(&second).unwrap();
         let outcome = apply(&Action::AcceptBaseline { report: second.id }, &store, &stop).unwrap();

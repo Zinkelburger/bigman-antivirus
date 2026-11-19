@@ -971,9 +971,9 @@
   {
     "id": "skill.changed",
     "severity": "review",
-    "title": "An approved skill or plugin changed",
-    "explanation": "A file of a skill or plugin you approved was added, removed or changed since your approval. Updates are usually ordinary; a trusted skill turning malicious in an update looks exactly the same.",
-    "remediation": "Read the changed files, then approve the new version in Protect > AI skills.",
+    "title": "A skill or plugin you marked as known changed",
+    "explanation": "A file of a skill or plugin you marked as known was added, removed or changed since you marked it. Updates are usually ordinary; a trusted skill turning malicious in an update looks exactly the same.",
+    "remediation": "Read the changed files, then mark the new version as known in Protect > AI skills.",
     "threats": [
       "SC-25",
       "SC-05",
@@ -983,9 +983,9 @@
   {
     "id": "skill.unreviewed",
     "severity": "info",
-    "title": "Skills and plugins not reviewed yet",
-    "explanation": "Installed skills and plugins you have not approved. Approving records the exact files you read so a later change is reported; it is not a verdict on the skill.",
-    "remediation": "Read each one in Protect > AI skills and approve the version you read.",
+    "title": "Skills and plugins not marked as known yet",
+    "explanation": "Installed skills and plugins you have not marked as known. Marking one records the exact files you read so a later change is reported; it is not a verdict on the skill.",
+    "remediation": "Read each one in Protect > AI skills and mark the version you read as known.",
     "threats": [
       "SC-25"
     ]

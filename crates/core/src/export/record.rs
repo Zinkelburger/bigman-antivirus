@@ -474,6 +474,7 @@ impl Record {
             ("check_updates".into(), p.check_updates),
             ("watch_downloads".into(), p.watch_downloads),
             ("watch_projects".into(), p.watch_projects),
+            ("update_signatures".into(), p.update_signatures),
         ]));
         self.export = Some(ExportState {
             journald: h.export.journald,

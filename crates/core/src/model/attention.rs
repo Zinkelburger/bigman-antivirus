@@ -159,5 +159,41 @@ pub struct Closing {
     pub subject: String,
 }
 
+/// One thing a past decision was about: the item and its newest entry then.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
+#[ts(export)]
+pub struct DecidedItem {
+    pub source: SourceId,
+    pub key: String,
+    /// The sentence of the newest entry the decision covered, if it is kept.
+    pub summary: Option<String>,
+    pub severity: Option<super::Severity>,
+}
+
+/// One past decision for Protect > Decisions: closings or reopenings made
+/// together (the same verb, by the same account, at the same moment, on the
+/// same thing), newest first, with the way to take it back while it holds.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
+#[ts(export)]
+pub struct PastDecision {
+    /// The newest closing id of the group: a stable key.
+    pub id: i64,
+    /// Unix seconds.
+    pub at: u64,
+    pub verb: Verb,
+    pub reopen: bool,
+    /// The account that decided, or "bigmand" for what Bigman closed itself.
+    pub by: String,
+    /// What the verb acted on: a row or skill key, a report or suggestion id.
+    pub subject: String,
+    pub items: Vec<DecidedItem>,
+    /// The previewed action that takes this decision back, while it is still
+    /// the last word on its items. None for Bigman's own closings, reopenings,
+    /// quarantine (restored file by file) and Mark as reviewed.
+    pub undo: Option<crate::actions::Action>,
+    /// Mark as reviewed that still holds: taken back by reopening each item.
+    pub reopenable: bool,
+}
+
 /// Who Bigman records for its own closings.
 pub const BY_BIGMAND: &str = "bigmand";

@@ -17,4 +17,9 @@ watch_downloads: boolean,
 /**
  * Check each new project folder as it is cloned or unpacked.
  */
-watch_projects: boolean, };
+watch_projects: boolean, 
+/**
+ * Download ClamAV's malware signatures once a day, into Bigman's private
+ * folder. This uses the network for public data only; nothing is sent.
+ */
+update_signatures: boolean, };

@@ -12,7 +12,9 @@ use bigman_core::{
         setup,
     },
     export::{self as records, By, ExportSettings, Record},
-    ipc::{DaemonHealth, ErrorBody, ProtectionStatus, Request, Response},
+    ipc::{
+        DaemonHealth, ErrorBody, ProtectionStatus, Readiness, Request, Response, ScheduledCheck,
+    },
     model::{now, Report, SampleSeries, Verb},
     notify::NotificationSettings,
     platform::{linux::ProcSockets, ProcessSockets},
@@ -539,6 +541,10 @@ impl Daemon {
                 }
                 Request::Attention => Response::Attention(self.timeline.db.attention()?),
                 Request::OpenItems => Response::OpenItems(attention::open_items(self)?),
+                Request::Decisions { limit } => {
+                    Response::Decisions(attention::past_decisions(self, limit.clamp(1, 500))?)
+                }
+                Request::Readiness => Response::Readiness(Box::new(self.readiness())),
                 Request::CloseItem {
                     source,
                     key,
@@ -575,6 +581,63 @@ impl Daemon {
             })
         })();
         result.unwrap_or_else(|e| error(format!("{e:#}")))
+    }
+
+    /// Bigman's own readiness in one answer, for Setup's checklist, Overview
+    /// and the status strip.
+    pub fn readiness(&self) -> Readiness {
+        let db = &self.timeline.db;
+        let sources = self.timeline.statuses();
+        let prefs = Preferences::load(db);
+        let status_run = |name: &str| {
+            sources
+                .iter()
+                .find(|s| s.name == name)
+                .and_then(|s| s.last_run)
+        };
+        let setting_run = |key: &str| {
+            db.setting(key)
+                .ok()
+                .flatten()
+                .and_then(|v| v.parse::<u64>().ok())
+                .filter(|t| *t > 0 && *t <= now())
+        };
+        let periodic =
+            |name: &str| bigman_core::sources::scheduled_last_run(db, name).filter(|t| *t <= now());
+        let check = |name: &str, last: Option<u64>, every: u64| ScheduledCheck {
+            name: name.into(),
+            last,
+            every,
+            off: !prefs.allows(name),
+        };
+        let period = |name: &str| bigman_core::sources::scheduled_period(name).unwrap_or(86_400);
+        let checks = vec![
+            check("running", status_run("running"), 600),
+            check("skills", status_run("skills"), 120),
+            check("hardening", status_run("hardening"), 600),
+            check("updates", setting_run("advisories.last_run"), 86_400),
+            check("startup", periodic("startup"), period("startup")),
+            check(
+                "package_sources",
+                periodic("package_sources"),
+                period("package_sources"),
+            ),
+            check("signatures", periodic("signatures"), period("signatures")),
+        ];
+        let tools = setup::tool_groups();
+        Readiness {
+            checked_at: now(),
+            services: setup::services_installed(),
+            clamav: tools.iter().any(|t| t.id == "clamav" && t.installed),
+            signatures: doctor::signatures(&self.store),
+            baseline: changes::baseline_at(&self.store),
+            monitor_expected: canary::setup::expected(&self.store),
+            monitor: canary::setup::health(&self.store).is_some(),
+            receipt_hook: bigman_core::checks::hooks::installed().is_some(),
+            tools,
+            sources,
+            checks,
+        }
     }
 
     fn status(&self) -> anyhow::Result<ProtectionStatus> {

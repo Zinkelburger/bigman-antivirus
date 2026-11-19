@@ -989,7 +989,7 @@ fn new_and_changed_skills_enter_the_timeline_once() {
     assert_eq!(events.len(), 1, "{events:?}");
     assert_eq!(
         events[0].summary,
-        "notes changed since you approved it · no findings"
+        "notes changed since you marked it as known · no findings"
     );
     assert_eq!(events[0].rule.as_deref(), Some("skill.changed"));
     assert_eq!(events[0].severity, Severity::Review);

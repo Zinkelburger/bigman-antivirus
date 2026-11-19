@@ -19,7 +19,10 @@ use crate::{
         skills::SkillItem,
     },
     export::{ExportStatus, SinkResult},
-    model::{Attention, Event, OpenItem, Report, Sample, SampleSeries, SourceId, TrafficReport},
+    model::{
+        Attention, Event, OpenItem, PastDecision, Report, Sample, SampleSeries, SourceId,
+        TrafficReport,
+    },
     notify::NotificationSettings,
     policy::PolicyStatus,
     rules::RuleInfo,
@@ -231,6 +234,14 @@ pub enum Request {
         source: SourceId,
         key: String,
     },
+    /// Past decisions, newest first, from the record of every closing and
+    /// reopening, each with the way to take it back while it holds.
+    Decisions {
+        limit: u32,
+    },
+    /// Bigman's own readiness in one answer: what Setup's checklist, Overview
+    /// and the status strip read, and when each scheduled check last ran.
+    Readiness,
     /// From the `bigman` command after it made a decision itself (marked a
     /// row, approved a skill, left a setting, accepted a baseline, quarantined
     /// or restored): bigmand checks its own records and closes or reopens the
@@ -275,6 +286,8 @@ pub enum Response {
     Error(ErrorBody),
     Attention(Attention),
     OpenItems(Vec<OpenItem>),
+    Decisions(Vec<PastDecision>),
+    Readiness(Box<Readiness>),
 }
 
 /// One push on a subscription.
@@ -340,6 +353,50 @@ pub struct ProtectionStatus {
     /// Canaries are set up, so the monitor should be running. Without them
     /// nothing about the monitor is shown.
     pub monitor_expected: bool,
+}
+
+/// Bigman's own readiness: its tools, signatures, background service, the
+/// startup baseline, each source and sink, and the checks it runs on a
+/// schedule. None of it is a finding about the computer, so none of it is
+/// ever rated.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Readiness {
+    /// Unix seconds.
+    pub checked_at: u64,
+    /// The background services are installed: Bigman starts when you log in.
+    pub services: bool,
+    /// ClamAV can scan (clamscan is installed).
+    pub clamav: bool,
+    pub signatures: Option<SignatureState>,
+    /// When the startup files were last marked as known (the baseline written).
+    pub baseline: Option<u64>,
+    /// Canaries are set up, so the monitor should be running.
+    pub monitor_expected: bool,
+    /// The canary monitor answered recently.
+    pub monitor: bool,
+    /// The package-manager hook that previews receipts is installed.
+    pub receipt_hook: bool,
+    pub tools: Vec<ToolGroup>,
+    /// Every source and export sink, with whether it can read or send.
+    pub sources: Vec<SourceStatus>,
+    /// The checks Bigman runs on its own, with when each last ran.
+    pub checks: Vec<ScheduledCheck>,
+}
+
+/// One check Bigman runs without being asked.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
+#[ts(export)]
+pub struct ScheduledCheck {
+    /// The source name: running, skills, hardening, updates, startup,
+    /// package_sources, signatures.
+    pub name: String,
+    /// Unix seconds of the last run, if there was one.
+    pub last: Option<u64>,
+    /// Seconds between runs.
+    pub every: u64,
+    /// Turned off in Setup or by the organization's policy.
+    pub off: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
