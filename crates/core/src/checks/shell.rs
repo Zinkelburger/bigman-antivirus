@@ -171,6 +171,27 @@ mod tests {
         }
     }
     #[test]
+    fn a_token_in_a_script_is_found_but_not_copied() {
+        // P2-6: the matching line, token and all, went into the evidence, the
+        // report's text copy and the stored report.
+        let token = "npm_abcdefghijklmnopqrstuvwxyz0123456789";
+        let script = format!("#!/bin/sh\nexport NPM_TOKEN={token}\nnpm publish\n");
+        let r = analyze_content(&script);
+        let f = r
+            .findings
+            .iter()
+            .find(|f| f.rule == "shell.credentials")
+            .expect("the credentials rule still fires on the secret-bearing line");
+        assert_eq!(
+            f.evidence,
+            "Line 2: export NPM_TOKEN=npm_[redacted 40 chars]"
+        );
+        let json = serde_json::to_string(&r).unwrap();
+        assert!(!json.contains(token), "{json}");
+        assert!(!r.text().contains(token));
+        assert!(r.details.contains("npm publish"));
+    }
+    #[test]
     fn reports_credential_reference_with_line() {
         let r = analyze_content("echo hello\ncat ~/.aws/credentials");
         assert!(r

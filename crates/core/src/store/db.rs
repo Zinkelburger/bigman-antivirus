@@ -137,10 +137,11 @@ impl Db {
         )?;
         let link = o.link.as_ref().map(serde_json::to_string).transpose()?;
         let evidence = clean(&o.evidence);
+        let summary = clean(&o.summary);
         tx.execute(
             "INSERT INTO events (at, source, key, rule, severity, summary, evidence, seen_before, first_at, link)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-            params![o.at as i64, o.source.as_str(), o.key, o.rule, severity_str(o.severity), o.summary, evidence, seen_before, first_at, link],
+            params![o.at as i64, o.source.as_str(), o.key, o.rule, severity_str(o.severity), summary, evidence, seen_before, first_at, link],
         )?;
         let id = tx.last_insert_rowid();
         tx.commit()?;
@@ -151,7 +152,7 @@ impl Db {
             key: o.key.clone(),
             rule: o.rule.clone(),
             severity: o.severity,
-            summary: o.summary.clone(),
+            summary,
             evidence,
             seen_before: seen_before as u32,
             first_at: first_at as u64,

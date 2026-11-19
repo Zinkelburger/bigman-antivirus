@@ -1106,3 +1106,44 @@ fn a_download_whose_check_never_finished_twice_is_recorded_not_retried() {
     assert_eq!(events.len(), 1, "{events:?}");
     assert_eq!(events[0].rule.as_deref(), Some("shell.execute-download"));
 }
+
+#[test]
+fn timeline_evidence_is_stored_and_sent_without_secrets() {
+    // P2-6: event evidence is "cleaned like report evidence", and cleaning now
+    // redacts, both in the database and in what the daemon sends.
+    let w = world();
+    let token = format!("ghp_{}", "Z".repeat(36));
+    let e = w
+        .db
+        .record(&Observation {
+            at: 1,
+            source: SourceId::Canary,
+            key: "canary:test".into(),
+            rule: Some("canary.event".into()),
+            severity: Severity::High,
+            summary: format!("Read by curl -H 'Authorization: token {token}'"),
+            evidence: format!("By curl (pid 7): curl -u admin:hunter2pass https://x.example/?access_token={token}"),
+            link: None,
+        })
+        .unwrap();
+    for text in [&e.summary, &e.evidence, &serde_json::to_string(&e).unwrap()] {
+        assert!(
+            !text.contains(&token) && !text.contains("hunter2pass"),
+            "{text}"
+        );
+    }
+    assert!(
+        e.evidence.contains("curl -u admin:[redacted 11 chars]"),
+        "{}",
+        e.evidence
+    );
+    let stored =
+        w.db.events(&crate::store::db::EventQuery {
+            limit: 10,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(stored
+        .iter()
+        .all(|s| !s.evidence.contains(&token) && !s.summary.contains(&token)));
+}
