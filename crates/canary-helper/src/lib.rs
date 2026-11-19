@@ -141,12 +141,19 @@ pub struct Reader {
     pub name: String,
     /// The executable path. Only shown for the watcher's own processes.
     pub exe: Option<String>,
+    /// Only shown for the watcher's own processes, like `exe`.
     pub cmdline: String,
     /// Process start time in clock ticks since boot, so a later kill can check
     /// the PID was not reused.
     pub start_time: Option<u64>,
-    /// Parent processes, nearest first, as "name (pid)".
+    /// Parent processes, nearest first, as "name (pid)". Only shown for the
+    /// watcher's own processes, like `exe`.
     pub parents: Vec<String>,
+    /// For the watcher's own processes: why some code the process runs may
+    /// not be root's (a library from a folder you own, a debugger attached),
+    /// empty when all of it is. None when not checked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_code: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
