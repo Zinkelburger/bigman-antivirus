@@ -118,13 +118,15 @@ pub fn default_file() -> PathBuf {
 
 /// One setting that changed, named as a policy file would name it
 /// (`checks.watch_downloads`, `notifications.findings`, `export.journald`).
-/// Values are strings so a collector's index keeps one type per field; an
-/// unset value (no export file) is `None`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Values are as stored: booleans for switches, strings and numbers otherwise;
+/// an unset value (no export file) is `None`.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Change {
     pub setting: String,
-    pub from: Option<String>,
-    pub to: Option<String>,
+    pub from: Option<serde_json::Value>,
+    pub to: Option<serde_json::Value>,
+    /// The change reduces what is checked, shown or sent.
+    pub lowered: bool,
 }
 
 /// The settings groups whose changes are recorded, and the prefix each gets.
@@ -136,11 +138,31 @@ pub const EXPORT: &str = "export";
 /// every entry in Activity and in the export.
 const NOT_RECORDED: &[&str] = &["notifications.paused_until"];
 
-fn value_text(v: &serde_json::Value) -> Option<String> {
-    match v {
-        serde_json::Value::Null => None,
-        serde_json::Value::String(s) => Some(s.clone()),
-        other => Some(other.to_string()),
+fn present(v: &serde_json::Value) -> Option<serde_json::Value> {
+    (!v.is_null()).then(|| v.clone())
+}
+
+fn severity_rank(v: &serde_json::Value) -> u8 {
+    match v.as_str() {
+        Some("high") => 3,
+        Some("review") => 2,
+        _ => 1,
+    }
+}
+
+/// Whether going from `from` to `to` reduces what is checked, shown or sent:
+/// a switch turned off, the export file cleared, `min_severity` raised,
+/// evidence left out, or heartbeats further apart.
+fn lowers(setting: &str, from: &serde_json::Value, to: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match (setting, from, to) {
+        (_, Value::Bool(a), Value::Bool(b)) => *a && !*b,
+        ("export.min_severity", a, b) => severity_rank(b) > severity_rank(a),
+        ("export.evidence", a, b) => b == "none" && a != "none",
+        ("export.heartbeat_secs", a, b) => b.as_u64() > a.as_u64(),
+        // A value cleared: the export file turned off.
+        (_, a, Value::Null) => !a.is_null(),
+        _ => false,
     }
 }
 
@@ -163,9 +185,10 @@ pub fn changes<T: Serialize>(group: &str, from: &T, to: &T) -> Vec<Change> {
             );
             let setting = format!("{group}.{k}");
             (x != y && !NOT_RECORDED.contains(&setting.as_str())).then(|| Change {
+                lowered: lowers(&setting, x, y),
+                from: present(x),
+                to: present(y),
                 setting,
-                from: value_text(x),
-                to: value_text(y),
             })
         })
         .collect()
@@ -549,7 +572,8 @@ mod tests {
     }
 
     #[test]
-    fn changes_name_each_field_and_use_strings() {
+    fn changes_name_each_field_with_typed_values_and_say_when_they_lower() {
+        use serde_json::json;
         let a = Preferences::default();
         let b = Preferences {
             watch_downloads: false,
@@ -559,38 +583,82 @@ mod tests {
             changes(CHECKS, &a, &b),
             vec![Change {
                 setting: "checks.watch_downloads".into(),
-                from: Some("true".into()),
-                to: Some("false".into()),
+                from: Some(json!(true)),
+                to: Some(json!(false)),
+                lowered: true,
             }]
+        );
+        assert!(
+            !changes(CHECKS, &b, &a)[0].lowered,
+            "turning a check on raises"
         );
         let a = ExportSettings::default();
         let b = ExportSettings {
             file: Some("/home/alice/events.jsonl".into()),
             min_severity: Severity::High,
             heartbeat_secs: 600,
+            evidence: EvidenceMode::None,
             ..a.clone()
         };
         let c = changes(EXPORT, &a, &b);
+        let view: Vec<(
+            &str,
+            Option<serde_json::Value>,
+            Option<serde_json::Value>,
+            bool,
+        )> = c
+            .iter()
+            .map(|c| (c.setting.as_str(), c.from.clone(), c.to.clone(), c.lowered))
+            .collect();
         assert_eq!(
-            c.iter().map(|c| c.setting.as_str()).collect::<Vec<_>>(),
+            view,
             [
-                "export.file",
-                "export.heartbeat_secs",
-                "export.min_severity"
+                (
+                    "export.evidence",
+                    Some(json!("full")),
+                    Some(json!("none")),
+                    true
+                ),
+                (
+                    "export.file",
+                    None,
+                    Some(json!("/home/alice/events.jsonl")),
+                    false
+                ),
+                (
+                    "export.heartbeat_secs",
+                    Some(json!(300)),
+                    Some(json!(600)),
+                    true
+                ),
+                (
+                    "export.min_severity",
+                    Some(json!("info")),
+                    Some(json!("high")),
+                    true
+                ),
             ]
         );
-        assert_eq!(
-            (c[0].from.as_deref(), c[0].to.as_deref()),
-            (None, Some("/home/alice/events.jsonl"))
+        // Every one of those reverses into a change that does not lower.
+        assert!(
+            changes(EXPORT, &b, &a)
+                .iter()
+                .all(|c| c.lowered == (c.setting == "export.file")),
+            "clearing the file lowers"
         );
-        assert_eq!(
-            (c[1].from.as_deref(), c[1].to.as_deref()),
-            (Some("300"), Some("600"))
+        let other_file = ExportSettings {
+            file: Some("/home/alice/other.jsonl".into()),
+            ..b.clone()
+        };
+        assert!(
+            !changes(EXPORT, &b, &other_file)[0].lowered,
+            "a new path is not less"
         );
-        assert_eq!(
-            (c[2].from.as_deref(), c[2].to.as_deref()),
-            (Some("info"), Some("high"))
-        );
+        let journal = ExportSettings {
+            journald: true,
+            ..a.clone()
+        };
+        assert!(changes(EXPORT, &journal, &a)[0].lowered);
         assert!(changes(EXPORT, &a, &a).is_empty());
     }
 

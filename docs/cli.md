@@ -50,7 +50,7 @@ bigman export status                    # what is sent to a log collector and wh
 bigman export set --journald on         # preview; add --apply to turn the journal sink on
 bigman export set --file default --apply
 bigman export test                      # one record marked as a test through each sink that is on
-bigman export sample                    # fixed sample records, one per kind, for integrators
+bigman export sample                    # fixed sample records, one per kind (event, heartbeat, started, stopped, settings_changed, source_changed, test)
 ```
 
 `bigman export` talks to `bigmand`, which keeps the export settings; `sample` needs no daemon. `set` takes `--journald on|off`, `--file PATH|default|off`, `--min-severity info|review|high`, `--evidence full|none` and `--heartbeat-secs N` (60 to 86400), shows the preview and changes nothing without `--apply`. `status` exits 1 while a sink is failing, and `test` exits 1 when a sink did not take the test record. The record schema, the sinks and what records contain are in [export.md](export.md).

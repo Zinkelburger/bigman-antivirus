@@ -53,6 +53,8 @@ fn run() -> Result<()> {
     if let Err(e) = setup::adopt_monitor_service(&daemon.store, &stop) {
         eprintln!("bigmand: {}", model::clean(&format!("{e:#}")));
     }
+    // Read before the heartbeat source runs and records this start.
+    let previous = export::previous_stop(&daemon.timeline.db);
     let mut collectors = timeline::start(
         &daemon,
         sources::linux_sources(stop.clone()),
@@ -61,7 +63,9 @@ fn run() -> Result<()> {
     );
     let (store, halt) = (daemon.store.clone(), stop.clone());
     collectors.push(std::thread::spawn(move || canary::supervise(&store, &halt)));
-    daemon.exporter.started(&daemon.timeline, daemon.started);
+    daemon
+        .exporter
+        .started(&daemon.timeline, daemon.started, previous);
     collectors.push(export::start(&daemon, &stop));
     eprintln!("bigmand: listening on {}", socket.path.display());
     let served = server::serve(&socket, daemon.clone(), &stop);

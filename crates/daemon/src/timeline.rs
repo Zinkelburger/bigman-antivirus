@@ -30,6 +30,8 @@ use std::{
 /// Pushes a subscriber may fall behind by before it is dropped; it then
 /// resubscribes and reloads rather than silently missing entries.
 const BACKLOG: usize = 4096;
+/// Status flips kept for the export before the oldest are dropped.
+const FLIPS_KEPT: usize = 1_000;
 
 struct Subscriber {
     events: bool,
@@ -41,6 +43,12 @@ pub struct Timeline {
     pub db: Db,
     subscribers: Mutex<Vec<Subscriber>>,
     statuses: Mutex<BTreeMap<&'static str, SourceStatus>>,
+    /// Statuses that flipped (working to not, on to off, and back) since the
+    /// export last took them, with when.
+    flips: Mutex<Vec<(u64, SourceStatus)>>,
+    /// Sources still showing the placeholder status they start with: their
+    /// first real status is not a flip.
+    fresh: Mutex<std::collections::HashSet<&'static str>>,
     batch: Mutex<Batch>,
     /// Previewed transactions waiting for an answer, by receipt id.
     decisions: Mutex<HashMap<String, (std::sync::mpsc::Sender<bool>, Waiting)>>,
@@ -55,6 +63,8 @@ impl Timeline {
             db: Db::open(&store.path("bigman.db")?)?,
             subscribers: Mutex::default(),
             statuses: Mutex::default(),
+            flips: Mutex::default(),
+            fresh: Mutex::default(),
             batch: Mutex::default(),
             decisions: Mutex::default(),
             notifier: Mutex::default(),
@@ -183,6 +193,23 @@ impl Timeline {
         }
     }
 
+    /// Remembers a status that flipped, for the export's source_changed records.
+    fn note_flip(&self, old: Option<&SourceStatus>, new: &SourceStatus) {
+        if old.is_some_and(|o| o.ok != new.ok || o.off != new.off) {
+            let mut flips = self.flips.lock().unwrap();
+            // Bounded while nothing takes them (export off and no forwarder yet).
+            if flips.len() >= FLIPS_KEPT {
+                flips.remove(0);
+            }
+            flips.push((now(), new.clone()));
+        }
+    }
+
+    /// The flips since the last call.
+    pub fn take_flips(&self) -> Vec<(u64, SourceStatus)> {
+        std::mem::take(&mut *self.flips.lock().unwrap())
+    }
+
     pub fn statuses(&self) -> Vec<SourceStatus> {
         self.statuses.lock().unwrap().values().cloned().collect()
     }
@@ -208,18 +235,20 @@ impl Timeline {
         gap: Option<(SkipReason, String)>,
     ) {
         let (why, detail) = gap.map_or((None, String::new()), |(why, detail)| (Some(why), detail));
-        self.statuses.lock().unwrap().insert(
-            name,
-            SourceStatus {
-                name: name.into(),
-                label: label(name).into(),
-                last_run,
-                ok: why.is_none(),
-                off: false,
-                why,
-                detail,
-            },
-        );
+        let status = SourceStatus {
+            name: name.into(),
+            label: label(name).into(),
+            last_run,
+            ok: why.is_none(),
+            off: false,
+            why,
+            detail,
+        };
+        let mut statuses = self.statuses.lock().unwrap();
+        if !self.fresh.lock().unwrap().remove(name) {
+            self.note_flip(statuses.get(name), &status);
+        }
+        statuses.insert(name, status);
     }
 
     /// Sets or removes a status that is not a source's own run, such as an
@@ -227,7 +256,10 @@ impl Timeline {
     pub fn set_extra_status(&self, name: &'static str, status: Option<SourceStatus>) {
         let mut statuses = self.statuses.lock().unwrap();
         match status {
-            Some(s) => statuses.insert(name, s),
+            Some(s) => {
+                self.note_flip(statuses.get(name), &s);
+                statuses.insert(name, s)
+            }
             None => statuses.remove(name),
         };
     }
@@ -237,7 +269,7 @@ impl Timeline {
         for status in self.statuses.lock().unwrap().values_mut() {
             let off = !preferences.allows(&status.name);
             if off != status.off {
-                *status = SourceStatus {
+                let changed = SourceStatus {
                     off,
                     last_run: None,
                     ok: true,
@@ -245,6 +277,12 @@ impl Timeline {
                     detail: String::new(),
                     ..status.clone()
                 };
+                // A source off from the start is not a flip; later switches are.
+                let fresh = self.fresh.lock().unwrap().remove(status.name.as_str());
+                if !fresh {
+                    self.note_flip(Some(&*status), &changed);
+                }
+                *status = changed;
             }
         }
     }
@@ -335,6 +373,7 @@ pub fn start(
     let mut threads = vec![];
     for mut source in sources {
         daemon.timeline.set_status(source.name(), None, None);
+        daemon.timeline.fresh.lock().unwrap().insert(source.name());
         let (daemon, stop) = (daemon.clone(), stop.clone());
         threads.push(std::thread::spawn(move || loop {
             daemon

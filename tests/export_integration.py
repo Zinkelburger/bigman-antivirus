@@ -163,8 +163,8 @@ with tempfile.TemporaryDirectory(prefix='bigman-export-', dir=runtime) as work:
 
         # The change and a heartbeat arrive at once; earlier entries never do.
         wait_for('the first heartbeat', lambda: records('heartbeat'))
-        changes = [(r['setting'], r.get('from'), r.get('to')) for r in records('settings_changed')]
-        assert ('export.journald', 'false', 'true') in changes and ('export.file', None, str(export_file)) in changes, changes
+        changes = [(r['setting'], r.get('from'), r.get('to'), r['lowered']) for r in records('settings_changed')]
+        assert ('export.journald', False, True, False) in changes and ('export.file', None, str(export_file), False) in changes, changes
         beat = records('heartbeat')[0]
         assert beat['managed'] is False and 'policy_sha256' not in beat, beat
         assert beat['interval_secs'] == 300 and set(beat['checks']) == {'check_updates', 'watch_downloads', 'watch_projects'}, beat
@@ -189,7 +189,9 @@ with tempfile.TemporaryDirectory(prefix='bigman-export-', dir=runtime) as work:
         # The journal got the same records, with its fields.
         wait_for('the journal copy', lambda: any(r.get('event_id') == first['event_id'] for _, r in drain()))
         f, r = next((f, r) for f, r in drain() if r.get('event_id') == first['event_id'])
-        assert f['SYSLOG_IDENTIFIER'] == b'bigman' and f['PRIORITY'] == b'4', f
+        assert all(v for v in f.values()), 'no empty journal field'
+        assert all(len(f2['MESSAGE']) <= 60000 for f2, _ in drain())
+        assert f['SYSLOG_IDENTIFIER'] == b'bigman' and f['PRIORITY'] == b'4' and 'SYSLOG_PID' not in f, f
         assert f['BIGMAN_SCHEMA'] == b'bigman.event/1' and f['BIGMAN_KIND'] == b'event', f
         assert f['BIGMAN_RULE'] == b'desktop.masquerade' and f['BIGMAN_SEVERITY'] == b'high', f
         assert r == first, 'the journal and the file carry the same record'
@@ -197,7 +199,11 @@ with tempfile.TemporaryDirectory(prefix='bigman-export-', dir=runtime) as work:
         # A settings change elsewhere is a record too.
         prefs = ask({'type': 'preferences'})['value']
         ask({'type': 'set_preferences', 'preferences': dict(prefs, check_updates=False)})
-        wait_for('the preferences change', lambda: any(r['setting'] == 'checks.check_updates' for r in records('settings_changed')))
+        lowered = wait_for('the preferences change', lambda: next((r for r in records('settings_changed') if r['setting'] == 'checks.check_updates'), None))
+        assert lowered['from'] is True and lowered['to'] is False and lowered['lowered'] is True, lowered
+        # The check turned off is also a source that flipped to off.
+        flip = wait_for('the updates source change', lambda: next((r for r in records('source_changed') if r['name'] == 'updates'), None))
+        assert flip['off'] is True and flip['ok'] is True, flip
 
         # status and test.
         status = json.loads(bigman('--json', 'export', 'status').stdout)
@@ -212,7 +218,8 @@ with tempfile.TemporaryDirectory(prefix='bigman-export-', dir=runtime) as work:
         assert records()[-1]['kind'] == 'stopped' and records()[-1]['reason'] == 'request', records()[-1]
         start()
         second = download('Second.pdf.desktop')
-        assert records('started'), 'the start is a record'
+        started = wait_for('the started record', lambda: records('started'))
+        assert started[-1]['previous']['clean'] is True, started[-1]
         sent = [r['event_id'] for r in records('event')]
         assert len(sent) == len(set(sent)), 'no entry twice after a clean restart'
         assert sent == sorted(sent), 'in order'
@@ -223,6 +230,8 @@ with tempfile.TemporaryDirectory(prefix='bigman-export-', dir=runtime) as work:
         daemon.wait(timeout=10)
         start()
         third = download('Third.pdf.desktop')
+        after_kill = wait_for('the started record after the kill', lambda: records('started')[1:] and records('started')[-1])
+        assert after_kill['previous']['clean'] is False, after_kill
         expected = [i for i in all_event_ids() if i >= first['event_id']]
         wait_for('every entry', lambda: set(expected) <= {r['event_id'] for r in records('event')})
 
@@ -232,6 +241,8 @@ with tempfile.TemporaryDirectory(prefix='bigman-export-', dir=runtime) as work:
         fourth = download('Fourth.pdf.desktop')
         wait_for('the journal gap', lambda: any(s['name'] == 'export_journald' and not s['ok']
                  for s in ask({'type': 'sources'})['value']))
+        flip = wait_for('the journal flip on the file', lambda: next((r for r in records('source_changed') if r['name'] == 'export_journald' and r['ok'] is False), None))
+        assert flip['why'] == 'failed' and flip['off'] is False, flip
         failing = bigman('export', 'status', check=False)
         assert failing.returncode == 1 and 'Not sending' in failing.stdout, failing.stdout
         journal = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
@@ -252,7 +263,8 @@ with tempfile.TemporaryDirectory(prefix='bigman-export-', dir=runtime) as work:
 
         # A signal stop is a record with its reason; turning export off is the last one.
         bigman('export', 'set', '--journald', 'off', '--apply')
-        off_change = wait_for('the journald change', lambda: next((r for r in records('settings_changed') if r['setting'] == 'export.journald' and r.get('to') == 'false'), None))
+        off_change = wait_for('the journald change', lambda: next((r for r in records('settings_changed') if r['setting'] == 'export.journald' and r.get('to') is False), None))
+        assert off_change['lowered'] is True, off_change
         assert any(r['id'] == off_change['id'] for _, r in drain()), 'the journal heard it was turned off'
         os.killpg(daemon.pid, signal.SIGTERM)
         assert daemon.wait(timeout=30) == 0

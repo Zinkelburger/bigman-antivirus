@@ -13,6 +13,7 @@ use bigman_core::{
     store::Store,
 };
 use bigman_daemon::Daemon;
+use serde_json::json;
 use std::{
     os::unix::net::UnixDatagram,
     path::{Path, PathBuf},
@@ -90,11 +91,25 @@ fn events(records: &[Record]) -> Vec<String> {
         .collect()
 }
 
-fn changed(records: &[Record]) -> Vec<(String, Option<String>, Option<String>)> {
+type Changed = (
+    String,
+    Option<serde_json::Value>,
+    Option<serde_json::Value>,
+    bool,
+);
+
+fn changed(records: &[Record]) -> Vec<Changed> {
     records
         .iter()
         .filter(|r| r.kind == Kind::SettingsChanged)
-        .map(|r| (r.setting.clone().unwrap(), r.from.clone(), r.to.clone()))
+        .map(|r| {
+            (
+                r.setting.clone().unwrap(),
+                r.from.clone(),
+                r.to.clone(),
+                r.lowered.unwrap(),
+            )
+        })
         .collect()
 }
 
@@ -152,7 +167,8 @@ fn turning_the_file_sink_on_starts_from_now_and_records_the_change() {
         [(
             "export.file".to_string(),
             None,
-            Some(file.display().to_string())
+            Some(json!(file.display().to_string())),
+            false
         )]
     );
     let heartbeat = records
@@ -225,30 +241,34 @@ fn every_settings_group_change_is_a_record_and_turning_off_is_the_last_one() {
     observe(&daemon, "loud", Severity::High);
     pass(&daemon);
     let records = read(&file);
-    let some = |s: &str| Some(s.to_string());
+    let path = json!(file.display().to_string());
     assert_eq!(
         changed(&records),
         [
-            (
-                "export.file".to_string(),
-                None,
-                some(&file.display().to_string())
-            ),
+            ("export.file".to_string(), None, Some(path.clone()), false),
             (
                 "checks.watch_downloads".to_string(),
-                some("true"),
-                some("false")
+                Some(json!(true)),
+                Some(json!(false)),
+                true
             ),
             (
                 "notifications.findings".to_string(),
-                some("true"),
-                some("false")
+                Some(json!(true)),
+                Some(json!(false)),
+                true
             ),
-            ("export.evidence".to_string(), some("full"), some("none")),
+            (
+                "export.evidence".to_string(),
+                Some(json!("full")),
+                Some(json!("none")),
+                true
+            ),
             (
                 "export.min_severity".to_string(),
-                some("info"),
-                some("review")
+                Some(json!("info")),
+                Some(json!("review")),
+                true
             ),
         ]
     );
@@ -270,11 +290,7 @@ fn every_settings_group_change_is_a_record_and_turning_off_is_the_last_one() {
     let records = read(&file);
     assert_eq!(
         changed(&records[before..]),
-        [(
-            "export.file".to_string(),
-            some(&file.display().to_string()),
-            None
-        )],
+        [("export.file".to_string(), Some(path), None, true)],
         "the file gets the record that it was turned off"
     );
     observe(&daemon, "after off", Severity::High);
@@ -297,7 +313,11 @@ fn started_and_stopped_are_records_and_the_stop_reaches_the_sink() {
     let daemon = daemon(dir.path());
     let file = dir.path().join("export/events.jsonl");
     set_export(&daemon, file_settings(&file));
-    daemon.exporter.started(&daemon.timeline, daemon.started);
+    daemon.exporter.started(
+        &daemon.timeline,
+        daemon.started,
+        Some((daemon.started - 90, false)),
+    );
     pass(&daemon);
     daemon
         .exporter
@@ -308,7 +328,10 @@ fn started_and_stopped_are_records_and_the_stop_reaches_the_sink() {
     assert_eq!(kinds.last(), Some(&Kind::Stopped));
     let started = records.iter().find(|r| r.kind == Kind::Started).unwrap();
     assert!(
-        started.sources.is_some() && started.checks.is_some() && started.uptime_secs == Some(0)
+        started.sources.is_some()
+            && started.checks.is_some()
+            && started.uptime_secs == Some(0)
+            && started.previous.as_ref().is_some_and(|p| !p.clean)
     );
     assert_eq!(records.last().unwrap().reason.as_deref(), Some("request"));
     assert!(records.last().unwrap().id.contains(":stopped:"));
@@ -382,6 +405,17 @@ fn a_failing_journal_keeps_its_place_shows_as_a_gap_and_catches_up() {
     // The file sink went on.
     let records = read(&file);
     assert_eq!(events(&records), ["Saw while the journal is away"]);
+    // The flip is itself a record, on the sink that works, at the next pass.
+    pass(&daemon);
+    let flip = read(&file)
+        .into_iter()
+        .find(|r| r.kind == Kind::SourceChanged)
+        .expect("a source_changed record");
+    assert_eq!(
+        (flip.name.as_deref(), flip.ok, flip.off),
+        (Some("export_journald"), Some(false), Some(false))
+    );
+    assert_eq!(serde_json::to_value(flip.why).unwrap(), "failed");
     // The next heartbeat, written to the file while the journal waits for its
     // retry, names the gap.
     daemon.exporter.beat_now();

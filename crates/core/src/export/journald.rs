@@ -75,7 +75,9 @@ pub fn fields(r: &Record) -> Vec<(&'static str, String)> {
         ("BIGMAN_SCHEMA", SCHEMA.into()),
         ("BIGMAN_KIND", r.kind.as_str().into()),
     ];
-    if let Some(rule) = &r.rule {
+    // Left out, never sent empty, when the record has none. No SYSLOG_PID either:
+    // Wazuh's agent would take it over the PID journald records itself.
+    if let Some(rule) = r.rule.as_ref().filter(|rule| !rule.is_empty()) {
         f.push(("BIGMAN_RULE", rule.clone()));
     }
     if let Some(s) = r.severity_str() {
@@ -361,6 +363,7 @@ mod tests {
         assert_eq!(get(&f, "BIGMAN_KIND"), Some("stopped"));
         assert_eq!(get(&f, "BIGMAN_RULE"), None);
         assert_eq!(get(&f, "BIGMAN_SEVERITY"), None);
+        assert_eq!(get(&f, "SYSLOG_PID"), None);
         let f = decode(&receive(&server).0);
         assert_eq!(get(&f, "PRIORITY"), Some("4"));
         assert_eq!(get(&f, "BIGMAN_RULE"), Some("skill.runs-on-load"));

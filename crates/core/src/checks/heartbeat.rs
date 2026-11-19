@@ -65,6 +65,11 @@ fn awake(from: u64, from_asleep: u64, to: u64, to_asleep: u64) -> u64 {
 impl Tracker {
     pub const KEY: &'static str = "heartbeat.tracker";
 
+    /// When the daemon was last seen running (its heartbeat source's last run).
+    pub fn daemon_last(&self) -> Option<u64> {
+        self.daemon_last
+    }
+
     pub fn step(&mut self, t: &Tick) -> Vec<GapEvent> {
         let mut events = vec![];
         if self.boot != t.boot {

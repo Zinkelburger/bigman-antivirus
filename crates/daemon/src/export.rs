@@ -11,6 +11,7 @@
 use crate::{timeline::Timeline, Daemon};
 use anyhow::Result;
 use bigman_core::{
+    checks::heartbeat::Tracker,
     export::{
         self,
         file::FileSink,
@@ -20,7 +21,7 @@ use bigman_core::{
         SinkStatus, SINKS,
     },
     model::{now, SkipReason},
-    sources::{label, Preferences, SourceStatus},
+    sources::{label, Preferences, SourceStatus, DAEMON_STOPPED},
     store::db::Db,
 };
 use std::{
@@ -95,6 +96,26 @@ pub struct Exporter {
 /// /etc/bigman/policy.toml here; until then nothing is managed.
 pub fn policy() -> Option<String> {
     None
+}
+
+/// When the daemon last stopped and whether that was a clean stop, read before
+/// this run's heartbeat source overwrites it: a clean stop is recorded at exit
+/// (DAEMON_STOPPED); otherwise the last time the heartbeat source ran is the
+/// best estimate.
+pub fn previous_stop(db: &Db) -> Option<(u64, bool)> {
+    let setting = |k: &str| db.setting(k).ok().flatten();
+    let stopped: Option<u64> = setting(DAEMON_STOPPED).and_then(|s| s.parse().ok());
+    let last = setting(Tracker::KEY)
+        .and_then(|s| serde_json::from_str::<Tracker>(&s).ok())
+        .and_then(|t| t.daemon_last());
+    match (stopped, last) {
+        // The stop is written after the last heartbeat run, so a later run
+        // means a start after it that ended without one.
+        (Some(s), Some(l)) if s >= l => Some((s, true)),
+        (_, Some(l)) => Some((l, false)),
+        (Some(s), None) => Some((s, true)),
+        (None, None) => None,
+    }
 }
 
 /// The plain reason for a failure, from the first I/O error in the chain.
@@ -335,8 +356,22 @@ impl Exporter {
         let db = &timeline.db;
         let settings = ExportSettings::load(db);
         let now = now();
+        // Sources that started or stopped working since the last pass.
+        let flips = timeline.take_flips();
+        if settings.enabled() {
+            for (at, status) in &flips {
+                if let Err(e) = self.queue(db, |n| {
+                    Record::source_changed(&self.identity, n, *at, status)
+                }) {
+                    eprintln!("bigmand: could not queue a source change: {e:#}");
+                }
+            }
+        }
         let mut active = self.active();
         self.sync(&mut active, db, &settings, now);
+        // A sink just turned on shows as working until a send says otherwise,
+        // so its first failure is a flip like any later one.
+        self.publish(timeline);
         let heartbeat = {
             let mut beat = self.beat.lock().unwrap();
             // Never two heartbeats in one second: the second is part of the id.
@@ -397,8 +432,9 @@ impl Exporter {
         Ok(())
     }
 
-    /// Records that the daemon started, when anything is being sent.
-    pub fn started(&self, timeline: &Timeline, started: u64) {
+    /// Records that the daemon started, when anything is being sent, with
+    /// `previous`: when it last stopped and whether cleanly (`previous_stop`).
+    pub fn started(&self, timeline: &Timeline, started: u64, previous: Option<(u64, bool)>) {
         let settings = ExportSettings::load(&timeline.db);
         if !settings.enabled() {
             return;
@@ -409,7 +445,9 @@ impl Exporter {
         let body = self.health_body(&settings, &preferences, &sources, 0, last);
         let at = now().max(started);
         if let Err(e) = self.queue(&timeline.db, |n| {
-            Record::lifecycle(&self.identity, Kind::Started, n, at).with_health(&body)
+            Record::lifecycle(&self.identity, Kind::Started, n, at)
+                .with_health(&body)
+                .with_previous(previous)
         }) {
             eprintln!("bigmand: could not queue the started record: {e:#}");
         }
@@ -679,6 +717,29 @@ mod tests {
             "nothing lost, nothing twice"
         );
         assert_eq!(cursor.events, 5);
+    }
+
+    #[test]
+    fn the_previous_stop_is_clean_only_when_recorded_after_the_last_heartbeat() {
+        let d = tempfile::tempdir().unwrap();
+        let db = Db::open(&d.path().join("bigman.db")).unwrap();
+        assert_eq!(previous_stop(&db), None, "a first start knows nothing");
+        let beat = |last: u64| {
+            let mut t: serde_json::Value = serde_json::to_value(Tracker::default()).unwrap();
+            t["daemon_last"] = last.into();
+            db.set_setting(Tracker::KEY, &t.to_string()).unwrap();
+        };
+        beat(1_000);
+        assert_eq!(
+            previous_stop(&db),
+            Some((1_000, false)),
+            "killed: last seen alive"
+        );
+        db.set_setting(DAEMON_STOPPED, "1002").unwrap();
+        assert_eq!(previous_stop(&db), Some((1_002, true)));
+        // Started again and killed a few seconds after the clean stop.
+        beat(1_010);
+        assert_eq!(previous_stop(&db), Some((1_010, false)));
     }
 
     #[test]
