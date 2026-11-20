@@ -172,10 +172,12 @@ static ASSIGNED: LazyLock<Regex> = LazyLock::new(|| {
 /// `--token VALUE`, `--password=VALUE`, `--db-password VALUE`,
 /// `--github-token VALUE` on a command line: a long flag whose last word says
 /// it is a secret. A flag with a word after that one (`--token-file`,
-/// `--password-stdin`) names where the secret is, and is left alone.
+/// `--password-stdin`) names where the secret is, and is left alone; so is
+/// one that asks for or refuses a secret instead of carrying it
+/// (`--ask-vault-pass`, `--no-password`; see `SWITCH_WORDS`).
 static FLAG: LazyLock<Regex> = LazyLock::new(|| {
     re(&format!(
-        r#"(?i)\s(?:--(?:[a-z0-9]+[-_])*(?:token|password|passwd|passphrase|pass|pwd|api[-_]?key|secret|secret[-_]key|access[-_]key)|-(?:token|password|passwd|passphrase|api-key|apikey|secret|auth-token|access-token|client-secret))(?:=|(?P<sp>\s+)){}"#,
+        r#"(?i)\s(?:--(?P<pre>(?:[a-z0-9]+[-_])*)(?:token|password|passwd|passphrase|pass|pwd|api[-_]?key|secret|secret[-_]key|access[-_]key)|-(?:token|password|passwd|passphrase|api-key|apikey|secret|auth-token|access-token|client-secret))(?:=|(?P<sp>\s+)){}"#,
         value(r#"[^\s"']+"#)
     ))
 });
@@ -218,6 +220,13 @@ static COMMAND_PASSWORD: LazyLock<Regex> = LazyLock::new(|| {
     ]
     .concat())
 });
+
+/// Words before the secret word that make a long flag a switch: what follows
+/// `--no-password` or `--ask-become-pass` is the next argument, not a secret.
+const SWITCH_WORDS: [&str; 12] = [
+    "no", "without", "skip", "ask", "prompt", "disable", "enable", "require", "show", "hide",
+    "generate", "reset",
+];
 
 static MARKED: LazyLock<Regex> = LazyLock::new(|| re(r"\[redacted [0-9]+ chars\]"));
 
@@ -401,8 +410,16 @@ pub fn redact(text: &str) -> Cow<'_, str> {
         })
         .into_owned();
     let never = |_: &Captures, _: &str| false;
-    // A flag given no value takes the next flag for one: `--password --verbose`.
-    let next_flag = |c: &Captures, v: &str| c.name("sp").is_some() && v.starts_with('-');
+    // A flag given no value takes the next flag for one: `--password --verbose`;
+    // a switch takes the next argument for one: `--no-password shop`.
+    let next_flag = |c: &Captures, v: &str| {
+        (c.name("sp").is_some() && v.starts_with('-'))
+            || c.name("pre").is_some_and(|pre| {
+                pre.as_str()
+                    .split(['-', '_'])
+                    .any(|word| SWITCH_WORDS.contains(&word.to_ascii_lowercase().as_str()))
+            })
+    };
     // `--user 1000:1000` is a user and group ID, not a name and password.
     let ids = |c: &Captures, v: &str| {
         let digits = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
@@ -805,6 +822,9 @@ mod tests {
             "docker login --password-stdin registry.example",
             "tool --token-file /run/secrets/token --password-file ./pw",
             "tool --password --verbose",
+            "psql --no-password shop",
+            "ansible-playbook --ask-vault-pass --ask-become-pass site.yml",
+            "tool --skip-token check --prompt-password later",
             "tool --token $TOKEN --passphrase \"$PASSPHRASE\"",
             "curl --key ./client.key --pass-through x",
         ] {
