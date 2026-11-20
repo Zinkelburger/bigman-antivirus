@@ -178,8 +178,22 @@ const FOLDER_BROWSERS: &[&str] = &[
     "baloo_file_extractor",
 ];
 
-/// Bigman's own programs, which hash and scan files as part of their checks.
-const BIGMAN: &[&str] = &["bigman", "bigmand", "bigman-app", "bigman-native-host"];
+/// Bigman's own programs: the ones a package installs. One of them is never
+/// killed, and its marked test read is a test. The browser's native host is
+/// `bigman` itself, started by the browser; no program has a name of its own
+/// for it.
+const BIGMAN: &[&str] = &["bigman", "bigmand", "bigman-app"];
+
+/// The one of them that reads files unasked: the background service, which
+/// inspects new project folders and downloads in children of its own program
+/// (`bigmand --inspect-child`). Only the monitoring process and those children
+/// of it are routine readers. Any of Bigman's programs reads whatever file its
+/// caller names and keeps a copy in the data folder its caller chooses
+/// (`bigman --state DIR inspect FILE`, `bigmand --inspect-child any --state
+/// DIR -- FILE`), so a program running as you could read a decoy through one
+/// it started; that read is answered like any other program's. The desktop
+/// app reads no files itself: its file chooser is the desktop's portal.
+const SERVICE: &str = "bigmand";
 
 impl Reader {
     /// The program's file, without the mark the kernel adds once a package
@@ -215,20 +229,43 @@ impl Reader {
     /// all of its code root's. A Bigman in a folder you own does not count,
     /// since any program running as you could take its name and place.
     pub fn bigman(&self) -> bool {
-        let here = std::env::current_exe().ok();
-        let here = here.as_deref().and_then(Path::parent);
-        let me = std::process::id();
-        self.bigman_with(
-            (
-                me,
-                bigman_canary_helper::reader::start_time(Path::new("/proc"), me),
-            ),
-            here,
-            |p| crate::privileged::root_only(p).is_ok(),
-        )
+        let (monitor, here) = monitor_here();
+        self.bigman_with(BIGMAN, monitor, here.as_deref(), |p| {
+            crate::privileged::root_only(p).is_ok()
+        })
+    }
+    /// Bigman reading as a matter of course: the monitoring process itself, or
+    /// an inspection it started (a `bigmand` installed system-wide beside it,
+    /// with all of its code root's, whose parent is the monitoring process).
+    /// Narrower than [`Reader::bigman`]: a Bigman program something else
+    /// started reads what that something chose (see [`SERVICE`]).
+    pub fn own_check(&self) -> bool {
+        let (monitor, here) = monitor_here();
+        self.own_check_with(monitor, here.as_deref(), |p| {
+            crate::privileged::root_only(p).is_ok()
+        })
+    }
+    fn own_check_with(
+        &self,
+        monitor: (u32, Option<u64>),
+        here: Option<&Path>,
+        root_only: impl Fn(&Path) -> bool,
+    ) -> bool {
+        let itself = (self.pid, self.start_time) == monitor && monitor.1.is_some();
+        itself
+            || (self.parent_pid() == Some(monitor.0)
+                && self.bigman_with(&[SERVICE], monitor, here, root_only))
+    }
+    /// The process that started this one. The helper writes each parent as
+    /// "name (PID)"; the name is the parent's to choose and may hold anything,
+    /// so only what follows the last " (" is read.
+    fn parent_pid(&self) -> Option<u32> {
+        let nearest = self.parents.first()?.strip_suffix(')')?;
+        nearest.rsplit_once(" (")?.1.parse().ok()
     }
     fn bigman_with(
         &self,
+        names: &[&str],
         monitor: (u32, Option<u64>),
         here: Option<&Path>,
         root_only: impl Fn(&Path) -> bool,
@@ -236,7 +273,7 @@ impl Reader {
         if (self.pid, self.start_time) == monitor && monitor.1.is_some() {
             return true;
         }
-        self.program_named(BIGMAN)
+        self.program_named(names)
             && self.system_code()
             && here.is_some()
             && self
@@ -257,15 +294,28 @@ impl Reader {
     }
 }
 
+/// This process (PID and start time), which is the monitor wherever a reader
+/// is judged, and the folder its program is in.
+fn monitor_here() -> ((u32, Option<u64>), Option<PathBuf>) {
+    let me = std::process::id();
+    let start = bigman_canary_helper::reader::start_time(Path::new("/proc"), me);
+    let here = std::env::current_exe().ok();
+    let here = here
+        .as_deref()
+        .and_then(Path::parent)
+        .map(Path::to_path_buf);
+    ((me, start), here)
+}
+
 /// Why the responses stay off for an access, when every process named for it
 /// reads files as a matter of course. The access is still logged and notified.
 pub fn routine_readers(readers: &[Reader]) -> Option<String> {
-    if readers.is_empty() || !readers.iter().all(|r| r.bigman() || r.folder_browser()) {
+    if readers.is_empty() || !readers.iter().all(|r| r.own_check() || r.folder_browser()) {
         return None;
     }
     let mut names: Vec<&str> = readers.iter().map(|r| r.name.as_str()).collect();
     names.dedup();
-    Some(if readers.iter().all(Reader::bigman) {
+    Some(if readers.iter().all(Reader::own_check) {
         format!("The reader was Bigman itself ({})", names.join(", "))
     } else {
         format!(
@@ -983,22 +1033,22 @@ mod tests {
         let monitor = (4242, Some(99));
         let yes = |_: &Path| true;
         let daemon = reader("bigmand", "/usr/bin/bigmand");
-        assert!(daemon.bigman_with(monitor, Some(here), yes));
-        // From a folder you own, a name taken from Bigman's (the native host's,
-        // which install.sh never creates) counts for nothing.
+        assert!(daemon.bigman_with(BIGMAN, monitor, Some(here), yes));
+        // From a folder you own, a name taken from Bigman's counts for nothing.
         let local = Path::new("/home/u/.local/bin");
-        let host = reader(
-            "bigman-native-host",
-            "/home/u/.local/bin/bigman-native-host",
-        );
-        assert!(!host.bigman_with(monitor, Some(local), |p| !p.starts_with("/home")));
+        let copy = reader("bigmand", "/home/u/.local/bin/bigmand");
+        assert!(!copy.bigman_with(BIGMAN, monitor, Some(local), |p| !p.starts_with("/home")));
+        // Nor does a name no Bigman program has: the browser's native host is
+        // `bigman` itself.
+        let host = reader("bigman-native-host", "/usr/bin/bigman-native-host");
+        assert!(!host.bigman_with(BIGMAN, monitor, Some(here), yes));
         // Nor does a system Bigman running code of yours.
         let hijacked = Reader {
             user_code: Some(vec!["a debugger (process 1) is attached to it".into()]),
             ..daemon.clone()
         };
-        assert!(!hijacked.bigman_with(monitor, Some(here), yes));
-        assert!(!reader("bigmand", "/tmp/bigmand").bigman_with(monitor, Some(here), yes));
+        assert!(!hijacked.bigman_with(BIGMAN, monitor, Some(here), yes));
+        assert!(!reader("bigmand", "/tmp/bigmand").bigman_with(BIGMAN, monitor, Some(here), yes));
         // The monitoring process itself, wherever it was installed.
         let itself = Reader {
             pid: 4242,
@@ -1006,13 +1056,13 @@ mod tests {
             user_code: None,
             ..reader("bigmand", "/home/u/.local/bin/bigmand")
         };
-        assert!(itself.bigman_with(monitor, Some(local), |_| false));
+        assert!(itself.bigman_with(BIGMAN, monitor, Some(local), |_| false));
         // A reused PID is not it.
         let reused = Reader {
             start_time: Some(100),
             ..itself.clone()
         };
-        assert!(!reused.bigman_with(monitor, Some(local), |_| false));
+        assert!(!reused.bigman_with(BIGMAN, monitor, Some(local), |_| false));
         // This test process, as the helper would name it, is the monitor here.
         let me = std::process::id();
         let this = Reader {
@@ -1022,6 +1072,61 @@ mod tests {
         };
         assert!(this.bigman());
         assert!(routine_readers(&[this]).unwrap().contains("Bigman itself"));
+    }
+
+    #[test]
+    fn only_the_monitor_and_the_inspections_it_started_read_as_a_matter_of_course() {
+        let here = Path::new("/usr/bin");
+        let monitor = (4242, Some(99));
+        let yes = |_: &Path| true;
+        let started_by = |parent: &str, r: Reader| Reader {
+            parents: vec![parent.into(), "systemd (1)".into()],
+            ..r
+        };
+        let cli = reader("bigman", "/usr/bin/bigman");
+        let app = reader("bigman-app", "/usr/bin/bigman-app");
+        let daemon = reader("bigmand", "/usr/bin/bigmand");
+        // Each is Bigman: never killed, and able to make the marked test read.
+        for r in [&cli, &app, &daemon] {
+            assert!(
+                r.bigman_with(BIGMAN, monitor, Some(here), yes),
+                "{}",
+                r.name
+            );
+        }
+        // The service's own inspection: `bigmand --inspect-child`, its child.
+        let child = started_by("bigmand (4242)", daemon.clone());
+        assert!(child.own_check_with(monitor, Some(here), yes));
+        // The same program started by anything else read what that chose:
+        // `bigmand --inspect-child any --state DIR -- DECOY` keeps a copy of
+        // the decoy in DIR, as `bigman --state DIR inspect DECOY` does.
+        assert!(!daemon.own_check_with(monitor, Some(here), yes));
+        let hired = started_by("stealer (777)", daemon.clone());
+        assert!(!hired.own_check_with(monitor, Some(here), yes));
+        // A parent's name is its own to choose; only the PID the helper wrote counts.
+        let named = started_by("x (4242) (777)", daemon.clone());
+        assert_eq!(named.parent_pid(), Some(777));
+        assert!(!named.own_check_with(monitor, Some(here), yes));
+        // `bigman` and the app are not the service, whoever started them.
+        for r in [&cli, &app] {
+            let r = started_by("bigmand (4242)", r.clone());
+            assert!(!r.own_check_with(monitor, Some(here), yes), "{}", r.name);
+        }
+        // The child must still be the system's own program, running root's code.
+        let hijacked = Reader {
+            user_code: Some(vec!["it runs /home/u/steal.so".into()]),
+            ..child.clone()
+        };
+        assert!(!hijacked.own_check_with(monitor, Some(here), yes));
+        assert!(!child.own_check_with(monitor, Some(here), |_| false));
+        // A foreground `bigman watch` is the monitor, whatever its name.
+        let watch = Reader {
+            pid: 4242,
+            start_time: Some(99),
+            ..cli.clone()
+        };
+        assert!(watch.own_check_with(monitor, Some(here), yes));
+        assert_eq!(routine_readers(&[cli]), None);
     }
 
     #[test]

@@ -465,13 +465,42 @@ struct HelperLink {
     /// inode: its mark is on the inode, so a replaced decoy needs a new one.
     sent: Option<Vec<Marked>>,
     health: HelperHealth,
-    /// Readers reported recently, per decoy, waiting for inotify's event.
-    readers: Vec<(Instant, String, Reader)>,
+    /// Readers reported recently, waiting for inotify's event.
+    readers: Vec<Named>,
     lost: bool,
+}
+
+/// One report from the helper: a process and what it did to a decoy.
+struct Named {
+    /// When the monitor received it.
+    at: Instant,
+    id: String,
+    /// The fanotify events the report is for.
+    mask: u64,
+    reader: Reader,
 }
 
 /// How long a reader report waits for the matching inotify event.
 const READER_WINDOW: Duration = Duration::from_secs(4);
+
+/// The fanotify events that are a touch of the decoy by themselves. Opening
+/// or closing the file is not one until something is read or changed.
+const TOUCHED: u64 = libc::FAN_ACCESS | libc::FAN_MODIFY | libc::FAN_ATTRIB;
+
+/// What a fanotify event mask means for a decoy, in the words of [`event_kinds`].
+fn reported_kinds(mask: u64) -> Vec<&'static str> {
+    let mut kinds = vec![];
+    if mask & libc::FAN_ACCESS != 0 {
+        kinds.push("content read");
+    }
+    if mask & libc::FAN_MODIFY != 0 {
+        kinds.push("content changed");
+    }
+    if mask & libc::FAN_ATTRIB != 0 {
+        kinds.push("metadata changed");
+    }
+    kinds
+}
 
 impl HelperLink {
     fn new(socket: PathBuf) -> Self {
@@ -563,9 +592,14 @@ impl HelperLink {
                         }
                         HelperMessage::Event {
                             id,
+                            mask,
                             reader: Some(r),
-                            ..
-                        } => self.readers.push((Instant::now(), id, r.into())),
+                        } => self.readers.push(Named {
+                            at: Instant::now(),
+                            id,
+                            mask,
+                            reader: r.into(),
+                        }),
                         HelperMessage::Event { .. } | HelperMessage::Locked { .. } => {}
                         HelperMessage::Lost => self.lost = true,
                         HelperMessage::Error { message } => self.health.errors.push(message),
@@ -574,7 +608,7 @@ impl HelperLink {
             }
             Err(e) => self.drop_link(e),
         }
-        self.readers.retain(|(t, ..)| t.elapsed() < READER_WINDOW);
+        self.readers.retain(|n| n.at.elapsed() < READER_WINDOW);
     }
     /// The processes reported for decoy `id`, waiting briefly for the helper's
     /// report when it watches that decoy. Each is returned once.
@@ -585,30 +619,100 @@ impl HelperLink {
         if self.health.watched_ids.iter().any(|w| w == id) {
             let started = Instant::now();
             while self.client.is_some()
-                && !self.readers.iter().any(|(_, i, _)| i == id)
+                && !self.readers.iter().any(|n| n.id == id)
                 && started.elapsed() < Duration::from_millis(300)
             {
                 std::thread::sleep(Duration::from_millis(20));
                 self.poll();
             }
         }
+        self.take(|n| n.id == id).1
+    }
+    /// The processes already reported for decoy `id`, without waiting: for an
+    /// event inside the grouping window, where a burst of events must not hold
+    /// the monitor up. A report that comes later is found by
+    /// [`Self::late_readers`].
+    fn ready_readers(&mut self, id: &str) -> Vec<Reader> {
+        self.poll();
+        self.take(|n| n.id == id).1
+    }
+    /// The reports for decoy `id` that no event claimed: those received before
+    /// `drained`, when the monitor last emptied inotify's queue. The kernel
+    /// queues an access for inotify before the helper can report it, so the
+    /// event each of them belongs to has been dealt with by now. Returns what
+    /// they say was done and by whom, leaving out reports that are not a touch
+    /// by themselves (the file was only opened or closed).
+    fn late_readers(&mut self, id: &str, drained: Instant) -> (u64, Vec<Reader>) {
+        self.take(|n| n.id == id && n.at < drained && n.mask & TOUCHED == 0);
+        let (mask, readers) = self.take(|n| n.id == id && n.at < drained);
+        (mask & TOUCHED, readers)
+    }
+    /// Removes the reports `which` picks and returns their events and their
+    /// processes, each process (PID and start time) once.
+    fn take(&mut self, which: impl Fn(&Named) -> bool) -> (u64, Vec<Reader>) {
+        let mut mask = 0;
         let mut out: Vec<Reader> = vec![];
-        self.readers.retain(|(_, i, r)| {
-            if i != id {
+        self.readers.retain(|n| {
+            if !which(n) {
                 return true;
             }
-            if !out.iter().any(|o| o.pid == r.pid) {
-                out.push(r.clone());
+            mask |= n.mask;
+            if !out
+                .iter()
+                .any(|o| (o.pid, o.start_time) == (n.reader.pid, n.reader.start_time))
+            {
+                out.push(n.reader.clone());
             }
             false
         });
-        out
+        (mask, out)
     }
-    /// Drops the reports for an access that was grouped with an earlier one, so
-    /// they are not taken for the readers of the next.
-    fn discard_readers(&mut self, id: &str) {
-        self.poll();
-        self.readers.retain(|(_, i, _)| i != id);
+}
+
+/// How long after a logged access further events for the decoy are grouped
+/// with it.
+const GROUPING: Duration = Duration::from_secs(3);
+
+/// What was logged for one decoy inside the grouping window. A burst of events
+/// from one access is logged once, but only an event that adds nothing is part
+/// of the burst: a process the logged accesses did not name is another access,
+/// however soon after the first it comes.
+#[derive(Default)]
+struct Logged {
+    /// When the latest access was logged.
+    at: Option<Instant>,
+    /// The readers named in logged accesses (PID and start time), and when.
+    readers: Vec<((u32, Option<u64>), Instant)>,
+    /// The latest access was Bigman's own test read and named no reader: the
+    /// helper's report for it, if it comes late, names Bigman.
+    unnamed_test: bool,
+}
+
+impl Logged {
+    /// True when an event by `readers` (none, when the helper named nobody) is
+    /// part of an access already logged: one was logged within [`GROUPING`],
+    /// and so was each of these readers.
+    fn covers(&self, readers: &[Reader]) -> bool {
+        self.covers_with(readers, Reader::bigman)
+    }
+    fn covers_with(&self, readers: &[Reader], bigman: impl Fn(&Reader) -> bool) -> bool {
+        self.at.is_some_and(|t| t.elapsed() < GROUPING)
+            && readers.iter().all(|r| {
+                (self.unnamed_test && bigman(r))
+                    || self
+                        .readers
+                        .iter()
+                        .any(|(k, t)| *k == (r.pid, r.start_time) && t.elapsed() < GROUPING)
+            })
+    }
+    /// Records an access logged at `now`.
+    fn add(&mut self, readers: &[Reader], self_test: bool, now: Instant) {
+        self.readers
+            .retain(|(_, t)| now.saturating_duration_since(*t) < GROUPING);
+        self.readers
+            .extend(readers.iter().map(|r| ((r.pid, r.start_time), now)));
+        self.at = Some(now);
+        self.unnamed_test = self_test && readers.is_empty();
     }
 }
 
@@ -688,7 +792,7 @@ fn monitor(
     let mut watcher = Watcher::new()?;
     let mut helper = HelperLink::new(commands.helper_socket.clone());
     let commands = std::sync::Arc::new(commands);
-    let mut last: HashMap<String, Instant> = HashMap::new();
+    let mut logged: HashMap<String, Logged> = HashMap::new();
     let mut responded: HashMap<String, Instant> = HashMap::new();
     // The decoys the previous pass knew. Events for one that is new this pass
     // are its own creation, queued before it was registered: not a touch.
@@ -746,6 +850,7 @@ fn monitor(
                 );
                 store.save(&r)?;
             }
+            let drained = Instant::now();
             for (path, mask) in watcher.events()? {
                 if mask & libc::IN_Q_OVERFLOW != 0 {
                     let mut r = Report::new("Monitor event loss", "inotify queue");
@@ -785,26 +890,46 @@ fn monitor(
                     {
                         continue;
                     }
-                    if last
-                        .get(&c.id)
-                        .is_some_and(|t| t.elapsed() < Duration::from_secs(3))
-                    {
-                        // Grouped with the access just logged. What belongs to
-                        // it is used up with it: a test read's marker and the
-                        // helper's reports must not attach to a later access.
-                        if mask & libc::IN_ACCESS != 0 {
-                            respond::drop_test_marker(store, &c.id);
-                        }
-                        helper.discard_readers(&c.id);
-                        continue;
-                    }
                     let kinds = event_kinds(mask);
-                    if kinds.is_empty() {
-                        continue;
-                    }
-                    last.insert(c.id.clone(), Instant::now());
-                    triggered(store, &commands, &mut helper, &mut responded, c, &kinds)?;
+                    let readers = match logged.get(&c.id).filter(|l| l.covers(&[])) {
+                        // Inside the grouping window of an access just logged.
+                        // The helper's reports are read before the event is
+                        // taken for part of that access: a process it did not
+                        // name is another access, logged and answered.
+                        Some(l) => {
+                            let readers = helper.ready_readers(&c.id);
+                            if kinds.is_empty() || l.covers(&readers) {
+                                // Grouped. What belongs to the logged access
+                                // is used up with it: a test read's marker and
+                                // these reports must not attach to a later one.
+                                if mask & libc::IN_ACCESS != 0 {
+                                    respond::drop_test_marker(store, &c.id);
+                                }
+                                continue;
+                            }
+                            readers
+                        }
+                        None if kinds.is_empty() => continue,
+                        None => helper.take_readers(&c.id),
+                    };
+                    let state = (store, &commands, &mut responded, &mut logged);
+                    triggered(state, c, &kinds, readers)?;
                 }
+            }
+            // A process the helper named only after its event was dealt with:
+            // the report came late, the kernel had merged two readers' events
+            // into one, or the decoy was reached by another name (a hard
+            // link), which the watch on its folder does not see.
+            for c in entries
+                .iter()
+                .filter(|c| known.contains(&c.id) && !decoy_gone(&c.path))
+            {
+                let (mask, readers) = helper.late_readers(&c.id, drained);
+                if readers.is_empty() || logged.get(&c.id).is_some_and(|l| l.covers(&readers)) {
+                    continue;
+                }
+                let state = (store, &commands, &mut responded, &mut logged);
+                triggered(state, c, &reported_kinds(mask), readers)?;
             }
             // A deleted decoy alerts once and leaves the list, so nothing about a
             // file that no longer exists can alert again.
@@ -888,17 +1013,24 @@ fn cooldown_keys(id: &str, readers: &[Reader]) -> Vec<String> {
         .collect()
 }
 
-/// One noticed access: log it, report it, run the decoy's responses in the
-/// background so the monitor keeps watching meanwhile, then notify.
+/// What every access is logged with: the store, the commands its responses
+/// run, when the responses last ran, and what was logged for each decoy.
+type AccessState<'a> = (
+    &'a Store,
+    &'a std::sync::Arc<respond::Commands>,
+    &'a mut HashMap<String, Instant>,
+    &'a mut HashMap<String, Logged>,
+);
+
+/// One noticed access by `readers` (none, when the helper named nobody): log
+/// it, report it, run the decoy's responses in the background so the monitor
+/// keeps watching meanwhile, then notify.
 fn triggered(
-    store: &Store,
-    commands: &std::sync::Arc<respond::Commands>,
-    helper: &mut HelperLink,
-    responded: &mut HashMap<String, Instant>,
+    (store, commands, responded, logged): AccessState,
     c: &Canary,
     kinds: &[&str],
+    readers: Vec<Reader>,
 ) -> Result<()> {
-    let readers = helper.take_readers(&c.id);
     let self_test = respond::take_self_test(store, &c.id, kinds, &readers);
     let routine = respond::routine_readers(&readers);
     let keys = cooldown_keys(&c.id, &readers);
@@ -930,6 +1062,10 @@ fn triggered(
     // Read before this access is recorded, and before a log-out could end the monitor.
     let logged_out = respond::logged_out_recently(store, &c.id);
     respond::record(store, &c.id, &entry)?;
+    logged
+        .entry(c.id.clone())
+        .or_default()
+        .add(&readers, self_test, Instant::now());
     let mut r = Report::new("Canary triggered", c.path.display());
     event_finding(&mut r, &c.id, kinds, &readers);
     if self_test {
@@ -939,7 +1075,7 @@ fn triggered(
     } else if let Some(why) = routine.as_ref().filter(|_| c.responses.any()) {
         r.details = format!("Responses not run. {why}.");
     }
-    r.coverage.push("Local events while monitor is running only; not access prevention or proof of exfiltration. Repeated events within three seconds are grouped. The decoy's access log records each access and what its responses did.".into());
+    r.coverage.push("Local events while monitor is running only; not access prevention or proof of exfiltration. Repeated events within three seconds are grouped, unless reader identification names a process the logged access did not. The decoy's access log records each access and what its responses did.".into());
     if readers.is_empty() {
         r.coverage.push("No reader identified: without the optional root helper, inotify cannot say which process did it.".into());
     }
@@ -994,6 +1130,252 @@ mod tests {
         // Another decoy has its own; with no reader named, only the decoy is known.
         assert_ne!(throwaway, cooldown_keys("e", &[reader(10, 1)]));
         assert_eq!(cooldown_keys("d", &[]), ["d"]);
+    }
+
+    #[test]
+    fn only_an_event_that_adds_nothing_is_grouped_with_a_logged_access() {
+        let reader = |pid, start| Reader {
+            pid,
+            start_time: Some(start),
+            ..Reader::default()
+        };
+        let nobody = |_: &Reader| false;
+        let now = Instant::now();
+        let mut l = Logged::default();
+        assert!(!l.covers_with(&[], nobody), "nothing is logged yet");
+        l.add(&[reader(10, 1)], false, now);
+        // More events of the same read: no reader named, or the same one.
+        assert!(l.covers_with(&[], nobody));
+        assert!(l.covers_with(&[reader(10, 1)], nobody));
+        // Another process, alone or beside the logged one, and a reused PID.
+        assert!(!l.covers_with(&[reader(11, 2)], nobody));
+        assert!(!l.covers_with(&[reader(10, 1), reader(11, 2)], nobody));
+        assert!(!l.covers_with(&[reader(10, 5)], nobody));
+        // Once it is logged too, both are part of what was logged.
+        l.add(&[reader(11, 2)], false, now);
+        assert!(l.covers_with(&[reader(10, 1), reader(11, 2)], nobody));
+
+        // Past the window nothing is grouped, and a reader logged before it
+        // is logged again even when another access was logged since.
+        let Some(before) = now.checked_sub(GROUPING + Duration::from_secs(1)) else {
+            return;
+        };
+        let mut l = Logged::default();
+        l.add(&[reader(10, 1)], false, before);
+        assert!(!l.covers_with(&[], nobody));
+        assert!(!l.covers_with(&[reader(10, 1)], nobody));
+        l.add(&[reader(11, 2)], false, now);
+        assert!(l.covers_with(&[reader(11, 2)], nobody));
+        assert!(!l.covers_with(&[reader(10, 1)], nobody));
+
+        // Bigman's own test read, logged before the helper named anyone: its
+        // late report names Bigman and is part of the test. Any other process
+        // is not, and a test that named its reader allows nobody else.
+        let bigman = |r: &Reader| r.pid == 10;
+        let mut t = Logged::default();
+        t.add(&[], true, now);
+        assert!(t.covers_with(&[reader(10, 1)], bigman));
+        assert!(!t.covers_with(&[reader(11, 2)], bigman));
+        let mut t = Logged::default();
+        t.add(&[reader(12, 3)], true, now);
+        assert!(!t.covers_with(&[reader(10, 1)], bigman));
+    }
+
+    #[test]
+    fn a_report_no_event_claimed_is_taken_once_its_event_was_dealt_with() {
+        let mut h = HelperLink::new("/nonexistent/helper.sock".into());
+        let report = |id: &str, mask, pid| Named {
+            at: Instant::now(),
+            id: id.into(),
+            mask,
+            reader: Reader {
+                pid,
+                start_time: Some(1),
+                ..Reader::default()
+            },
+        };
+        h.readers.push(report("d", libc::FAN_OPEN, 10));
+        h.readers.push(report("d", libc::FAN_ACCESS, 11));
+        h.readers
+            .push(report("d", libc::FAN_OPEN | libc::FAN_MODIFY, 12));
+        h.readers.push(report("d", libc::FAN_ACCESS, 11));
+        h.readers.push(report("e", libc::FAN_ACCESS, 13));
+        std::thread::sleep(Duration::from_millis(5));
+        let drained = Instant::now();
+        std::thread::sleep(Duration::from_millis(5));
+        h.readers.push(report("d", libc::FAN_ACCESS, 14));
+        let pids = |readers: &[Reader]| readers.iter().map(|r| r.pid).collect::<Vec<_>>();
+        // Opening the file is not a touch by itself, and each process is named once.
+        let (mask, readers) = h.late_readers("d", drained);
+        assert_eq!(pids(&readers), [11, 12]);
+        assert_eq!(reported_kinds(mask), ["content read", "content changed"]);
+        // The other decoy's report and the one whose event may still come stay.
+        assert_eq!(h.readers.len(), 2);
+        assert_eq!(pids(&h.late_readers("d", drained).1), [] as [u32; 0]);
+        assert_eq!(pids(&h.ready_readers("d")), [14]);
+        assert_eq!(pids(&h.take_readers("e")), [13]);
+    }
+
+    #[test]
+    fn a_reader_the_logged_access_did_not_name_is_logged_and_answered() {
+        use bigman_canary_helper::{ClientMessage, HelperMessage};
+        use std::os::unix::{fs::PermissionsExt, net::UnixListener};
+        use std::sync::{Arc, Mutex};
+        let d = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(d.path().join("state"))).unwrap();
+        let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let sockets = tempfile::tempdir_in(runtime).unwrap();
+        let socket = sockets.path().join("h.sock");
+        // A helper that watches whatever it is asked to and names whoever the
+        // test tells it to, so the readers and their timing are the test's.
+        let listener = UnixListener::bind(&socket).unwrap();
+        let (connected, connection) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let writer = Arc::new(Mutex::new(stream.try_clone().unwrap()));
+                let _ = connected.send(writer.clone());
+                std::thread::spawn(move || {
+                    let mut input = std::io::BufReader::new(stream);
+                    while let Ok(Some(ClientMessage::Watch { files })) =
+                        bigman_canary_helper::receive(&mut input)
+                    {
+                        let reply = HelperMessage::Watching {
+                            ids: files.into_iter().map(|f| f.id).collect(),
+                            errors: vec![],
+                        };
+                        if bigman_canary_helper::send(&mut *writer.lock().unwrap(), &reply).is_err()
+                        {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        let calls = d.path().join("calls");
+        let fake = |name: &str| {
+            let p = d.path().join(name);
+            fs::write(
+                &p,
+                format!(
+                    "#!/bin/sh\necho \"{name} $BIGMAN_READER_PID\" >> {}\n",
+                    calls.display()
+                ),
+            )
+            .unwrap();
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o700)).unwrap();
+            p
+        };
+        let commands = respond::Commands {
+            loginctl: fake("loginctl"),
+            nmcli: fake("nmcli"),
+            proc: "/proc".into(),
+            helper_socket: socket,
+            script_timeout: 5,
+        };
+        // Only a script: nothing here locks, logs out or kills.
+        let c = create_with(
+            &store,
+            &d.path().join("decoy.env"),
+            None,
+            Responses {
+                script: Some(fake("script")),
+                ..Responses::default()
+            },
+        )
+        .unwrap();
+        let stop = runner::cancel();
+        let monitor = {
+            let (store, stop) = (store.clone(), stop.clone());
+            std::thread::spawn(move || watch_with(&store, &stop, commands))
+        };
+        let helper = connection
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the monitor connects to the helper");
+        wait_for(|| {
+            setup::health(&store)
+                .filter(|h| h.watched_ids.contains(&c.id) && h.helper.watched_ids.contains(&c.id))
+        });
+        let name = |mask: u64, reader: bigman_canary_helper::Reader| {
+            let event = HelperMessage::Event {
+                id: c.id.clone(),
+                mask,
+                reader: Some(reader),
+            };
+            bigman_canary_helper::send(&mut *helper.lock().unwrap(), &event).unwrap();
+        };
+        let entry_by = |pid: u32| {
+            respond::log(&store, &c.id)
+                .unwrap()
+                .into_iter()
+                .find(|a| a.readers.iter().any(|r| r.pid == pid))
+        };
+        // No process has a PID above the kernel's limit of 4194304.
+        let stranger = |pid: u32| bigman_canary_helper::Reader {
+            pid,
+            uid: Some(unsafe { libc::getuid() }),
+            name: "stealer".into(),
+            exe: Some("/home/u/.cache/stealer".into()),
+            start_time: Some(7),
+            user_code: Some(vec!["it runs a file of yours".into()]),
+            ..Default::default()
+        };
+
+        // A routine reader first: the monitoring process itself.
+        let me = std::process::id();
+        name(
+            libc::FAN_ACCESS,
+            bigman_canary_helper::Reader {
+                pid: me,
+                name: "bigmand".into(),
+                start_time: bigman_canary_helper::reader::start_time(Path::new("/proc"), me),
+                ..Default::default()
+            },
+        );
+        fs::read(&c.path).unwrap();
+        let routine = wait_for(|| entry_by(me));
+        assert!(
+            routine
+                .skipped
+                .as_deref()
+                .is_some_and(|s| s.contains("Bigman itself")),
+            "{routine:?}"
+        );
+        assert!(routine.outcomes.is_empty());
+
+        // Another process reads the decoy at once, well inside the three
+        // seconds in which events are grouped with that access. It is not
+        // part of it: it is logged, and the responses run for it.
+        name(libc::FAN_ACCESS, stranger(5_000_001));
+        fs::read(&c.path).unwrap();
+        let second = wait_for(|| entry_by(5_000_001).filter(|a| a.outcomes.len() == 1));
+        assert_eq!(second.kinds, ["content read"]);
+        assert!(!second.self_test && second.skipped.is_none(), "{second:?}");
+        assert!(second.outcomes[0].ok, "{second:?}");
+        assert_ne!(second.id, routine.id);
+
+        // A process named with no event of its own left to match (the report
+        // came after its event was grouped, or the read was through a hard
+        // link) is an access too.
+        name(libc::FAN_ACCESS | libc::FAN_OPEN, stranger(5_000_002));
+        let late = wait_for(|| entry_by(5_000_002).filter(|a| a.outcomes.len() == 1));
+        assert_eq!(late.kinds, ["content read"]);
+        assert!(late.outcomes[0].ok, "{late:?}");
+
+        // Opening the decoy without reading it is not an access.
+        name(libc::FAN_OPEN, stranger(5_000_003));
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(entry_by(5_000_003).is_none());
+        assert_eq!(
+            fs::read_to_string(&calls)
+                .unwrap()
+                .lines()
+                .collect::<Vec<_>>(),
+            ["script 5000001", "script 5000002"]
+        );
+        stop.store(true, Ordering::Relaxed);
+        monitor.join().unwrap().unwrap();
     }
 
     fn wait_for<T>(mut f: impl FnMut() -> Option<T>) -> T {
