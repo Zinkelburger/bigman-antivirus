@@ -190,6 +190,10 @@ class Box:
     def refusals(self):
         r = self.admin('no-such-operation')
         self.record('unknown operation refused', r['outcome'] == 'refused' and r['_code'] == 1, r.get('error'))
+        # A period after a real name matches no action's argv1, so pkexec would
+        # run it under its generic action: it must not be the operation.
+        r = self.admin('llmnr-off.')
+        self.record('a real name with a trailing period refused', r['outcome'] == 'refused' and r['_code'] == 1 and not r.get('steps'), r.get('error'))
         r = self.admin('service-on.sshd', '--enable', 'evil.service')
         self.record('a unit outside the service table refused', r['outcome'] == 'refused' and 'not one of' in r.get('error', ''), r.get('error'))
         r = self.admin('zone-close', 'public', '/etc/shadow')

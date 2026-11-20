@@ -336,7 +336,23 @@ impl Op {
     }
 
     /// The operation named by `argv` (the name, then its values), or why not.
+    ///
+    /// The name must be the operation's own, to the letter. pkexec picks the
+    /// polkit action by comparing the first argument with each action's
+    /// `exec.argv1`, so any other spelling that still named an operation
+    /// ("helper-on." with a trailing period) would run it under pkexec's
+    /// generic action, past an organization's rule on the operation's own.
     pub fn parse(argv: &[String]) -> Result<Op, String> {
+        let op = Self::parse_loosely(argv)?;
+        match argv.first() {
+            Some(name) if *name == op.name() => Ok(op),
+            Some(name) => Err(format!("{name} is not an operation of {PACKAGED_PATH}")),
+            None => Err("No operation was named".into()),
+        }
+    }
+
+    /// [`Op::parse`] before the name is held to its exact spelling.
+    fn parse_loosely(argv: &[String]) -> Result<Op, String> {
         let Some((name, rest)) = argv.split_first() else {
             return Err("No operation was named".into());
         };
@@ -751,8 +767,36 @@ mod tests {
             &["--explain"],
             &["/bin/sh"],
             &["helper-on", "--enable", "x"],
+            // Another spelling of a real name matches no action's argv1, so
+            // pkexec would run it under its generic action.
+            &["zone-close.", "public", "1025-65535/tcp"],
+            &["zone-reopen.", "public", "1025-65535/tcp"],
+            &["llmnr-off."],
+            &["llmnr-on."],
+            &["docker-leave."],
+            &["docker-join."],
+            &["journal-join."],
+            &["journal-leave."],
+            &["hook-install."],
+            &["hook-remove."],
+            &["helper-on."],
+            &["helper-off."],
+            &["lock-allow."],
+            &["service-off.sshd."],
+            &["Helper-on"],
+            &["helper-on "],
         ] {
             assert!(Op::parse(&argv(bad)).is_err(), "{bad:?}");
+        }
+        // Every operation without a target, with a period after its name: the
+        // same refusal an unknown name gets, and never the operation.
+        for a in actions().iter().filter(|a| !a.name.contains('.')) {
+            let mut dotted = vec![format!("{}.", a.name)];
+            if a.name.starts_with("zone-") {
+                dotted.extend(["public".to_string(), "1025-65535/tcp".into()]);
+            }
+            let why = Op::parse(&dotted).unwrap_err();
+            assert!(why.contains("is not an operation"), "{dotted:?}: {why}");
         }
         let many: Vec<String> = std::iter::once("zone-close".to_string())
             .chain(std::iter::once("public".into()))
