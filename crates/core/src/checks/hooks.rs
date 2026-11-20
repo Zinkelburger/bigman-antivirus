@@ -200,15 +200,18 @@ mod tests {
         let exe = Path::new("/usr/bin/bigman");
         let dnf = hook_file(Manager::Dnf, exe);
         assert!(dnf.contains("pre_transaction:*:in::/usr/bin/bigman receipt --stage ${pkg.full_nevra} ${pkg.repo_id} ${pkg.location} ${pkg.action}"));
+        // Each preview command first checks that the program can be run, so
+        // a missing bigman does not stop the transaction (bigman_admin::hook).
         assert!(dnf.contains(
-            "pre_transaction:::raise_error=1:/usr/bin/bigman receipt --preview --manager dnf"
+            "pre_transaction:::raise_error=1:/usr/bin/sh -c if\\ [\\ -x\\ /usr/bin/bigman\\ ];\\ then\\ exec\\ /usr/bin/bigman\\ receipt\\ --preview\\ --manager\\ dnf;\\ fi"
         ));
         assert!(hook_file(Manager::Apt, exe).contains(
-            "DPkg::Pre-Install-Pkgs { \"/usr/bin/bigman receipt --preview --manager apt\"; };"
+            "DPkg::Pre-Install-Pkgs { \"if [ -x /usr/bin/bigman ]; then /usr/bin/bigman receipt --preview --manager apt; fi\"; };"
         ));
         let pacman = hook_file(Manager::Pacman, exe);
         assert!(
             pacman.contains("When = PreTransaction")
+                && pacman.contains("Exec = /bin/sh -c 'if [ -x /usr/bin/bigman ]; then exec /usr/bin/bigman receipt --preview --manager pacman; fi'")
                 && pacman.contains("NeedsTargets")
                 && pacman.contains("AbortOnFail")
         );

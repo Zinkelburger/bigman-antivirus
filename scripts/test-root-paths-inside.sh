@@ -759,7 +759,8 @@ root_runs() { # USER ACTION_JSON: the preview's "Command line", run as root; pri
 report=$(root_runs alice '{"kind":"receipt_hook","remove":false}')
 check "the entry point added the hook" grep -Eq '"outcome": ?"done"' <<< "$report"
 hook_path=$hook
-check "the hook file is in place as Setup writes it" grep -q '/usr/bin/bigman receipt --preview' "$hook_path"
+# dnf's actions format writes the spaces of a shell command with a backslash.
+check "the hook file is in place as Setup writes it" grep -q '/usr/bin/bigman.\{1,2\}receipt.\{1,2\}--preview' "$hook_path"
 info "hook: $(tr '\n' ' ' < "$hook_path")"
 transaction() { # WHAT EXPECT(0|fail) COMMAND...
   local what=$1 expect=$2 out code
@@ -772,6 +773,13 @@ transaction() { # WHAT EXPECT(0|fail) COMMAND...
   if [[ $expect == 0 ]]; then check "$what: the transaction went ahead" test $code = 0; else check "$what: the transaction was stopped" test $code != 0; fi
 }
 transaction "root, no account asked" 0 tx_install
+# A bigman that cannot be run (deleted by hand, or not executable) must not
+# stop transactions, the removal of Bigman's own package among them: the hook
+# checks for it first.
+bigman_mode=$(stat -c %a /usr/bin/bigman)
+chmod a-x /usr/bin/bigman
+transaction "the hook's /usr/bin/bigman is not executable" 0 tx_install
+chmod "$bigman_mode" /usr/bin/bigman
 transaction "root with HOME unset" 0 env -u HOME bash -c "$(declare -f tx_install); dummy=$dummy; tx_install"
 transaction "a timer-like system service (no HOME, no login)" 0 systemd-run --wait --pipe --quiet --collect -- bash -c "$(declare -f tx_install); dummy=$dummy; tx_install"
 ustl alice stop bigmand.service
