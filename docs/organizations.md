@@ -28,7 +28,7 @@ dnf install -y ./bigman-VERSION-1.x86_64.rpm                      # Fedora
 pacman -U --noconfirm bigman-bin-VERSION-1-x86_64.pkg.tar.zst     # Arch, built with makepkg from the release's PKGBUILD
 ```
 
-The system package matters: it puts `bigmand` at `/usr/bin/bigmand`, a path the employee cannot write, which is what lets a collector tell records from the real daemon apart from ones the employee forged (journald's `_EXE` field; see [export.md](export.md#system-journal-recommended)). A copy built or unpacked under `~/.local` has an `_EXE` the employee controls.
+The system package matters: it puts `bigmand` at `/usr/bin/bigmand`, a path the employee cannot write, which is what lets a collector tell records that program wrote apart from journal entries the employee forged (journald's `_EXE` field; see [export.md](export.md#system-journal-recommended)). `_EXE` names the program, not which of its instances wrote: the employee can start `/usr/bin/bigmand` themselves with a data folder of their choosing (`bigmand --state DIR`), and that instance's records carry the same `_EXE` and `_UID`, with a `store_id` of their own. A copy built or unpacked under `~/.local` has an `_EXE` the employee controls.
 
 Installing changes nothing for anyone at login. Besides the programs, the package installs, all disabled:
 
@@ -142,7 +142,7 @@ It also leaves every change an administrator approved from Hardening as it is, b
 
 ### Checked in containers, and what needs a real computer
 
-This is the one list of what was checked as real root and what still needs a real computer. Two container tests run the package's root side; both use rootless Podman with systemd as PID 1 and change nothing on the host ([releasing.md](releasing.md#building-packages-locally), [development.md](development.md)):
+This is the one list of what was checked as real root and what still needs a real computer. Two container tests run the package's root side, each in containers with systemd as PID 1. Run on a computer of yours they use rootless Podman and change nothing on the host. The release workflow runs the first of them with rootful Podman (`PODMAN="sudo podman"`), on a runner that is thrown away afterwards, and does not run the second ([releasing.md](releasing.md#building-packages-locally), [development.md](development.md)):
 
 - `scripts/test-root-paths.sh DIST` installs the built packages on Debian 12, Ubuntu 22.04 and 24.04, Fedora 44 and Arch, with a journal, a login through logind and no network, and runs every step above: install, upgrade from an older Bigman (with `--old`), `systemctl --global enable` and a preset, a login starting `bigmand` from `/usr/bin` as that account, a change made as root from that `bigmand` through `/usr/libexec/bigman/bigman-admin`, approved with polkit's text agent, the policy file and each way it is refused, the journal sink (trusted fields, a forged entry, size and rate limits) and the file sink, the receipt hook in real apt, dnf and pacman transactions, the canary helper, removal keeping the file of a hardening setting and leaving no other file named bigman behind, and the release tarball's `install.sh` as root installing the entry point and its policy and `--uninstall` removing them.
 - `tests/admin_containers.py` runs every `bigman-admin` operation as root on Fedora 44, Debian trixie and Arch: the system before and after, that the run did exactly the steps the explanation reported, each undo and refusal, which polkit action and message pkexec shows to an ordinary user with polkit's text agent, a wrong password, the generic fallback, systemd's own prompt for Start it again, and `bigman harden` previewing and applying through pkexec.
@@ -165,7 +165,13 @@ A container cannot show the following. On a computer with the package installed,
 
 ## What an administrator approves
 
-Every change Bigman makes as root goes through one program the package installs, `/usr/libexec/bigman/bigman-admin`, owned by root. It has a closed set of operations, and each operation is its own polkit action with its own message, from the policy file the package installs as `/usr/share/polkit-1/actions/org.bigman.admin.policy`. When an employee asks Bigman to turn off the SSH server, the password dialog says "Bigman asks to turn off the SSH server (sshd.service, sshd.socket, ssh.service or ssh.socket) on this computer and keep it from starting at boot. Nobody can log in to this computer from another one with ssh until it is turned on again." The program takes only an operation name and values checked against what that operation could have replaced, reads the system's state itself, and prints what it did; `bigman-admin --list` prints every operation with its action ID and message, and `bigman-admin --explain OPERATION` shows the exact commands without changing anything.
+Every change to the computer that Bigman asks an administrator to approve goes through one program the package installs, `/usr/libexec/bigman/bigman-admin`, owned by root. Three other things run as root, or ask for an administrator's password, without going through it:
+
+- The canary helper, once an administrator has turned it on, is a root service of its own. It runs `usermod` to lock the account of someone who asked for that and was allowed to ([canaries.md](canaries.md#reader-identification-optional-needs-root)).
+- The package-manager hook, once an administrator has added it, has the package manager run `/usr/bin/bigman receipt` as root before each transaction.
+- **Start it again**, for a program that ran inside a system service, runs `systemctl start -- UNIT`. systemd asks polkit itself, under its own action `org.freedesktop.systemd1.manage-units` and with its own message ([features.md](features.md)).
+
+`bigman-admin` has a closed set of operations, and each operation is its own polkit action with its own message, from the policy file the package installs as `/usr/share/polkit-1/actions/org.bigman.admin.policy`. When an employee asks Bigman to turn off the SSH server, the password dialog says "Bigman asks to turn off the SSH server (sshd.service, sshd.socket, ssh.service or ssh.socket) on this computer and keep it from starting at boot. Nobody can log in to this computer from another one with ssh until it is turned on again." The program takes only an operation name and values checked against what that operation could have replaced, reads the system's state itself, and prints what it did; `bigman-admin --list` prints every operation with its action ID and message, and `bigman-admin --explain OPERATION` shows the exact commands without changing anything.
 
 The action IDs are stable: `org.bigman.admin.` followed by the operation name.
 
@@ -315,7 +321,7 @@ The employee's own choice for a locked setting is kept. If the policy goes away 
 
 ## Choosing the sink
 
-Use the journal (`export.journald = true`). journald stamps the sending process's `_UID` and `_EXE` itself and the employee cannot change or delete entries, so a collector that filters on `_EXE=/usr/bin/bigmand` gets records only the real daemon wrote. The file sink is for collectors that cannot read the journal: the employee can edit or delete the file, and a Wazuh agent skips what is already in a file it finds for the first time. Details are in [export.md](export.md#sinks).
+Use the journal (`export.journald = true`). journald stamps the sending process's `_UID` and `_EXE` itself and the employee cannot change or delete entries, so a collector that filters on `_EXE=/usr/bin/bigmand` gets only records that program wrote, and no forged journal entry. That is as far as the field goes: it does not say which data folder the program was started with, and the employee can run a second `bigmand --state DIR` whose records have the same `_EXE` and `_UID`. Its records carry a different `store_id`, which is what a collector has to tell the two apart ([export.md](export.md#system-journal-recommended)). The file sink is for collectors that cannot read the journal: the employee can edit or delete the file, and a Wazuh agent skips what is already in a file it finds for the first time. Details are in [export.md](export.md#sinks).
 
 The Wazuh pack (rules, agent configuration and a missing-heartbeat check) is in [integrations/wazuh/](../integrations/wazuh/README.md); its README covers installation on the manager and agents.
 

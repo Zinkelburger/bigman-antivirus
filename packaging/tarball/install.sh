@@ -84,7 +84,7 @@ fi
 for bin in bigman bigmand bigman-app bigman-canary-helper; do
   install -Dm755 "$here/bin/$bin" "$prefix/bin/$bin"
 done
-# The administrator entry point every root change goes through, at the path its
+# The administrator entry point that changes approved by an administrator go through, at the path its
 # polkit policy names. Without it (a personal install), a change of one command
 # runs through pkexec and polkit's generic dialog, and one of several steps is
 # shown as commands to run with sudo.
