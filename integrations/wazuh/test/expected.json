@@ -46,7 +46,7 @@
   "94499280517b513105d49e38497f0a6d:1000:9f3c2a7d51e04b86:policy_changed:41": {"rule": 117323, "level": 8, "case": "policy_changed: a test policy path"},
   "94499280517b513105d49e38497f0a6d:1000:9f3c2a7d51e04b86:policy_changed:42": {"rule": 117324, "level": 5, "case": "policy_changed: a value refused (policy_invalid)"},
   "94499280517b513105d49e38497f0a6d:1000:9f3c2a7d51e04b86:policy_changed:43": {"rule": 117321, "level": 5, "site": {"rule": 117327, "level": 8}, "case": "policy_changed: another policy that locks less"},
-  "94499280517b513105d49e38497f0a6d:1000:9f3c2a7d51e04b86:item_closed:44": {"rule": 117392, "level": 8, "case": "item_closed by user, High item, marked as known"},
+  "94499280517b513105d49e38497f0a6d:1000:9f3c2a7d51e04b86:item_closed:44": {"rule": 117392, "level": 8, "case": "item_closed by user, High item, recognised"},
   "94499280517b513105d49e38497f0a6d:1000:9f3c2a7d51e04b86:item_closed:45": {"rule": 117393, "level": 3, "case": "item_closed by user, High item, quarantined"},
   "94499280517b513105d49e38497f0a6d:1000:9f3c2a7d51e04b86:item_closed:46": {"rule": 117390, "level": 3, "case": "item_closed by Bigman, no longer applies"},
   "94499280517b513105d49e38497f0a6d:1000:9f3c2a7d51e04b86:item_closed:47": {"rule": 117391, "level": 5, "case": "item_closed by user, no rule or severity known"},

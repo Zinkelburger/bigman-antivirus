@@ -5,7 +5,7 @@ import type { Severity } from "./Severity";
 import type { Standing } from "./Standing";
 
 /**
- * One observed thing, with its standing against what you marked as known.
+ * One observed thing, with its standing against what you said you recognise.
  */
 export type RunningItem = { section: Section, 
 /**
@@ -17,10 +17,10 @@ key: string, rule: string, severity: Severity, title: string, evidence: string, 
  */
 command: string | null, facts: Array<Fact>, standing: Standing, 
 /**
- * When you marked it as known.
+ * When you said you recognise it.
  */
 known_at: number | null, 
 /**
- * What differs from the version you marked.
+ * What differs from the version you recognised.
  */
 changed: Array<string>, };

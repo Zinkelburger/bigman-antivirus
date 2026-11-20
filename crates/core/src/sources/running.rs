@@ -19,7 +19,7 @@ const LISTED: &str = "running.listed";
 /// credential folder. A row is posted when a check finds it and the check
 /// before did not: once while it stays, and again if it goes away and comes
 /// back, which opens its entry again even after you marked it as reviewed.
-/// Rows you marked as known are posted when they change. Info rows stay in
+/// Rows you recognise are posted when they change. Info rows stay in
 /// the Running system view. The list is saved whenever any row changes, the
 /// first check included, so the view never waits for a button press.
 pub struct Running {
@@ -59,7 +59,7 @@ pub fn observation(at: u64, item: &RunningItem, report: &Report) -> Observation 
         rule: Some(item.rule.clone()),
         severity: item.severity,
         summary: if item.standing == Standing::Changed {
-            format!("{} (changed since you marked it as known)", item.title)
+            format!("{} (changed since you recognised it)", item.title)
         } else {
             item.title.clone()
         },

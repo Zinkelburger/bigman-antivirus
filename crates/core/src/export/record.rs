@@ -819,9 +819,9 @@ impl Record {
 /// lower-cased; a test keeps the two the same.
 fn verb_words(verb: Verb) -> &'static str {
     match verb {
-        Verb::MarkKnown => "marked as known",
-        Verb::Approve => "marked as known",
-        Verb::AcceptBaseline => "marked the startup files as known",
+        Verb::MarkKnown => "recognised",
+        Verb::Approve => "recognised",
+        Verb::AcceptBaseline => "recognised the startup files",
         Verb::LeaveAsIs => "left as it is",
         Verb::Harden => "made the suggested change",
         Verb::Quarantine => "quarantined every flagged file",
@@ -829,9 +829,9 @@ fn verb_words(verb: Verb) -> &'static str {
         Verb::NoLongerApplies => "no longer applies",
         Verb::Seen => "marked as seen, before this version",
         Verb::CarriedOver => "decided before this version",
-        Verb::TakeBackMark => "took back the mark",
-        Verb::TakeBackApproval => "took back the mark",
-        Verb::RestoreBaseline => "took back the mark on the startup files",
+        Verb::TakeBackMark => "took back Recognised",
+        Verb::TakeBackApproval => "took back Recognised",
+        Verb::RestoreBaseline => "took back Recognised on the startup files",
         Verb::SuggestAgain => "took back Leave as it is",
         Verb::UndoHardening => "undid the change",
         Verb::Restore => "restored a quarantined file",
@@ -1689,7 +1689,7 @@ mod tests {
         assert_eq!(r.kind, Kind::ItemReopened);
         assert_eq!(
             r.summary.as_deref(),
-            Some("Reopened by alice, took back the mark: A file arrived in Downloads")
+            Some("Reopened by alice, took back Recognised: A file arrived in Downloads")
         );
         assert_eq!(Record::from_line(&r.to_line()).unwrap(), r);
     }

@@ -30,7 +30,7 @@ login: LoginServices,
  */
 clamav: boolean, signatures: SignatureState | null, 
 /**
- * When the startup files were last marked as known (the baseline written).
+ * When you last said you recognise the startup files (the baseline written).
  */
 baseline: number | null, 
 /**

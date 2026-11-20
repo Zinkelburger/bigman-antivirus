@@ -486,7 +486,7 @@ pub const IN_EACH_HEARTBEAT: &str = "That Bigman is running and for how long, wh
 /// What records can contain, in a sentence, with and without evidence.
 pub fn contents(evidence: EvidenceMode) -> &'static str {
     match evidence {
-        EvidenceMode::Full => "Records can contain file paths (and so user and project names), file hashes, program names and command lines, network and web addresses, package names and, in the evidence, the lines of scripts, launchers and configuration files Bigman flagged. Passwords, tokens and keys Bigman recognizes are replaced by a marker first.",
+        EvidenceMode::Full => "Records can contain file paths (and so user and project names), file hashes, program names and command lines, network and web addresses, package names and, in the evidence, the lines of scripts, launchers and configuration files Bigman flagged. Passwords, tokens and keys Bigman recognises are replaced by a marker first.",
         EvidenceMode::None => "Records can contain file paths (and so user and project names), program names, network and web addresses and package names in their one-line summaries; evidence is left out.",
     }
 }

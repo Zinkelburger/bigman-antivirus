@@ -226,7 +226,7 @@ def build():
          managed=True, policy_sha256=OTHER_POLICY)
     # item_closed: by the user, High and Review, a fix, no severity; by Bigman
     item = {k: closed[k] for k in ("source", "rule", "severity", "key", "by", "verb", "through_event_id")}
-    life(closed, "2026-11-19T14:24:01Z", "Closed by alice, marked as known: A new SSH key can log in to your account: ci@build-7",
+    life(closed, "2026-11-19T14:24:01Z", "Closed by alice, recognised: A new SSH key can log in to your account: ci@build-7",
          **dict(item, source="ssh", rule="ssh.key.added", severity="high", key="ssh:key:SHA256:9f3c",
                 verb="mark_known", through_event_id=4823))
     life(closed, "2026-11-19T14:24:02Z", "Closed by alice, quarantined: Inspected invoice.pdf.desktop: a program launcher is made to look like a file",
@@ -235,11 +235,11 @@ def build():
     life(closed, "2026-11-19T14:24:03Z", "Closed by Bigman, no longer applies: The container API is open on the network: dockerd on 0.0.0.0:2375",
          **dict(item, source="listener", rule="net.listener.docker_api", severity="high",
                 key="listener:0.0.0.0:2375", by="bigmand", verb="no_longer_applies", through_event_id=4827))
-    unknown_sev = life(closed, "2026-11-19T14:24:04Z", "Closed by alice, approved: an item from before ratings were recorded",
+    unknown_sev = life(closed, "2026-11-19T14:24:04Z", "Closed by alice, recognised: an item from before ratings were recorded",
                        **dict(item, source="skill", key="skill:claude:/home/alice/.claude/skills/old",
                               verb="approve", through_event_id=4700))
     del unknown_sev["rule"], unknown_sev["severity"]
-    life(reopened, "2026-11-19T14:24:05Z", "Reopened by alice, mark taken back: A new SSH key can log in to your account: ci@build-7",
+    life(reopened, "2026-11-19T14:24:05Z", "Reopened by alice, took back Recognised: A new SSH key can log in to your account: ci@build-7",
          **dict(item, source="ssh", rule="ssh.key.added", severity="high", key="ssh:key:SHA256:9f3c",
                 verb="take_back_mark", through_event_id=4823))
     # Records the pack must keep visible although it cannot place them.

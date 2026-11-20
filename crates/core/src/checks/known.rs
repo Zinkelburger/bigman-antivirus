@@ -1,8 +1,8 @@
-//! Things you marked as known. One record per key, pinned to what the thing
-//! was when you marked it, so the same name with different contents is not the
-//! thing you marked: it comes back as changed, with what differs.
+//! Things you said you recognise. One record per key, pinned to what the thing
+//! was when you said so, so the same name with different contents is not the
+//! thing you recognised: it comes back as changed, with what differs.
 //!
-//! Marking records what you saw; it is not a judgement that the thing is harmless.
+//! The record is of what you saw; it is not a judgement that the thing is harmless.
 use crate::{model::now, store::Store};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -63,16 +63,16 @@ pub struct Known {
 
 pub type KnownMap = BTreeMap<String, Known>;
 
-/// How a row compares with what you marked.
+/// How a row compares with what you recognised.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(export)]
 pub enum Standing {
-    /// Different from the version you marked as known.
+    /// Different from the version you recognised.
     Changed,
-    /// Not marked.
+    /// Not recognised yet.
     New,
-    /// Exactly what you marked as known.
+    /// Exactly what you recognised.
     Known,
 }
 
@@ -83,7 +83,7 @@ pub fn load(store: &Store) -> Result<KnownMap> {
     store.read(FILE)
 }
 
-/// A row's standing, when it was marked, and which pinned facts differ now.
+/// A row's standing, when you recognised it, and which pinned facts differ now.
 pub fn standing(map: &KnownMap, key: &str, facts: &[Fact]) -> (Standing, Option<u64>, Vec<String>) {
     let Some(k) = map.get(key) else {
         return (Standing::New, None, vec![]);
@@ -136,7 +136,7 @@ fn list_change(old: &str, new: &str) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("; "))
 }
 
-/// Records a row as known, keeping the record it replaces for Undo.
+/// Records a row as one you recognise, keeping the record it replaces for Take back.
 pub fn mark(store: &Store, key: &str, title: &str, facts: &[Fact]) -> Result<()> {
     let _lock = store.lock(LOCK)?;
     let mut all = load(store)?;
@@ -157,12 +157,14 @@ pub fn mark(store: &Store, key: &str, title: &str, facts: &[Fact]) -> Result<()>
     store.write(FILE, &all)
 }
 
-/// Takes a mark back, restoring the one it replaced. Returns the title and
-/// whether an earlier mark came back.
+/// Takes that back, restoring the record it replaced. Returns the title and
+/// whether an earlier record came back.
 pub fn forget(store: &Store, key: &str) -> Result<(String, bool)> {
     let _lock = store.lock(LOCK)?;
     let mut all = load(store)?;
-    let k = all.remove(key).context("That is not marked as known")?;
+    let k = all
+        .remove(key)
+        .context("That is not recorded as recognised")?;
     let restored = k.previous.is_some();
     if let Some(p) = k.previous {
         all.insert(key.to_string(), *p);

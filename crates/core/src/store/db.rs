@@ -667,7 +667,7 @@ impl Db {
         Ok(known(rows)?)
     }
 
-    /// The newest closings and reopenings first, for Protect > Decisions.
+    /// The newest closings and reopenings first, for Activity › Decisions.
     pub fn recent_closings(&self, limit: u32) -> Result<Vec<Closing>> {
         let conn = self.lock();
         let mut stmt = conn.prepare(&format!(

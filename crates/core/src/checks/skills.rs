@@ -1,8 +1,8 @@
 //! Skills and plugins for AI coding tools (Claude Code, OpenCode, Codex): what
 //! each one runs without the model deciding to, what it pre-approves, and wording
 //! and code that malicious skills have used, read as data and never run. The
-//! inventory lists every installed skill and plugin; you approve the exact
-//! version you read, and a later change to any of its files is reported.
+//! inventory lists every installed skill and plugin; you say you recognise the
+//! exact version you read, and a later change to any of its files is reported.
 //!
 //! The instructions themselves are not judged. A skill that talks the agent into
 //! something harmful in plain words is beyond fixed rules; the coverage says so.
@@ -107,11 +107,11 @@ impl Kind {
 #[serde(rename_all = "snake_case")]
 #[ts(export, rename = "SkillStatus")]
 pub enum Status {
-    /// A file changed since you approved it.
+    /// A file changed since you recognised it.
     Changed,
-    /// Never approved.
+    /// Not recognised yet.
     Unreviewed,
-    /// Exactly the version you approved.
+    /// Exactly the version you recognised.
     Approved,
 }
 
@@ -154,7 +154,7 @@ pub struct SkillItem {
     /// Findings, with evidence relative to `root`.
     pub findings: Vec<Finding>,
     pub status: Status,
-    /// Files added, removed or changed since the approval.
+    /// Files added, removed or changed since you recognised it.
     pub changed: Vec<String>,
     #[ts(type = "number | null")]
     pub approved_at: Option<u64>,
@@ -1598,10 +1598,10 @@ pub fn item(unit: &Unit) -> SkillItem {
     }
 }
 
-/// What an approval is filed under. Installed plugins (whose folders are named
+/// What the record that you recognise one is filed under. Installed plugins (whose folders are named
 /// after their version) and npm plugins (whose code may not be cached yet) go
 /// by the tool and the name they are installed under, so an update shows as a
-/// change to what you approved, not as something new. Everything else goes by
+/// change to what you recognised, not as something new. Everything else goes by
 /// its folder or file.
 fn key(unit: &Unit, root: &Path) -> String {
     let tool = unit.tools.first().map_or("", |t| t.label());
@@ -2073,7 +2073,7 @@ pub fn discover(p: &Places) -> Vec<Unit> {
 
 // --- Approvals ------------------------------------------------------------------------
 
-/// The version of a skill or plugin you approved, with each file's hash so a
+/// The version of a skill or plugin you recognised, with each file's hash so a
 /// later change can name the files.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Approval {
@@ -2180,7 +2180,7 @@ pub fn report(items: &[SkillItem], claude_shell_off: Option<bool>) -> Report {
         checked.join(", ")
     });
     r.coverage.push("Reads Claude Code, OpenCode and Codex skills, commands, subagents and plugins as data, from your home folder and /etc/codex/skills. Reports what runs without the model deciding to (shell commands in skills, hooks, MCP and language servers, monitors, programs on the agent's PATH, OpenCode code), pre-approved tools, and wording and code that malicious skills have used. Nothing is run.".into());
-    r.coverage.push("The instructions themselves are not judged: a skill that talks the agent into something harmful in plain words can pass every rule. Marking one as known records the exact files you read; it is not a verdict on the skill.".into());
+    r.coverage.push("The instructions themselves are not judged: a skill that talks the agent into something harmful in plain words can pass every rule. Saying you recognise one records the exact files you read; it is not a verdict on the skill.".into());
     match claude_shell_off {
         Some(true) => r.coverage.push("Claude Code's disableSkillShellExecution is on, so skill shell commands from your skills and plugins are not run.".into()),
         Some(false) => r.coverage.push("Claude Code's disableSkillShellExecution is off, so the shell commands a skill names run when the skill is used.".into()),
@@ -2208,9 +2208,9 @@ pub fn report(items: &[SkillItem], claude_shell_off: Option<bool>) -> Report {
             r.add(
                 "skill.changed",
                 Severity::Review,
-                &format!("{} changed since you marked it as known", i.name),
+                &format!("{} changed since you recognised it", i.name),
                 format!("{}\n{}\n{}", label(i), i.root.display(), i.changed.join("\n")),
-                "Read what changed before using it again, then mark the new version as known. Malicious updates to trusted skills look exactly like this.",
+                "Read what changed before using it again, then say you recognise the new version. Malicious updates to trusted skills look exactly like this.",
             );
         }
     }
@@ -2232,12 +2232,12 @@ pub fn report(items: &[SkillItem], claude_shell_off: Option<bool>) -> Report {
             "skill.unreviewed",
             Severity::Info,
             &if n == 1 {
-                "1 skill or plugin is not marked as known yet".to_string()
+                "1 skill or plugin is not recognised yet".to_string()
             } else {
-                format!("{n} skills and plugins are not marked as known yet")
+                format!("{n} skills and plugins are not recognised yet")
             },
             lines.join("\n"),
-            "Read each one in Protect > AI skills and mark the version you read as known; Bigman reports it if it changes afterwards.",
+            "Read each one in Protect › AI skills and say you recognise the version you read; Bigman reports it if it changes afterwards.",
         );
     }
     r.findings.sort_by_key(|f| std::cmp::Reverse(f.severity));
@@ -2246,9 +2246,9 @@ pub fn report(items: &[SkillItem], claude_shell_off: Option<bool>) -> Report {
         .enumerate()
         .map(|(n, i)| {
             let status = match i.status {
-                Status::Approved => "approved",
-                Status::Unreviewed => "not reviewed",
-                Status::Changed => "changed since approval",
+                Status::Approved => "recognised",
+                Status::Unreviewed => "not recognised yet",
+                Status::Changed => "changed since recognised",
             };
             let flagged = i
                 .findings
@@ -2256,7 +2256,7 @@ pub fn report(items: &[SkillItem], claude_shell_off: Option<bool>) -> Report {
                 .filter(|f| f.severity != Severity::Info)
                 .count();
             format!(
-                "{n:>3}  {status:<22} {:<12} {:<20} {}  ({} finding{}) {}",
+                "{n:>3}  {status:<24} {:<12} {:<20} {}  ({} finding{}) {}",
                 i.tools
                     .iter()
                     .map(|t| t.label())
@@ -2372,7 +2372,7 @@ fn current(store: &Store, report: &str, key: &str) -> Result<(SkillItem, SkillIt
         source: shown.source.clone(),
     });
     if now.hash != shown.hash {
-        bail!("{} changed after this report; check skills again and read the new version before marking it as known", shown.name);
+        bail!("{} changed after this report; check skills again and read the new version before you say you recognise it", shown.name);
     }
     Ok((shown, now))
 }
@@ -2388,16 +2388,16 @@ pub fn approval_plan(store: &Store, report: &str, key: &str) -> Result<(String, 
     // A High finding is named, so approving it is a decision about that finding.
     let high = shown.findings.iter().find(|f| f.severity == Severity::High);
     let summary = format!(
-        "Mark this exact version of {} as known, as you read it. Bigman reports it if any of its files change afterwards. It is your record, not a verdict on it.{}",
+        "Record this exact version of {}, as you read it, as one you recognise. Bigman reports it if any of its files change afterwards. It is your record, not a verdict on it.{}",
         shown.name,
         match (high, flagged) {
             (Some(h), _) => format!(
-                " It has a High finding, \"{}\"{}; marking it as known records that you read it and does not dismiss it.",
+                " It has a High finding, \"{}\"{}; saying you recognise it records that you read it and does not dismiss the finding.",
                 h.summary,
                 if flagged > 1 { format!(", and {} more to review", flagged - 1) } else { String::new() }
             ),
             (None, 0) => String::new(),
-            (None, n) => format!(" It has {n} finding{} to review; marking it as known does not dismiss them.", if n == 1 { "" } else { "s" }),
+            (None, n) => format!(" It has {n} finding{} to review; saying you recognise it does not dismiss them.", if n == 1 { "" } else { "s" }),
         }
     );
     let mut details = format!(
@@ -2447,7 +2447,10 @@ pub fn approve(store: &Store, report: &str, key: &str) -> Result<String> {
         },
     );
     store.write(APPROVALS, &all)?;
-    Ok(format!("{} is marked as known as it is now.", shown.name))
+    Ok(format!(
+        "Recorded: you recognise {} as it is now.",
+        shown.name
+    ))
 }
 
 /// Takes back an approval, restoring the one it replaced if there was one.
@@ -2456,14 +2459,14 @@ pub fn revoke(store: &Store, key: &str) -> Result<String> {
     let mut all = approvals(store)?;
     let a = all
         .remove(key)
-        .context("That skill or plugin is not approved")?;
+        .context("That skill or plugin is not recorded as recognised")?;
     let message = match a.previous {
         Some(p) => {
-            let m = format!("The earlier mark on {} is back.", p.name);
+            let m = format!("The version of {} you recognised before is back.", p.name);
             all.insert(key.to_string(), *p);
             m
         }
-        None => format!("{} is no longer marked as known.", a.name),
+        None => format!("{} is no longer recorded as recognised.", a.name),
     };
     store.write(APPROVALS, &all)?;
     Ok(message)

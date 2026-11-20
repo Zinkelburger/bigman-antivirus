@@ -374,7 +374,7 @@ sys.exit(1 if detected else 0)
         stopped = subprocess.run([str(bin_dir / 'bigman'), 'daemon', 'stop'], env=env, capture_output=True, text=True, timeout=60)
         assert stopped.returncode == 0 and 'bigmand stopped' in stopped.stdout, (stopped.stdout, stopped.stderr)
         assert daemon.wait(timeout=5) == 0
-        print('PASS: scan, previewed quarantine and restore, nonexecuting inspection, package policy, disposable container launch, reviewed baseline, verified canary, history, timeline, live push, open items closed by quarantine, accept as baseline and mark as reviewed, receipt preview, Downloads and project watches, turning a watch off, stopping from the CLI and CLI over the daemon socket')
+        print('PASS: scan, previewed quarantine and restore, nonexecuting inspection, package policy, disposable container launch, reviewed baseline, verified canary, history, timeline, live push, open items closed by quarantine, recognising the startup files and mark as reviewed, receipt preview, Downloads and project watches, turning a watch off, stopping from the CLI and CLI over the daemon socket')
     finally:
         daemon.terminate()
         daemon.wait(timeout=10)

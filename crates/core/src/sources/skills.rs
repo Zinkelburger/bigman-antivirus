@@ -83,10 +83,9 @@ pub fn observation(at: u64, item: &SkillItem, before: bool, report: &Report) -> 
         n => format!("{n} findings to review"),
     };
     let summary = match (item.status, before) {
-        (Status::Changed, _) => format!(
-            "{} changed since you marked it as known · {outcome}",
-            item.name
-        ),
+        (Status::Changed, _) => {
+            format!("{} changed since you recognised it · {outcome}", item.name)
+        }
         (_, true) => format!("{} changed · {outcome}", item.name),
         _ => format!("New {label}: {} · {outcome}", item.name),
     };
@@ -178,8 +177,8 @@ impl Source for Skills {
             .iter()
             .filter_map(|p| p.split('\0').next())
             .collect();
-        // A version you approved exactly as it is (installed again, say) is not
-        // new to you: approving it closed its entry, and it stays closed.
+        // A version you recognised exactly as it is (installed again, say) is not
+        // new to you: saying so closed its entry, and it stays closed.
         let observations = items
             .iter()
             .filter(|i| !previous.contains(&format!("{}\0{}", i.key, i.hash)))

@@ -93,8 +93,8 @@ Every finding Bigman shows comes from one of these rules. Each has a synthetic f
 | `skill.memory-write` | Review | A skill changes agent memory or settings files | SC-25, SC-21, HI-05 |
 | `skill.html-comment` | Review | A skill has text hidden in an HTML comment | SC-25, SC-21 |
 | `skill.script-exfil` | High | A skill's code reads credentials and connects out | SC-25, SC-23 |
-| `skill.changed` | Review | A skill or plugin you marked as known changed | SC-25, SC-05, DS-06 |
-| `skill.unreviewed` | Info | Skills and plugins not marked as known yet | SC-25 |
+| `skill.changed` | Review | A skill or plugin you recognised changed | SC-25, SC-05, DS-06 |
+| `skill.unreviewed` | Info | Skills and plugins not recognised yet | SC-25 |
 | `lockfile.non-registry` | Review | A dependency comes from outside the registry | SC-02, SC-13 |
 | `lockfile.missing-integrity` | Review | A dependency has no integrity hash | SC-13 |
 | `lockfile.install-hook` | Info | A dependency runs an install script | SC-01 |
@@ -420,9 +420,9 @@ What you can do: Switch to your desktop keyring's credential helper and revoke t
 
 **A startup file changed** (Review)
 
-A file that starts programs for you (a systemd unit, autostart entry, shell profile, cron file), a file that starts one on an event (a D-Bus service file, a systemd generator, a network dispatcher script), or a program in a developer tool folder (npm's global prefix, nvm, pnpm, ~/.cargo/bin, ~/go/bin), is new or different from the list you marked as known.
+A file that starts programs for you (a systemd unit, autostart entry, shell profile, cron file), a file that starts one on an event (a D-Bus service file, a systemd generator, a network dispatcher script), or a program in a developer tool folder (npm's global prefix, nvm, pnpm, ~/.cargo/bin, ~/go/bin), is new or different from the list you recognised.
 
-What you can do: Review the file and the package that owns it before you mark the list as known.
+What you can do: Review the file and the package that owns it before you say you recognise the list.
 
 ## `persistence.owned_modified`
 
@@ -460,7 +460,7 @@ What you can do: Read the file. If you did not put it there, delete it and check
 
 **A new editor extension** (Review)
 
-An extension appeared in VS Code, VSCodium, Cursor or Windsurf since you marked the startup files as known. Extensions run with your permissions whenever the editor starts, and a project's setup step or a stolen publisher account can install one.
+An extension appeared in VS Code, VSCodium, Cursor or Windsurf since you recognised the startup files. Extensions run with your permissions whenever the editor starts, and a project's setup step or a stolen publisher account can install one.
 
 What you can do: If you did not install it, remove it in the editor and check what ran just before it appeared.
 
@@ -468,7 +468,7 @@ What you can do: If you did not install it, remove it in the editor and check wh
 
 **An editor extension was updated** (Info)
 
-An extension's version changed since you marked the startup files as known, which is what the editor's own updates do.
+An extension's version changed since you recognised the startup files, which is what the editor's own updates do.
 
 What you can do: Nothing to do if the editor updates its extensions.
 
@@ -494,13 +494,13 @@ What you can do: Remove the setuid bit or capability unless you know why it is t
 
 A startup or configuration file has the same content as before but a different mode or owner.
 
-What you can do: Check why before you mark the list as known; a writable startup file lets other users change what runs for you.
+What you can do: Check why before you say you recognise the list; a writable startup file lets other users change what runs for you.
 
 ## `persistence.removed`
 
 **A startup file was removed** (Review)
 
-A startup file in the list you marked as known is gone.
+A startup file in the list you recognised is gone.
 
 What you can do: Check whether an update or your own change explains it.
 
@@ -508,9 +508,9 @@ What you can do: Check whether an update or your own change explains it.
 
 **Startup file recorded for the first list** (Info)
 
-Nothing is marked as known yet, so every startup file is listed for you to look through.
+You have not said you recognise the startup files yet, so every one is listed for you to look through.
 
-What you can do: Look through the list, then mark it as known; later comparisons show only what changes after that.
+What you can do: Look through the list, then say you recognise it; later comparisons show only what changes after that.
 
 ## `receipt.hook.sensitive_path`
 
@@ -890,19 +890,19 @@ What you can do: Read what it reads and where it sends it before running it.
 
 ## `skill.changed`
 
-**A skill or plugin you marked as known changed** (Review)
+**A skill or plugin you recognised changed** (Review)
 
-A file of a skill or plugin you marked as known was added, removed or changed since you marked it. Updates are usually ordinary; a trusted skill turning malicious in an update looks exactly the same.
+A file of a skill or plugin you recognised was added, removed or changed since you said so. Updates are usually ordinary; a trusted skill turning malicious in an update looks exactly the same.
 
-What you can do: Read the changed files, then mark the new version as known in Protect > AI skills.
+What you can do: Read the changed files, then say you recognise the new version in Protect › AI skills.
 
 ## `skill.unreviewed`
 
-**Skills and plugins not marked as known yet** (Info)
+**Skills and plugins not recognised yet** (Info)
 
-Installed skills and plugins you have not marked as known. Marking one records the exact files you read so a later change is reported; it is not a verdict on the skill.
+Installed skills and plugins you have not said you recognise. Saying so records the exact files you read so a later change is reported; it is not a verdict on the skill.
 
-What you can do: Read each one in Protect > AI skills and mark the version you read as known.
+What you can do: Read each one in Protect › AI skills, and say there which you recognise.
 
 ## `lockfile.non-registry`
 
@@ -1254,7 +1254,7 @@ What you can do: Do not open it.
 
 A canary decoy was read, changed, moved or removed while the monitor was running. With reader identification on, the evidence names the process, its user and what started it; without it, inotify cannot say which program did it. The decoy's access log records each access and what its chosen responses did.
 
-What you can do: Check whether you recognize the process. Backups, indexers and your own tests can also trigger decoys.
+What you can do: Check whether you recognise the process. Backups, indexers and your own tests can also trigger decoys.
 
 ## `canary.verified`
 
@@ -1526,7 +1526,7 @@ What you can do: If you did not load and remove a driver since the last restart,
 
 Every module a distribution or a driver package installs has a file under /lib/modules for the running kernel. This loaded module has none, so it was loaded by hand from a file somewhere else.
 
-What you can do: If you built and loaded it yourself, mark it as known. Otherwise read the kernel log with the command below and check the startup files for module load entries.
+What you can do: If you built and loaded it yourself, say you recognise it. Otherwise read the kernel log with the command below and check the startup files for module load entries.
 
 ## `bpf.programs`
 
@@ -1534,7 +1534,7 @@ What you can do: If you built and loaded it yourself, mark it as known. Otherwis
 
 BPF programs run inside the kernel, where they can watch or change system calls and network traffic. systemd, container tools and security agents load them; so do some programs that hide themselves. Their names are read from the kernel's symbol list, which needs no administrator rights; the type of each program does not show there.
 
-What you can do: Mark the list as known once you recognise it; Bigman then reports when a name is added. The command below shows each program's type and what loaded it.
+What you can do: Once you recognise the list, say so; Bigman then reports when a name is added. The command below shows each program's type and what loaded it.
 
 ## `process.fake-kernel-thread`
 
@@ -1574,7 +1574,7 @@ What you can do: If you did not put it there, copy the file for later, stop the 
 
 One of your programs is named like a system service (sshd, systemd, cron, dbus-daemon) and its file is outside the system folders where those are installed. A build of your own does this; so does a program made to pass for the service in a process list.
 
-What you can do: If it is your own build, mark it as known. Otherwise read where it is and what started it.
+What you can do: If it is your own build, say you recognise it. Otherwise read where it is and what started it.
 
 ## `process.shell-socket`
 
@@ -1670,4 +1670,4 @@ What you can do: Close it from its own window, or end it without waiting with ki
 
 Programs ask the session bus for saved passwords and for permission prompts by name (org.freedesktop.secrets, org.freedesktop.portal.Desktop). Whichever program claims the name first gets the requests. This owner is not installed under a system folder.
 
-What you can do: If it is a password manager you set up to take this role, mark it as known. Otherwise stop it and log in again so the desktop's own service takes the name.
+What you can do: If it is a password manager you set up to take this role, say you recognise it. Otherwise stop it and log in again so the desktop's own service takes the name.

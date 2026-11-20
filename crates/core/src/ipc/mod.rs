@@ -93,7 +93,7 @@ pub enum Request {
     },
     Changes,
     /// Installed skills and plugins for Claude Code, OpenCode and Codex, with
-    /// what each runs without asking and whether you approved it.
+    /// what each runs without asking and whether you recognise it.
     Skills,
     /// The skills and plugins an inventory report listed, with their files.
     SkillItems {
@@ -104,7 +104,7 @@ pub enum Request {
     /// from memory or deleted files, packet access, BPF programs and watchers of
     /// credential folders.
     Running,
-    /// The rows a Running system report listed, with what you marked as known.
+    /// The rows a Running system report listed, with what you said you recognise.
     RunningItems {
         report: String,
     },
@@ -244,12 +244,12 @@ pub enum Request {
     Decisions {
         limit: u32,
     },
-    /// Bigman's own readiness in one answer: what Setup's checklist, Overview
+    /// Bigman's own readiness in one answer: what Setup's Readiness view, Overview
     /// and the status strip read, and when each scheduled check last ran.
     Readiness,
-    /// From the `bigman` command after it made a decision itself (marked a
-    /// row, approved a skill, left a setting, accepted a baseline, quarantined
-    /// or restored): bigmand checks its own records and closes or reopens the
+    /// From the `bigman` command after it made a decision itself (recognised
+    /// a row, a skill or the startup files, left a setting, quarantined or
+    /// restored): bigmand checks its own records and closes or reopens the
     /// items they decide.
     Reconcile,
 }
@@ -380,7 +380,7 @@ pub struct Readiness {
     /// ClamAV can scan (clamscan is installed).
     pub clamav: bool,
     pub signatures: Option<SignatureState>,
-    /// When the startup files were last marked as known (the baseline written).
+    /// When you last said you recognise the startup files (the baseline written).
     pub baseline: Option<u64>,
     /// Canaries are set up, so the monitor should be running.
     pub monitor_expected: bool,

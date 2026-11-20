@@ -51,17 +51,17 @@ pub enum Action {
         report: String,
         key: String,
     },
-    /// Take back a skill approval, restoring the one it replaced.
+    /// Take back that you recognise a skill, restoring the version recognised before.
     RevokeSkillApproval {
         key: String,
     },
-    /// Record a row of a Running system report as known to you, pinned to what
-    /// it is now. Refused when it changed since the report.
+    /// Record a row of a Running system report as one you recognise, pinned to
+    /// what it is now. Refused when it changed since the report.
     MarkKnown {
         report: String,
         key: String,
     },
-    /// Take a mark back, restoring the one it replaced.
+    /// Take that back, restoring what was recognised before.
     ForgetKnown {
         key: String,
     },
@@ -531,7 +531,7 @@ fn preview_inner(action: &Action, store: &Store) -> Result<ActionPlan> {
                 .context("This suggestion no longer applies: the setting may have changed since you last looked")?;
             ActionPlan {
                 undo: Some(if *keep {
-                    format!("Take back… under Left as it is, or in Protect › Decisions (bigman harden {id} --suggest-again).")
+                    format!("Take back… under Left as it is, or in Activity › Decisions (bigman harden {id} --suggest-again).")
                 } else {
                     format!("Leave as it is… on the suggestion (bigman harden {id} --keep).")
                 }),
@@ -625,13 +625,14 @@ fn preview_inner(action: &Action, store: &Store) -> Result<ActionPlan> {
                     "Take back forgets this list, and the next comparison lists every startup file again.".into()
                 }),
                 ..plan(
-                    "Mark the startup files as known",
-                    "Mark as known",
-                    if changed > 0 {
-                        let entries = if changed == 1 { "the changed startup entry".to_string() } else { format!("the {changed} changed startup entries") };
-                        format!("Mark {entries} below as known, as they are now. Do it only if you know why they changed. Later comparisons show only what changes after this. It does not say they are trustworthy, and Bigman refuses if anything changed since this list was made.")
+                    "You recognise these startup files",
+                    "I recognise these",
+                    if changed == 1 {
+                        "Record the changed startup entry below, as it is now, as one you recognise. Do it only if you know why it changed. Later comparisons show only what changes after this. It does not say it is trustworthy, and Bigman refuses if anything changed since this list was made.".to_string()
+                    } else if changed > 0 {
+                        format!("Record the {changed} changed startup entries below, as they are now, as ones you recognise. Do it only if you know why they changed. Later comparisons show only what changes after this. It does not say they are trustworthy, and Bigman refuses if anything changed since this list was made.")
                     } else {
-                        format!("Mark these {recorded} startup entries as known, as they are now. Later comparisons show only what changes after this. It does not say they are trustworthy, and Bigman refuses if anything changed since this list was made.")
+                        format!("Record these {recorded} startup entries, as they are now, as ones you recognise. Later comparisons show only what changes after this. It does not say they are trustworthy, and Bigman refuses if anything changed since this list was made.")
                     },
                     baseline_entries(&r),
                 )
@@ -640,16 +641,16 @@ fn preview_inner(action: &Action, store: &Store) -> Result<ActionPlan> {
         Action::ApproveSkill { report, key } => {
             let (summary, details) = skills::approval_plan(store, report, key)?;
             ActionPlan {
-                undo: Some("Take the mark back at any time; an earlier mark is restored.".into()),
-                details_label: Some("What the mark records".into()),
-                ..plan("Mark this version as known", "Mark as known", summary, details)
+                undo: Some("Take it back at any time; what you recognised before is restored.".into()),
+                details_label: Some("What is recorded".into()),
+                ..plan("You recognise this version", "I recognise this", summary, details)
             }
         }
         Action::RevokeSkillApproval { key } => plan(
-            "Take back the mark",
+            "Take back: you recognise this",
             "Take back",
             format!(
-                "Stop treating {} as known. An earlier mark comes back if there was one; otherwise it is listed as not marked as known.",
+                "Stop treating {} as one you recognise. The version you recognised before comes back if there was one; otherwise it is listed as not recognised yet.",
                 skills::approved_name(store, key).unwrap_or_else(|| "this skill or plugin".into())
             ),
             key.clone(),
@@ -657,17 +658,17 @@ fn preview_inner(action: &Action, store: &Store) -> Result<ActionPlan> {
         Action::MarkKnown { report, key } => {
             let (summary, details, note) = running::mark_plan(store, report, key)?;
             ActionPlan {
-                undo: Some("Take the mark back at any time; an earlier mark is restored.".into()),
+                undo: Some("Take it back at any time; what you recognised before is restored.".into()),
                 note,
-                details_label: Some("What the mark records".into()),
-                ..plan("Mark as known", "Mark as known", summary, details)
+                details_label: Some("What is recorded".into()),
+                ..plan("You recognise this", "I recognise this", summary, details)
             }
         }
         Action::ForgetKnown { key } => plan(
-            "Take back the mark",
+            "Take back: you recognise this",
             "Take back",
             format!(
-                "Stop treating \"{}\" as something you recognise. An earlier mark comes back if there was one; otherwise it counts as something to review again.",
+                "Stop treating \"{}\" as something you recognise. What you recognised before comes back if there was something; otherwise it counts as something to review again.",
                 crate::checks::known::title(store, key).unwrap_or_else(|| "this row".into())
             ),
             "",
@@ -699,12 +700,12 @@ fn preview_inner(action: &Action, store: &Store) -> Result<ActionPlan> {
             }
         }
         Action::RestorePreviousBaseline => plan(
-            "Take back the mark on startup files",
+            "Take back: you recognise the startup files",
             "Take back",
             if changes::has_previous_baseline(store) {
-                "Put back the list of startup files that was marked as known before this one. Nothing on this computer changes."
+                "Put back the list of startup files you recognised before this one. Nothing on this computer changes."
             } else {
-                "Forget the list of startup files marked as known, so the next comparison lists every startup file again for you to look through. Nothing on this computer changes."
+                "Forget the list of startup files you recognised, so the next comparison lists every startup file again for you to look through. Nothing on this computer changes."
             },
             "",
         ),
@@ -953,7 +954,7 @@ pub fn apply(action: &Action, store: &Store, stop: &Cancel) -> Result<ActionOutc
         Action::PackagePolicy { path } => message(packages::policy(path, true)?),
         Action::AcceptBaseline { report } => {
             let saved = with_report(
-                "Marked as known. Later comparisons show only what changes after this.",
+                "Recorded: you recognise these startup files. Later comparisons show only what changes after this.",
                 changes::accept_reviewed_baseline(store, report)?,
             );
             undoable(saved, Action::RestorePreviousBaseline)
@@ -976,9 +977,9 @@ pub fn apply(action: &Action, store: &Store, stop: &Cancel) -> Result<ActionOutc
             let had = changes::has_previous_baseline(store);
             changes::restore_previous_baseline(store)?;
             message(if had {
-                "The list marked as known before is back."
+                "The list you recognised before is back."
             } else {
-                "The startup files are no longer marked as known."
+                "The startup files are no longer recorded as recognised."
             })
         }
         Action::Quarantine { report, index } => {

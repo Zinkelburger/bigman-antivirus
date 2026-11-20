@@ -11,8 +11,8 @@
 //! TCP and UDP, the BPF programs loaded in the kernel, and who watches your
 //! credential folders.
 //!
-//! A row can be marked as known (`checks::known`), pinned to what it was, so it
-//! stops counting until it changes. Rows where two views disagree cannot: no
+//! You can say you recognise a row (`checks::known`), pinned to what it was, so
+//! it stops counting until it changes. Rows where two views disagree cannot: no
 //! ordinary program makes the kernel's own answers differ, so such a row means
 //! something is hiding or Bigman misreads something, and it keeps counting.
 //!
@@ -60,16 +60,16 @@ impl Section {
         }
     }
 
-    /// Whether a row in this section can be marked as known.
+    /// Whether you can say you recognise a row in this section.
     pub fn markable(self) -> bool {
         self != Section::Disagreements
     }
 }
 
-/// Why a row where two views disagree cannot be marked as known.
-pub const NOT_MARKABLE: &str = "Rows where two views disagree cannot be marked as known. No ordinary program makes the kernel's own answers disagree, so a row that stays here means something is hiding or Bigman reads something wrongly, and it keeps counting either way. Check again: a difference that was a coincidence of timing goes away.";
+/// Why a row where two views disagree is not offered "I recognise this".
+pub const NOT_MARKABLE: &str = "Rows where two views disagree stay listed until they go away. No ordinary program makes the kernel's own answers disagree, so a row that stays here means something is hiding or Bigman reads something wrongly, and it keeps counting either way. Check again: a difference that was a coincidence of timing goes away.";
 
-/// One observed thing, with its standing against what you marked as known.
+/// One observed thing, with its standing against what you said you recognise.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
 #[ts(export)]
 pub struct RunningItem {
@@ -85,9 +85,9 @@ pub struct RunningItem {
     pub command: Option<String>,
     pub facts: Vec<Fact>,
     pub standing: Standing,
-    /// When you marked it as known.
+    /// When you said you recognise it.
     pub known_at: Option<u64>,
-    /// What differs from the version you marked.
+    /// What differs from the version you recognised.
     pub changed: Vec<String>,
 }
 
@@ -1479,9 +1479,9 @@ pub fn assess(s: &Snapshot) -> Vec<RunningItem> {
     out
 }
 
-/// Sets each row's standing from what you marked. A changed row counts again, at
-/// Review or above. A mark on a row where two views disagree, made before such
-/// rows stopped being markable, is ignored.
+/// Sets each row's standing from what you said you recognise. A changed row
+/// counts again, at Review or above. A record for a row where two views
+/// disagree, made before such rows stopped being offered it, is ignored.
 pub fn apply_known(items: &mut [RunningItem], map: &KnownMap) {
     for i in items.iter_mut() {
         let (standing, at, changed) = if i.section.markable() {
@@ -1512,7 +1512,7 @@ pub fn apply_known(items: &mut [RunningItem], map: &KnownMap) {
     });
 }
 
-/// The report for a set of rows: one finding per row you have not marked, or
+/// The report for a set of rows: one finding per row you have not recognised, or
 /// that changed since you did.
 pub fn report(items: &[RunningItem], s: &Snapshot) -> Report {
     let mut r = Report::new(KIND, SUBJECT);
@@ -1531,7 +1531,7 @@ pub fn report(items: &[RunningItem], s: &Snapshot) -> Report {
             Standing::Changed => r.add_command(
                 &i.rule,
                 i.severity,
-                &format!("{} (changed since you marked it as known)", i.title),
+                &format!("{} (changed since you recognised it)", i.title),
                 format!("{}\nChanged: {}", i.evidence, i.changed.join("; ")),
                 &i.action,
                 i.command.as_deref().unwrap_or(""),
@@ -1553,7 +1553,7 @@ pub fn report(items: &[RunningItem], s: &Snapshot) -> Report {
     }
     if known > 0 {
         r.coverage.push(format!(
-            "{} you marked as known {} unchanged and not counted.",
+            "{} you recognise {} unchanged and not counted.",
             plural(known, "row", "rows"),
             if known == 1 { "is" } else { "are" }
         ));
@@ -1575,7 +1575,7 @@ pub fn save(store: &Store, items: &[RunningItem], snapshot: &Snapshot) -> Result
     Ok(r)
 }
 
-/// Reads the running system, compares it with what you marked, and saves the
+/// Reads the running system, compares it with what you recognise, and saves the
 /// report with its rows.
 pub fn check(store: &Store, stop: &Cancel) -> Result<(Report, Vec<RunningItem>)> {
     let snapshot = gather::gather(stop);
@@ -1611,8 +1611,8 @@ pub fn rows_text(items: &[RunningItem]) -> String {
         }
         let standing = match i.standing {
             Standing::New => String::new(),
-            Standing::Known => "known, ".into(),
-            Standing::Changed => "changed since you marked it, ".into(),
+            Standing::Known => "recognised, ".into(),
+            Standing::Changed => "changed since you recognised it, ".into(),
         };
         out.push_str(&format!(
             "  {n}. [{standing}{:?}] {}\n     key: {}\n",
@@ -1646,8 +1646,8 @@ pub fn key_for(store: &Store, report: &str, item: &str) -> Result<String> {
         .context("That row is not in this report")
 }
 
-/// The row a report showed, checked against the system as it is now: marking
-/// records what you read, so it is refused once that is no longer what is there.
+/// The row a report showed, checked against the system as it is now: the
+/// record is of what you read, so it is refused once that is no longer there.
 fn current(store: &Store, report: &str, key: &str, stop: &Cancel) -> Result<RunningItem> {
     let shown = items(store, report)?
         .into_iter()
@@ -1662,15 +1662,15 @@ fn current(store: &Store, report: &str, key: &str, stop: &Cancel) -> Result<Runn
         .with_context(|| format!("\"{}\" is no longer there; check again", shown.title))?;
     if known::pin(&now.facts) != known::pin(&shown.facts) {
         bail!(
-            "\"{}\" changed after this report; check again and read the new details before marking it",
+            "\"{}\" changed after this report; check again and read the new details before you say you recognise it",
             shown.title
         );
     }
     Ok(shown)
 }
 
-/// What marking shows before anything is written: the summary, what the mark
-/// records, and a note for rows that are rated Review or High.
+/// What "I recognise this" shows before anything is written: the summary, what
+/// is recorded, and a note for rows that are rated Review or High.
 pub fn mark_plan(
     store: &Store,
     report: &str,
@@ -1694,7 +1694,8 @@ pub fn mark_plan(
         .map(|f| format!("{}: {}\n", f.label, f.value))
         .collect();
     let note = (shown.severity != Severity::Info).then(|| {
-        "Marking does not change its rating or make it harmless. It records that you recognise it.".to_string()
+        "This does not change its rating or make it harmless. It records that you recognise it."
+            .to_string()
     });
     Ok((summary, details, note))
 }
@@ -1702,15 +1703,15 @@ pub fn mark_plan(
 pub fn mark(store: &Store, report: &str, key: &str, stop: &Cancel) -> Result<String> {
     let shown = current(store, report, key, stop)?;
     known::mark(store, &shown.key, &shown.title, &shown.facts)?;
-    Ok(format!("Marked as known: {}", shown.title))
+    Ok(format!("Recorded as recognised: {}", shown.title))
 }
 
 pub fn forget(store: &Store, key: &str) -> Result<String> {
     let (title, restored) = known::forget(store, key)?;
     Ok(if restored {
-        format!("The earlier mark is back for: {title}")
+        format!("What you recognised before is back for: {title}")
     } else {
-        format!("No longer marked as known: {title}")
+        format!("No longer recorded as recognised: {title}")
     })
 }
 
@@ -1826,7 +1827,7 @@ mod tests {
         assert_eq!(items[0].standing, Standing::Known);
         let r = report(&items, &same);
         assert_eq!(r.status(), "No findings from these checks");
-        assert!(r.coverage.notes[0].starts_with("1 row you marked as known is unchanged"));
+        assert!(r.coverage.notes[0].starts_with("1 row you recognise is unchanged"));
 
         // The BPF program list is one row; a new name changes it.
         let bpf = |names: &[&str]| snapshot(serde_json::json!({"bpf": names}));
@@ -1841,7 +1842,7 @@ mod tests {
         let r = report(&items, &bpf(&[]));
         assert!(r.findings[0]
             .summary
-            .ends_with("(changed since you marked it as known)"));
+            .ends_with("(changed since you recognised it)"));
     }
 
     #[test]

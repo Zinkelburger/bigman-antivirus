@@ -441,7 +441,7 @@ pub fn event_finding(r: &mut Report, canary_id: &str, kinds: &[&str], readers: &
     let advice = if readers.is_empty() {
         "Check recent activity. Backup/indexing tools and the Test button can also trigger decoys. Without reader identification, inotify cannot say which process did it."
     } else {
-        "Check whether you recognize the process. Backup/indexing tools and the Test button can also trigger decoys."
+        "Check whether you recognise the process. Backup/indexing tools and the Test button can also trigger decoys."
     };
     r.add(
         "canary.event",

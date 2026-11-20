@@ -718,7 +718,7 @@ mod tests {
             ] {
                 assert!(!lower.contains(word), "{word} in {}", a.message);
             }
-            // The app's vocabulary: Mark as known, Leave as it is and Mark as
+            // The app's vocabulary: I recognise this, Leave as it is and Mark as
             // reviewed are decisions about what Bigman found, taken back with
             // Take back; a password dialog is always a change to the computer,
             // whose reverse is another change (Undo in the app), so none of
@@ -728,6 +728,7 @@ mod tests {
                 for phrase in [
                     "approve",
                     "baseline",
+                    "recognise",
                     "mark as known",
                     "marked as known",
                     "mark as reviewed",

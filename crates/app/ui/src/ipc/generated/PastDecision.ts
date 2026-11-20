@@ -4,7 +4,7 @@ import type { DecidedItem } from "./DecidedItem";
 import type { Verb } from "./Verb";
 
 /**
- * One past decision for Protect > Decisions: closings or reopenings made
+ * One past decision for Activity › Decisions: closings or reopenings made
  * together (the same verb, by the same account, at the same moment, on the
  * same thing), newest first, with the way to take it back while it holds.
  */

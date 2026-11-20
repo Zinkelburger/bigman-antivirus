@@ -720,5 +720,8 @@ fn readiness_lists_every_scheduled_check() {
         ]
     );
     assert!(r.checks.iter().all(|c| c.last.is_none() && !c.off), "{r:?}");
-    assert_eq!(r.baseline, None, "nobody marked the startup files as known");
+    assert_eq!(
+        r.baseline, None,
+        "nobody said they recognise the startup files"
+    );
 }

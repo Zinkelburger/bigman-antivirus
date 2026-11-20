@@ -64,7 +64,7 @@ pub fn last_run(db: &crate::store::db::Db, name: &str) -> Option<u64> {
 }
 
 /// Asks a scheduled check to run on its next pass (within a minute): after the
-/// startup files were marked as known, the view should show the comparison
+/// person said they recognise the startup files, the view should show the comparison
 /// against the new baseline without waiting six hours.
 pub fn run_soon(db: &crate::store::db::Db, name: &str) {
     let _ = db.set_setting(&last_run_key(name), "0");
@@ -103,10 +103,10 @@ fn fingerprint(r: &Report) -> String {
 }
 
 impl Periodic {
-    /// The startup and login files against the baseline you marked as known,
+    /// The startup and login files against the list you recognised,
     /// every six hours and after package changes. The first comparison, ten
     /// minutes after Bigman first starts, lists what is there for you to look
-    /// through and mark as known; Bigman never does that for you.
+    /// through and say you recognise; Bigman never does that for you.
     pub fn startup(stop: Cancel) -> Self {
         Periodic {
             name: "startup",

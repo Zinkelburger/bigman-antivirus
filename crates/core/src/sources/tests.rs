@@ -1064,7 +1064,7 @@ fn new_and_changed_skills_enter_the_timeline_once() {
     assert_eq!(events[0].rule.as_deref(), Some("skill.download-and-run"));
     assert_eq!(events[0].severity, Severity::High);
 
-    // Approve notes, then change it: the entry says it changed since approval.
+    // Recognise notes, then change it: the entry says it changed since then.
     let (report, items) = crate::checks::skills::inventory_at(&w.store, &places()).unwrap();
     let notes = items.iter().find(|i| i.name == "notes").unwrap();
     crate::checks::skills::approve(&w.store, &report.id, &notes.key).unwrap();
@@ -1077,7 +1077,7 @@ fn new_and_changed_skills_enter_the_timeline_once() {
     assert_eq!(events.len(), 1, "{events:?}");
     assert_eq!(
         events[0].summary,
-        "notes changed since you marked it as known · no findings"
+        "notes changed since you recognised it · no findings"
     );
     assert_eq!(events[0].rule.as_deref(), Some("skill.changed"));
     assert_eq!(events[0].severity, Severity::Review);
@@ -1118,7 +1118,7 @@ fn running_rows_to_review_enter_the_timeline_once_and_again_when_a_known_one_cha
         "nothing new"
     );
 
-    // Marked as known, it stays quiet; a different holder under the same name is posted.
+    // Recognised, it stays quiet; a different holder under the same name is posted.
     let rows = running::items(&w.store, id).unwrap();
     let row = rows.iter().find(|i| i.rule == "net.packet-socket").unwrap();
     known::mark(&w.store, &row.key, &row.title, &row.facts).unwrap();
@@ -1134,7 +1134,7 @@ fn running_rows_to_review_enter_the_timeline_once_and_again_when_a_known_one_cha
     assert_eq!(events.len(), 1, "{events:?}");
     assert_eq!(
         events[0].summary,
-        "capture receives a copy of every packet (changed since you marked it as known)"
+        "capture receives a copy of every packet (changed since you recognised it)"
     );
     assert!(events[0]
         .evidence

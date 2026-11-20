@@ -3,9 +3,9 @@
 //!
 //! An item is what the timeline folds together (one source and key). It is open
 //! while it has an entry rated Review or High newer than its last closing. It
-//! closes when you decide on the thing with the verb its view already has (Mark
-//! as known, Approve, Accept as baseline, Leave as it is, the hardening change,
-//! Quarantine), or with Mark as reviewed for an entry that has none. Taking the
+//! closes when you decide on the thing with the verb its view already has (I
+//! recognise this, Leave as it is, the hardening change, Quarantine), or with
+//! Mark as reviewed for an entry that has none. Taking the
 //! decision back reopens it; so does a new Review or High entry for it.
 use crate::{timeline::Timeline, Daemon};
 use bigman_core::{
@@ -534,7 +534,7 @@ fn headline(findings: &[Finding], to_review: Option<u32>) -> (Option<String>, u3
     }
 }
 
-/// Past decisions for Protect > Decisions, newest first: the closings and
+/// Past decisions for Activity › Decisions, newest first: the closings and
 /// reopenings recorded together (same verb, account, moment and subject) as
 /// one decision, with the action that takes it back while it is still the
 /// last word on every item it covered.

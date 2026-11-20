@@ -694,7 +694,7 @@ impl Daemon {
         result.unwrap_or_else(|e| error(format!("{e:#}")))
     }
 
-    /// Bigman's own readiness in one answer, for Setup's checklist, Overview
+    /// Bigman's own readiness in one answer, for Setup's Readiness view, Overview
     /// and the status strip.
     pub fn readiness(&self) -> Readiness {
         let db = &self.timeline.db;

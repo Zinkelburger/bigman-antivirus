@@ -3,6 +3,6 @@
   "fires": [
     "skill.unreviewed"
   ],
-  "about": "An installed skill nobody approved yet.",
+  "about": "An installed skill not recognised yet.",
   "input": "input.json"
 }

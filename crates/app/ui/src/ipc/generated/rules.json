@@ -303,8 +303,8 @@
     "id": "persistence.change",
     "severity": "review",
     "title": "A startup file changed",
-    "explanation": "A file that starts programs for you (a systemd unit, autostart entry, shell profile, cron file), a file that starts one on an event (a D-Bus service file, a systemd generator, a network dispatcher script), or a program in a developer tool folder (npm's global prefix, nvm, pnpm, ~/.cargo/bin, ~/go/bin), is new or different from the list you marked as known.",
-    "remediation": "Review the file and the package that owns it before you mark the list as known.",
+    "explanation": "A file that starts programs for you (a systemd unit, autostart entry, shell profile, cron file), a file that starts one on an event (a D-Bus service file, a systemd generator, a network dispatcher script), or a program in a developer tool folder (npm's global prefix, nvm, pnpm, ~/.cargo/bin, ~/go/bin), is new or different from the list you recognised.",
+    "remediation": "Review the file and the package that owns it before you say you recognise the list.",
     "threats": [
       "HI-01",
       "HI-02",
@@ -366,7 +366,7 @@
     "id": "persistence.extension-new",
     "severity": "review",
     "title": "A new editor extension",
-    "explanation": "An extension appeared in VS Code, VSCodium, Cursor or Windsurf since you marked the startup files as known. Extensions run with your permissions whenever the editor starts, and a project's setup step or a stolen publisher account can install one.",
+    "explanation": "An extension appeared in VS Code, VSCodium, Cursor or Windsurf since you recognised the startup files. Extensions run with your permissions whenever the editor starts, and a project's setup step or a stolen publisher account can install one.",
     "remediation": "If you did not install it, remove it in the editor and check what ran just before it appeared.",
     "threats": [
       "SC-19",
@@ -377,7 +377,7 @@
     "id": "persistence.extension-updated",
     "severity": "info",
     "title": "An editor extension was updated",
-    "explanation": "An extension's version changed since you marked the startup files as known, which is what the editor's own updates do.",
+    "explanation": "An extension's version changed since you recognised the startup files, which is what the editor's own updates do.",
     "remediation": "Nothing to do if the editor updates its extensions.",
     "threats": [
       "SC-19"
@@ -410,7 +410,7 @@
     "severity": "review",
     "title": "A startup file changed permissions or owner",
     "explanation": "A startup or configuration file has the same content as before but a different mode or owner.",
-    "remediation": "Check why before you mark the list as known; a writable startup file lets other users change what runs for you.",
+    "remediation": "Check why before you say you recognise the list; a writable startup file lets other users change what runs for you.",
     "threats": [
       "HI-01",
       "HI-05",
@@ -421,7 +421,7 @@
     "id": "persistence.removed",
     "severity": "review",
     "title": "A startup file was removed",
-    "explanation": "A startup file in the list you marked as known is gone.",
+    "explanation": "A startup file in the list you recognised is gone.",
     "remediation": "Check whether an update or your own change explains it.",
     "threats": [
       "HI-01",
@@ -435,8 +435,8 @@
     "id": "persistence.initial",
     "severity": "info",
     "title": "Startup file recorded for the first list",
-    "explanation": "Nothing is marked as known yet, so every startup file is listed for you to look through.",
-    "remediation": "Look through the list, then mark it as known; later comparisons show only what changes after that.",
+    "explanation": "You have not said you recognise the startup files yet, so every one is listed for you to look through.",
+    "remediation": "Look through the list, then say you recognise it; later comparisons show only what changes after that.",
     "threats": [
       "HI-01",
       "HI-02",
@@ -971,9 +971,9 @@
   {
     "id": "skill.changed",
     "severity": "review",
-    "title": "A skill or plugin you marked as known changed",
-    "explanation": "A file of a skill or plugin you marked as known was added, removed or changed since you marked it. Updates are usually ordinary; a trusted skill turning malicious in an update looks exactly the same.",
-    "remediation": "Read the changed files, then mark the new version as known in Protect > AI skills.",
+    "title": "A skill or plugin you recognised changed",
+    "explanation": "A file of a skill or plugin you recognised was added, removed or changed since you said so. Updates are usually ordinary; a trusted skill turning malicious in an update looks exactly the same.",
+    "remediation": "Read the changed files, then say you recognise the new version in Protect › AI skills.",
     "threats": [
       "SC-25",
       "SC-05",
@@ -983,9 +983,9 @@
   {
     "id": "skill.unreviewed",
     "severity": "info",
-    "title": "Skills and plugins not marked as known yet",
-    "explanation": "Installed skills and plugins you have not marked as known. Marking one records the exact files you read so a later change is reported; it is not a verdict on the skill.",
-    "remediation": "Read each one in Protect > AI skills and mark the version you read as known.",
+    "title": "Skills and plugins not recognised yet",
+    "explanation": "Installed skills and plugins you have not said you recognise. Saying so records the exact files you read so a later change is reported; it is not a verdict on the skill.",
+    "remediation": "Read each one in Protect › AI skills, and say there which you recognise.",
     "threats": [
       "SC-25"
     ]
@@ -1453,7 +1453,7 @@
     "severity": "high",
     "title": "A decoy file was opened or changed",
     "explanation": "A canary decoy was read, changed, moved or removed while the monitor was running. With reader identification on, the evidence names the process, its user and what started it; without it, inotify cannot say which program did it. The decoy's access log records each access and what its chosen responses did.",
-    "remediation": "Check whether you recognize the process. Backups, indexers and your own tests can also trigger decoys.",
+    "remediation": "Check whether you recognise the process. Backups, indexers and your own tests can also trigger decoys.",
     "threats": [
       "CR-22"
     ]
@@ -1816,7 +1816,7 @@
     "severity": "review",
     "title": "A kernel module was loaded from outside the kernel's module folder",
     "explanation": "Every module a distribution or a driver package installs has a file under /lib/modules for the running kernel. This loaded module has none, so it was loaded by hand from a file somewhere else.",
-    "remediation": "If you built and loaded it yourself, mark it as known. Otherwise read the kernel log with the command below and check the startup files for module load entries.",
+    "remediation": "If you built and loaded it yourself, say you recognise it. Otherwise read the kernel log with the command below and check the startup files for module load entries.",
     "threats": [
       "HI-20",
       "MW-16",
@@ -1828,7 +1828,7 @@
     "severity": "info",
     "title": "BPF programs are loaded in the kernel",
     "explanation": "BPF programs run inside the kernel, where they can watch or change system calls and network traffic. systemd, container tools and security agents load them; so do some programs that hide themselves. Their names are read from the kernel's symbol list, which needs no administrator rights; the type of each program does not show there.",
-    "remediation": "Mark the list as known once you recognise it; Bigman then reports when a name is added. The command below shows each program's type and what loaded it.",
+    "remediation": "Once you recognise the list, say so; Bigman then reports when a name is added. The command below shows each program's type and what loaded it.",
     "threats": [
       "MW-17",
       "MW-10"
@@ -1883,7 +1883,7 @@
     "severity": "review",
     "title": "A program has a system service's name and runs from somewhere else",
     "explanation": "One of your programs is named like a system service (sshd, systemd, cron, dbus-daemon) and its file is outside the system folders where those are installed. A build of your own does this; so does a program made to pass for the service in a process list.",
-    "remediation": "If it is your own build, mark it as known. Otherwise read where it is and what started it.",
+    "remediation": "If it is your own build, say you recognise it. Otherwise read where it is and what started it.",
     "threats": [
       "MW-23",
       "MW-09"
@@ -2008,7 +2008,7 @@
     "severity": "review",
     "title": "An unexpected program answers for your password store or portal",
     "explanation": "Programs ask the session bus for saved passwords and for permission prompts by name (org.freedesktop.secrets, org.freedesktop.portal.Desktop). Whichever program claims the name first gets the requests. This owner is not installed under a system folder.",
-    "remediation": "If it is a password manager you set up to take this role, mark it as known. Otherwise stop it and log in again so the desktop's own service takes the name.",
+    "remediation": "If it is a password manager you set up to take this role, say you recognise it. Otherwise stop it and log in again so the desktop's own service takes the name.",
     "threats": [
       "CR-17",
       "DS-20"

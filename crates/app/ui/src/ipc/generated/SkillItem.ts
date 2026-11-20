@@ -42,7 +42,7 @@ allowed_tools: Array<string>,
  */
 findings: Array<Finding>, status: SkillStatus, 
 /**
- * Files added, removed or changed since the approval.
+ * Files added, removed or changed since you recognised it.
  */
 changed: Array<string>, approved_at: number | null, 
 /**

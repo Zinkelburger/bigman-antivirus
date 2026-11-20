@@ -91,18 +91,23 @@ enum Commands {
         #[arg(long)]
         approve_sha256: String,
     },
+    /// The files that start programs or decide how you log in, compared with
+    /// the list you said you recognise.
     Changes {
-        #[arg(long)]
+        /// Say you recognise the startup files a report listed: the report ID.
+        /// Refused if anything changed since that list was made.
+        #[arg(long, value_name = "REPORT_ID")]
         accept_baseline: Option<String>,
     },
     /// Installed skills and plugins for Claude Code, OpenCode and Codex: what each
-    /// runs without asking, what it pre-approves, and whether you approved it.
+    /// runs without asking, what it pre-approves, and whether you recognise it.
     Skills {
-        /// Approve the version a report listed: the report ID and the item's
-        /// number (from the list) or key.
+        /// Say you recognise the version a report listed: the report ID and the
+        /// item's number (from the list) or key.
         #[arg(long, num_args = 2, value_names = ["REPORT_ID", "ITEM"])]
         approve: Option<Vec<String>>,
-        /// Take back an approval by the item's key, restoring the one it replaced.
+        /// Take back that you recognise a skill or plugin, by its key. The
+        /// version you recognised before comes back if there was one.
         #[arg(long, value_name = "KEY")]
         revoke: Option<String>,
     },
@@ -111,11 +116,12 @@ enum Commands {
     /// memory or deleted files, packet access, BPF programs, and who watches your
     /// credential folders.
     Running {
-        /// Mark a row as known, pinned to what it is now: the report ID and the
-        /// row's number (from the list) or key.
+        /// Say you recognise a row, pinned to what it is now: the report ID and
+        /// the row's number (from the list) or key.
         #[arg(long, num_args = 2, value_names = ["REPORT_ID", "ROW"])]
         known: Option<Vec<String>>,
-        /// Take a mark back by the row's key, restoring the one it replaced.
+        /// Take back that you recognise a row, by its key. What you recognised
+        /// before comes back if there was something.
         #[arg(long, value_name = "KEY")]
         forget: Option<String>,
         /// List every row with its number, key and pinned details.

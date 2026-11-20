@@ -3,6 +3,6 @@
   "fires": [
     "skill.changed"
   ],
-  "about": "An approved skill whose SKILL.md changed afterwards.",
+  "about": "A skill you recognised whose SKILL.md changed afterwards.",
   "input": "input.json"
 }

@@ -22,11 +22,11 @@ pub struct Attention {
 #[serde(rename_all = "snake_case")]
 #[ts(export)]
 pub enum Verb {
-    /// Protect > Running: Mark as known.
+    /// Protect › Running: I recognise this.
     MarkKnown,
-    /// Protect > AI skills: Approve.
+    /// Protect › AI skills: I recognise this.
     Approve,
-    /// Protect > Startup files: Accept as baseline.
+    /// Protect › Startup files: I recognise these.
     AcceptBaseline,
     /// Protect > Hardening: Leave as it is.
     LeaveAsIs,
@@ -44,11 +44,11 @@ pub enum Verb {
     /// Bigman, on upgrading: the decision was made before items were tracked.
     CarriedOver,
     // Reopening.
-    /// Take back the mark (Running).
+    /// Take back: you recognise this (Running).
     TakeBackMark,
-    /// Take back approval (AI skills).
+    /// Take back: you recognise this (AI skills).
     TakeBackApproval,
-    /// Restore the previous baseline (Startup files).
+    /// Take back: you recognise the startup files.
     RestoreBaseline,
     /// Suggest again (Hardening).
     SuggestAgain,
@@ -178,7 +178,7 @@ pub struct DecidedItem {
     pub severity: Option<super::Severity>,
 }
 
-/// One past decision for Protect > Decisions: closings or reopenings made
+/// One past decision for Activity › Decisions: closings or reopenings made
 /// together (the same verb, by the same account, at the same moment, on the
 /// same thing), newest first, with the way to take it back while it holds.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
