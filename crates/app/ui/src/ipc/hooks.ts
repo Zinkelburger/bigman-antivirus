@@ -56,7 +56,7 @@ export function useScanItems(report: string | null) {
   });
 }
 
-/** The rows a Running system report listed, with what you marked as known. */
+/** The rows a Running system report listed, with what you said you recognise. */
 export function useRunningItems(report: string | null) {
   return useQuery({
     queryKey: ["running-items", report],

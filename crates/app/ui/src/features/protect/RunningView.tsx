@@ -1,8 +1,8 @@
 // Protect > Running system: processes, kernel modules and sockets looked at two
 // ways, with where the answers differ, and what ordinary tools do not list
 // (programs running from memory, packet access, BPF programs, watchers of
-// credential folders). A row you mark as known stops counting until one of its
-// pinned details changes. Rows where two views disagree cannot be marked.
+// credential folders). A row you say you recognise stops counting until one of
+// its pinned details changes. Rows where two views disagree are not offered that.
 import type { ColumnDef } from "@tanstack/react-table";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -45,27 +45,27 @@ const SECTION: Record<RunningItem["section"], string> = {
 
 const STANDING_ORDER: Record<RunningItem["standing"], number> = { changed: 0, new: 1, known: 2 };
 
-/** Who decided: a mark is always yours, never Bigman's. */
+/** Who decided: recognising a row is always yours, never Bigman's. Blank until you have. */
 function standing(item: RunningItem, now: number): string {
   const when = item.known_at === null ? "" : ` ${ago(item.known_at, now)}`;
   switch (item.standing) {
     case "changed":
-      return `Changed since you marked it${when}`;
+      return `Changed since you recognised it${when}`;
     case "known":
-      return `Marked${when}`;
+      return `Recognised${when}`;
     case "new":
-      return "Not yet";
+      return item.section === "disagreements" ? "Not offered" : "";
   }
 }
 
-/** Rows that count: not marked as known (or changed since), and rated Review or High. */
+/** Rows that count: not recognised (or changed since), and rated Review or High. */
 const counts = (item: RunningItem) => item.standing !== "known" && item.severity !== "info";
 
 function ordered(items: RunningItem[]): RunningItem[] {
   return [...items].sort(
     (a, b) =>
-      // Rows you marked as known come last; the rest lead with the most severe,
-      // and a row that changed since your mark comes before a new one.
+      // Rows you recognise come last; the rest lead with the most severe,
+      // and a row that changed since then comes before a new one.
       Number(a.standing === "known") - Number(b.standing === "known") ||
       SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity] ||
       STANDING_ORDER[a.standing] - STANDING_ORDER[b.standing] ||
@@ -90,7 +90,7 @@ const columns = (now: number): ColumnDef<RunningItem>[] => [
   },
   {
     id: "standing",
-    header: "Known to you",
+    header: "Recognised",
     accessorFn: (i) => standing(i, now),
     sortingFn: (a, b) => STANDING_ORDER[a.original.standing] - STANDING_ORDER[b.original.standing],
     cell: ({ row }) => <span className="line-clamp-2 whitespace-normal text-ink">{standing(row.original, now)}</span>,
@@ -178,7 +178,7 @@ function RunningDetail({ itemKey }: { itemKey: string }) {
   const actions = useRef<HTMLDivElement>(null);
   const mark = item?.standing;
   const marked = useRef(mark);
-  // The re-check after a mark can finish once its dialog has closed; the button
+  // The re-check after the decision can finish once its dialog has closed; the button
   // that had focus is then replaced, so focus moves to the one in its place.
   useEffect(() => {
     const replaced = marked.current !== undefined && mark !== undefined && marked.current !== mark;
@@ -197,15 +197,15 @@ function RunningDetail({ itemKey }: { itemKey: string }) {
   const pid = item.section === "programs" ? processOf(item) : null;
   return (
     <div className="flex min-h-full flex-col gap-5">
-      <section aria-label="Known to you" className="flex flex-col gap-2">
+      <section aria-label="Recognised" className="flex flex-col gap-2">
         <p className="m-0 text-ink">
-          <span className="font-semibold">{!markable ? "Cannot be marked as known" : item.standing === "new" ? "Not marked as known" : standing(item, nowSeconds())}</span>
+          <span className="font-semibold">{!markable ? "Stays listed until it goes away" : item.standing === "new" ? "Not recognised yet" : standing(item, nowSeconds())}</span>
           <span className="text-ink-muted">
             {" · "}
             {SECTION[item.section]}
           </span>
         </p>
-        {item.standing === "changed" && <EvidenceBlock text={item.changed.join("\n")} label="What changed since your mark" />}
+        {item.standing === "changed" && <EvidenceBlock text={item.changed.join("\n")} label="What changed since you recognised it" />}
       </section>
 
       <FindingEvidence
@@ -214,8 +214,8 @@ function RunningDetail({ itemKey }: { itemKey: string }) {
 
       {markable ? (
         <>
-          <Facts id="running-pinned" heading="A mark holds while these stay the same" facts={item.facts.filter((f) => f.pinned)} />
-          <Facts id="running-moving" heading="Not part of a mark" facts={item.facts.filter((f) => !f.pinned)} />
+          <Facts id="running-pinned" heading="It counts again if one of these changes" facts={item.facts.filter((f) => f.pinned)} />
+          <Facts id="running-moving" heading="These can change without it counting again" facts={item.facts.filter((f) => !f.pinned)} />
         </>
       ) : (
         <Facts id="running-details" heading="What was seen" facts={item.facts} />
@@ -238,13 +238,13 @@ function RunningDetail({ itemKey }: { itemKey: string }) {
         {markable && item.standing !== "known" && (
           <ActionDialog
             action={{ kind: "mark_known", report: report.id, key: item.key }}
-            label={item.standing === "changed" ? "Mark this version as known…" : "Mark as known…"}
+            label={item.standing === "changed" ? "I recognise this version…" : "I recognise this…"}
             // A High row is something to read about, not a warning to clear.
             variant={item.severity === "high" ? "secondary" : "primary"}
             onDone={after}
           />
         )}
-        {item.known_at !== null && <ActionDialog action={{ kind: "forget_known", key: item.key }} label="Take back the mark…" variant="quiet" onDone={after} />}
+        {item.known_at !== null && <ActionDialog action={{ kind: "forget_known", key: item.key }} label="Take back…" variant="quiet" onDone={after} />}
         {pid !== null && <StopThis pid={pid} />}
         <span role="status" className="text-small text-ink-muted">
           {recheck.isPending ? "Checking again…" : recheck.isSuccess ? `Checked ${ago(recheck.data.created, nowSeconds())}. Still listed.` : ""}
@@ -275,7 +275,7 @@ function Coverage({ id }: { id: string }) {
 const HOW = [
   "Bigman asks your system three questions in two different ways: which programs are running, which kernel modules are loaded, and which network connections are open. Anything that is in one answer and not the other is listed.",
   "It also lists what ordinary tools leave out: programs running with no file on disk, programs reading network traffic directly, small programs loaded into the kernel (BPF), and programs watching the folders that hold your keys.",
-  "When you recognise a row, mark it as known. It stays listed and stops counting until its details change. Rows where two views disagree cannot be marked: nothing ordinary causes them.",
+  "When you recognise a row, say so. It stays listed and stops counting until its details change. Rows where two views disagree are not offered that: nothing ordinary causes them.",
   "A short list is not proof that nothing is hidden. Something that hides from every view at once hides from this check too.",
 ];
 
@@ -323,8 +323,8 @@ export function RunningView() {
   const incomplete = full !== undefined && reportStatus(full) === "Incomplete";
   // One of the three results leads; the counts follow it.
   // Rows, not entries: the tab counts entries to review, which a row enters once.
-  const result = review ? `${String(review)} rated Review or High, not marked as known` : incomplete ? "Incomplete" : null;
-  const summary = [result, info ? `${String(info)} listed for information` : null, known ? `${String(known)} marked as known` : null]
+  const result = review ? `${String(review)} rated Review or High, not recognised yet` : incomplete ? "Incomplete" : null;
+  const summary = [result, info ? `${String(info)} listed for information` : null, known ? `${String(known)} you recognise` : null]
     .filter(Boolean)
     .join(" · ");
   const recheck = () => check.mutate({ type: "running" });

@@ -1,5 +1,5 @@
 // Protect > Startup files: the files that start programs or decide how you log
-// in, compared on a schedule with the list you marked as known. The first list
+// in, compared on a schedule with the list you said you recognise. The first list
 // is yours to look through and mark; Bigman never marks it for you. After
 // that, only what changes is listed here.
 import {
@@ -32,7 +32,7 @@ function useLatest(check: ReturnType<typeof useCheck>): Report | undefined {
 const WHAT = (
   <>
     systemd units, autostart entries, shell profiles, cron, PAM, the loader, SSH, D-Bus services and more. Each change is checked against
-    the package that installed the file. A list marked as known records what was there; it does not say those entries are trustworthy.
+    the package that installed the file. The list you recognise records what was there; it does not say those entries are trustworthy.
   </>
 );
 
@@ -62,13 +62,13 @@ export function StartupView() {
   const first = baseline === null;
   const status = reportStatus(latest);
   const heading = first
-    ? `Look through your ${plural(count, "startup entry")}, then mark them as known`
+    ? `Look through your ${plural(count, "startup entry")}, then say whether you recognise them`
     : status === "Incomplete"
       ? "The last comparison is incomplete"
       : rated
-        ? `${plural(rated, "change")} to review since you marked the startup files as known`
+        ? `${plural(rated, "change")} to review since you recognised the startup files`
         : count
-          ? `${plural(count, "change")} since you marked the startup files as known, each one explained by a package`
+          ? `${plural(count, "change")} since you recognised the startup files, each one explained by a package`
           : null;
   return (
     <div className="flex flex-col gap-4">
@@ -79,16 +79,16 @@ export function StartupView() {
       )}
       <p className="m-0 max-w-[60ch] text-ink-muted">
         {first
-          ? `Bigman recorded these files on its own. Look through them for anything you do not recognise, such as a program started from your home folder, Downloads or /tmp, or an SSH key you did not add. Marking them as known is your decision: later comparisons then list only what changes.`
-          : `Marked as known on ${formatDate(baseline)}. Bigman compares the files with that list and lists only what changed.`}
+          ? `Bigman recorded these files on its own. Look through them for anything you do not recognise, such as a program started from your home folder, Downloads or /tmp, or an SSH key you did not add. Recognising them is your decision: later comparisons then list only what changes.`
+          : `You said you recognise them on ${formatDate(baseline)}. Bigman compares the files with that list and lists only what changed.`}
       </p>
       <div className="flex flex-wrap items-center justify-between gap-3">
         {schedule}
-        {!first && <ActionDialog action={{ kind: "restore_previous_baseline" }} label="Take back the mark…" variant="quiet" />}
+        {!first && <ActionDialog action={{ kind: "restore_previous_baseline" }} label="Take back…" variant="quiet" />}
       </div>
       {check.error && <IncompleteNotice title="The comparison did not finish" errors={[check.error.message]} />}
       {report ? (
-        // The full list, its findings first, and the Mark as known… that decides it.
+        // The full list, its findings first, and the "I recognise these…" that decides it.
         (heading !== null || report.errors.length > 0) && (
           <section aria-label="Startup files" className="rounded-panel border border-rule bg-surface p-4">
             <ReportPanel report={report} now={now} inline subjectShown />

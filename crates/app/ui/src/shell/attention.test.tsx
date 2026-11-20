@@ -98,7 +98,7 @@ describe("Entries to review", () => {
     expect(within(tabs).getByRole("tab", { name: "Updates" })).toBeInTheDocument();
   });
 
-  it("closes a running-system entry when its row is marked as known, and reopens it when the mark is taken back", async () => {
+  it("closes a running-system entry when you say you recognise its row, and reopens it when that is taken back", async () => {
     useShell.setState({ tab: "protect", protectView: "running" });
     const { user } = renderApp();
     const tabs = await screen.findByRole("tablist", { name: "Protect" });
@@ -107,18 +107,18 @@ describe("Entries to review", () => {
     const grid = await screen.findByRole("grid", { name: "Running system" });
     await user.click(within(grid).getByRole("row", { name: /agent is told whenever/ }));
     const panel = await screen.findByRole("dialog", { name: "agent is told whenever /home/sam/.ssh changes" });
-    await user.click(within(panel).getByRole("button", { name: "Mark as known…" }));
-    const dialog = await screen.findByRole("dialog", { name: "Mark as known" });
-    await user.click(await within(dialog).findByRole("button", { name: "Mark as known" }));
-    expect(await within(dialog).findByText(/^Marked as known:/)).toBeInTheDocument();
+    await user.click(within(panel).getByRole("button", { name: "I recognise this…" }));
+    const dialog = await screen.findByRole("dialog", { name: "You recognise this" });
+    await user.click(await within(dialog).findByRole("button", { name: "I recognise this" }));
+    expect(await within(dialog).findByText(/^Recorded as recognised:/)).toBeInTheDocument();
     await user.click(within(dialog).getByRole("button", { name: "Close dialog" }));
     await waitFor(() => expect(within(tabs).getByRole("tab", { name: "Running, 1 to review" })).toBeInTheDocument());
     expect(tab(/^Overview 10 to review/)).toBeInTheDocument();
 
-    await user.click(await within(panel).findByRole("button", { name: "Take back the mark…" }));
-    const back = await screen.findByRole("dialog", { name: "Take back the mark" });
+    await user.click(await within(panel).findByRole("button", { name: "Take back…" }));
+    const back = await screen.findByRole("dialog", { name: "Take back: you recognise this" });
     await user.click(await within(back).findByRole("button", { name: "Take back" }));
-    expect(await within(back).findByText(/^No longer marked as known:/)).toBeInTheDocument();
+    expect(await within(back).findByText(/^No longer recorded as recognised:/)).toBeInTheDocument();
     await user.click(within(back).getByRole("button", { name: "Close dialog" }));
     await waitFor(() => expect(within(tabs).getByRole("tab", { name: "Running, 2 to review" })).toBeInTheDocument());
     expect(tab(/^Overview 11 to review/)).toBeInTheDocument();

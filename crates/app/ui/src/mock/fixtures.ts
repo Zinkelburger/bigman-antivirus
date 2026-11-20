@@ -205,7 +205,7 @@ export function history(scenario: string): Report[] {
 }
 
 const STARTUP_NOTE =
-  "Records content, mode, owner and file capabilities of startup, scheduling, login, PAM, loader, kernel-module, udev, SSH, name-resolution and desktop-handler files. A list marked as known is what was there, not proof of trust; it does not identify the writer.";
+  "Records content, mode, owner and file capabilities of startup, scheduling, login, PAM, loader, kernel-module, udev, SSH, name-resolution and desktop-handler files. The list you recognise is what was there, not proof of trust; it does not identify the writer.";
 
 /** A startup-file comparison as the daemon's schedule leaves it, per scenario. */
 export function startupReport(scenario: string, id: string, created: number): Report {
@@ -214,7 +214,7 @@ export function startupReport(scenario: string, id: string, created: number): Re
     severity: "info" as const,
     summary: `Recorded: ${category}`,
     evidence: `${path}\n${category}\n${owner}\nmode 0644, owner 0:0`,
-    action: "Look through it before you mark the list as known.",
+    action: "Look through it before you say you recognise the list.",
   });
   const base = {
     id,
@@ -255,6 +255,6 @@ export function startupReport(scenario: string, id: string, created: number): Re
       entry("/home/sam/.ssh/authorized_keys", "SSH keys that can log in", "Not owned by any package"),
       entry("/etc/ld.so.conf.d/pipewire-jack-x86_64.conf", "loader configuration", "Owned by pipewire-jack-audio-connection-kit-libs-1.4.9-1.fc44, matches the package"),
     ],
-    coverage: { checked, notes: [STARTUP_NOTE, "Nothing is marked as known yet. Look through this list before you mark it as known."], skipped: [] },
+    coverage: { checked, notes: [STARTUP_NOTE, "You have not said you recognise these yet. Look through this list first."], skipped: [] },
   };
 }

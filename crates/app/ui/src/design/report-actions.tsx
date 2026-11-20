@@ -14,7 +14,7 @@ import { Toggle } from "./components/Toggle";
 import { plural } from "./format";
 
 /** The quarantine entry holding this scanned file, if it is still in quarantine. */
-/** What to look at before marking the startup files as known: the rated entries first. */
+/** What to look at before saying you recognise the startup files: the rated entries first. */
 function BaselineAdvice({ report }: { report: Report }) {
   const high = report.findings.filter((f) => f.severity === "high").length;
   const review = report.findings.filter((f) => f.severity === "review").length;
@@ -30,7 +30,7 @@ function BaselineAdvice({ report }: { report: Report }) {
   return (
     <p className="m-0 max-w-[56ch] text-ink">
       {plural(high + review, "entry")} {high + review === 1 ? "is" : "are"} rated {rated}. Read {high + review === 1 ? "it" : "them"}{" "}
-      above before you mark the list as known. If you do not recognise one, search its name, or ask whoever set up this computer.
+      above before you say you recognise the list. If one is unfamiliar, search its name, or ask whoever set up this computer.
     </p>
   );
 }
@@ -272,19 +272,19 @@ function KindFollowUp({ report }: { report: Report }) {
       ) : null;
     case "AI skills and plugins":
       // Reviewed one at a time, with their files, in Protect > AI skills.
-      return <p className="m-0 max-w-[56ch] text-ink-muted">Read each one and mark it as known in Protect › AI skills.</p>;
+      return <p className="m-0 max-w-[56ch] text-ink-muted">Read each one in Protect › AI skills, and say there which you recognise.</p>;
     case "Skill check":
       return report.details ? <SkillSource report={report} /> : null;
     case "Persistence changes":
       return report.errors.length === 0 ? (
         <section className="flex flex-col gap-2">
           <p className="m-0 max-w-[56ch] text-ink-muted">
-            Marking them as known records this list as it is now, so the next comparison shows only what changes after it.
-            It does not say anything in it is trustworthy, and you can take it back.
+            Saying you recognise these records the list as it is now, so the next comparison shows only what changes after
+            it. It does not say anything in it is trustworthy, and you can take it back.
           </p>
           <BaselineAdvice report={report} />
           <div>
-            <ActionDialog action={{ kind: "accept_baseline", report: report.id }} label="Mark as known…" />
+            <ActionDialog action={{ kind: "accept_baseline", report: report.id }} label="I recognise these…" />
           </div>
         </section>
       ) : null;

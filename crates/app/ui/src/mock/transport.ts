@@ -88,7 +88,7 @@ class MockDaemon {
   preferences: Preferences = { check_updates: true, watch_downloads: true, watch_projects: true, update_signatures: true };
   /** Every closing and reopening, oldest first, as the daemon's closings table keeps them. */
   log: { id: number; at: number; source: Event["source"]; key: string; verb: Verb; reopen: boolean; by: string; subject: string; through: number }[] = [];
-  /** When the startup files were last marked as known, and the one before (for Take back). */
+  /** When the person last said they recognise the startup files, and the time before (for Take back). */
   baseline: number | null = null;
   baselineBefore: number | null = null;
   services: boolean;
@@ -127,7 +127,7 @@ class MockDaemon {
     this.signatures = status?.signatures ?? null;
     this.reports = scenario === "empty" ? [] : history(scenario);
     // The daemon's schedule has compared the startup files: a first list to mark,
-    // or, on a machine already set up, the comparison with the list marked before.
+    // or, on a machine already set up, the comparison with the list recognised before.
     if (scenario === "calm" || scenario === "incomplete") this.baseline = NOW - 20 * 86_400;
     // The schedule's startup list, entered as the daemon enters it (an entry to review when it rates one).
     if (scenario !== "empty") {
@@ -488,25 +488,25 @@ class MockDaemon {
       case "accept_baseline": {
         const r = this.reports.find((x) => x.id === action.report);
         const n = r?.findings.length ?? 0;
-        return plan("Mark the startup files as known", "Mark as known", `Mark these ${String(n)} startup entries as known, as they are now. Later comparisons show only what changes after this. It does not say they are trustworthy, and Bigman refuses if anything changed since this list was made.`, (r?.findings ?? []).map((f) => f.evidence.split("\n")[0]).join("\n"), this.baseline === null ? "Take back forgets this list, and the next comparison lists every startup file again." : "Bigman keeps the list this replaces; Take back puts it back.");
+        return plan("You recognise these startup files", "I recognise these", `Record these ${String(n)} startup entries, as they are now, as ones you recognise. Later comparisons show only what changes after this. It does not say they are trustworthy, and Bigman refuses if anything changed since this list was made.`, (r?.findings ?? []).map((f) => f.evidence.split("\n")[0]).join("\n"), this.baseline === null ? "Take back forgets this list, and the next comparison lists every startup file again." : "Bigman keeps the list this replaces; Take back puts it back.");
       }
-      case "restore_previous_baseline": return plan("Take back the mark on startup files", "Take back", this.baselineBefore !== null ? "Put back the list of startup files that was marked as known before this one. Nothing on this computer changes." : "Forget the list of startup files marked as known, so the next comparison lists every startup file again for you to look through. Nothing on this computer changes.", "");
+      case "restore_previous_baseline": return plan("Take back: you recognise the startup files", "Take back", this.baselineBefore !== null ? "Put back the list of startup files you recognised before this one. Nothing on this computer changes." : "Forget the list of startup files you recognised, so the next comparison lists every startup file again for you to look through. Nothing on this computer changes.", "");
       case "approve_skill": {
         const item = this.skillItems.get(action.report)?.find((i) => i.key === action.key);
         const flagged = item?.findings.filter((f) => f.severity !== "info").length ?? 0;
         const high = item?.findings.find((f) => f.severity === "high");
         const more = high && flagged > 1 ? `, and ${String(flagged - 1)} more to review` : "";
-        const note = high ? ` It has a High finding, "${high.summary}"${more}; marking it as known records that you read it and does not dismiss it.` : flagged ? ` It has ${String(flagged)} finding${flagged === 1 ? "" : "s"} to review; marking it as known does not dismiss them.` : "";
-        return { ...plan("Mark this version as known", "Mark as known", `Mark this exact version of ${item?.name ?? "it"} as known, as you read it. Bigman reports it if any of its files change afterwards. It is your record, not a verdict on it.${note}`, `${item?.root ?? ""}\nSHA-256 of its files: ${item?.hash ?? ""}\n\nFiles:\n${(item?.files ?? []).map((f) => `  ${f.path}  ${String(f.bytes)} bytes`).join("\n")}`, "Take the mark back at any time; an earlier mark is restored."), details_label: "What the mark records" };
+        const note = high ? ` It has a High finding, "${high.summary}"${more}; saying you recognise it records that you read it and does not dismiss the finding.` : flagged ? ` It has ${String(flagged)} finding${flagged === 1 ? "" : "s"} to review; saying you recognise it does not dismiss them.` : "";
+        return { ...plan("You recognise this version", "I recognise this", `Record this exact version of ${item?.name ?? "it"}, as you read it, as one you recognise. Bigman reports it if any of its files change afterwards. It is your record, not a verdict on it.${note}`, `${item?.root ?? ""}\nSHA-256 of its files: ${item?.hash ?? ""}\n\nFiles:\n${(item?.files ?? []).map((f) => `  ${f.path}  ${String(f.bytes)} bytes`).join("\n")}`, "Take it back at any time; what you recognised before is restored."), details_label: "What is recorded" };
       }
-      case "revoke_skill_approval": return plan("Take back the mark", "Take back", `Stop treating ${this.skills.find((i) => i.key === action.key)?.name ?? "this skill or plugin"} as known. An earlier mark comes back if there was one; otherwise it is listed as not marked as known.`, action.key);
+      case "revoke_skill_approval": return plan("Take back: you recognise this", "Take back", `Stop treating ${this.skills.find((i) => i.key === action.key)?.name ?? "this skill or plugin"} as one you recognise. The version you recognised before comes back if there was one; otherwise it is listed as not recognised yet.`, action.key);
       case "mark_known": {
         const item = this.runningItems.get(action.report)?.find((i) => i.key === action.key);
-        if (item?.section === "disagreements") throw new Error("Rows where two views disagree cannot be marked as known.");
+        if (item?.section === "disagreements") throw new Error("Rows where two views disagree stay listed until they go away.");
         return {
-          ...plan("Mark as known", "Mark as known", `Record "${item?.title ?? "this row"}" as something you recognise, as it is now. It stays in the list and stops counting as something to review. If one of the details below changes, it counts again and says what changed.`, (item?.facts ?? []).filter((f) => f.pinned).map((f) => `${f.label}: ${f.value}`).join("\n"), "Take the mark back at any time; an earlier mark is restored."),
-          note: item && item.severity !== "info" ? "Marking does not change its rating or make it harmless. It records that you recognise it." : null,
-          details_label: "What the mark records",
+          ...plan("You recognise this", "I recognise this", `Record "${item?.title ?? "this row"}" as something you recognise, as it is now. It stays in the list and stops counting as something to review. If one of the details below changes, it counts again and says what changed.`, (item?.facts ?? []).filter((f) => f.pinned).map((f) => `${f.label}: ${f.value}`).join("\n"), "Take it back at any time; what you recognised before is restored."),
+          note: item && item.severity !== "info" ? "This does not change its rating or make it harmless. It records that you recognise it." : null,
+          details_label: "What is recorded",
         };
       }
       case "stop_and_watch": {
@@ -536,7 +536,7 @@ class MockDaemon {
           details_label: "Exactly what runs",
         };
       }
-      case "forget_known": return plan("Take back the mark", "Take back", `Stop treating "${this.runningRows.find((i) => i.key === action.key)?.title ?? "this row"}" as something you recognise. An earlier mark comes back if there was one; otherwise it counts as something to review again.`, "");
+      case "forget_known": return plan("Take back: you recognise this", "Take back", `Stop treating "${this.runningRows.find((i) => i.key === action.key)?.title ?? "this row"}" as something you recognise. What you recognised before comes back if there was something; otherwise it counts as something to review again.`, "");
       case "quarantine": {
         const item = this.items.get(action.report)?.[action.index];
         return plan("Quarantine a file", "Quarantine", "Save a private recovery copy, check the file is unchanged since the scan, then remove it from its folder. No other file is touched.", `${item?.path ?? ""}\nSignature ${item?.signature ?? ""}\nSHA-256 ${item?.hash ?? ""}`, "Undo restores it, as long as nothing new has taken its path.");
@@ -632,19 +632,19 @@ class MockDaemon {
         this.baseline = now();
         // The daemon compares again on its next pass, against the list just marked.
         setTimeout(() => this.save(startupReport("calm", id(), now())), 1_000 * this.speed);
-        return done("Marked as known. Later comparisons show only what changes after this.", null, { kind: "restore_previous_baseline" });
+        return done("Recorded: you recognise these startup files. Later comparisons show only what changes after this.", null, { kind: "restore_previous_baseline" });
       }
       case "approve_skill": {
         const item = this.skills.find((i) => i.key === action.key);
         if (!item) throw new Error("That skill or plugin is not in this report");
         this.skills = this.skills.map((i) => (i.key === action.key ? { ...i, status: "approved", approved_at: now(), changed: [] } : i));
-        return done(`${item.name} is marked as known as it is now.`, null, { kind: "revoke_skill_approval", key: action.key });
+        return done(`Recorded: you recognise ${item.name} as it is now.`, null, { kind: "revoke_skill_approval", key: action.key });
       }
       case "mark_known": {
         const item = this.runningRows.find((i) => i.key === action.key);
         if (!item) throw new Error("That row is not in this report");
         this.runningRows = this.runningRows.map((i) => (i.key === action.key ? { ...i, standing: "known", known_at: now(), changed: [] } : i));
-        return done(`Marked as known: ${item.title}`, null, { kind: "forget_known", key: action.key });
+        return done(`Recorded as recognised: ${item.title}`, null, { kind: "forget_known", key: action.key });
       }
       case "stop_and_watch": {
         const p = this.programs.find((x) => x.pid === action.pid && x.start === action.start);
@@ -671,19 +671,19 @@ class MockDaemon {
       case "forget_known": {
         const item = this.runningRows.find((i) => i.key === action.key);
         this.runningRows = this.runningRows.map((i) => (i.key === action.key ? { ...i, standing: "new", known_at: null } : i));
-        return done(`No longer marked as known: ${item?.title ?? "this row"}`);
+        return done(`No longer recorded as recognised: ${item?.title ?? "this row"}`);
       }
       case "revoke_skill_approval": {
         const item = this.skills.find((i) => i.key === action.key);
         this.skills = this.skills.map((i) => (i.key === action.key ? { ...i, status: "unreviewed", approved_at: null } : i));
-        return done(`${item?.name ?? "It"} is no longer marked as known.`);
+        return done(`${item?.name ?? "It"} is no longer recorded as recognised.`);
       }
       case "restore_previous_baseline": {
-        if (this.baseline === null) throw new Error("The startup files are not marked as known, so there is nothing to take back");
+        if (this.baseline === null) throw new Error("You have not said you recognise the startup files, so there is nothing to take back");
         const had = this.baselineBefore !== null;
         this.baseline = this.baselineBefore;
         this.baselineBefore = null;
-        return done(had ? "The list marked as known before is back." : "The startup files are no longer marked as known.");
+        return done(had ? "The list you recognised before is back." : "The startup files are no longer recorded as recognised.");
       }
       case "services":
         this.services = !action.remove;

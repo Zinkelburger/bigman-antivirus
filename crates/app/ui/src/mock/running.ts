@@ -1,6 +1,6 @@
 // Running-system rows for the mock daemon: one disagreement between two views
 // (findings scenario only), one program to review, one row that changed since
-// it was marked as known, and the informational rows every desktop has.
+// it was recognised, and the informational rows every desktop has.
 import type { Finding, Program, Report, RunningItem } from "@/ipc";
 import { NOW, report } from "./fixtures";
 
@@ -111,7 +111,7 @@ export function seedRunning(scenario: string): RunningItem[] {
       severity: "review",
       title: "5 BPF program names are loaded in the kernel",
       evidence: `Names, from the kernel's symbol list (/proc/kallsyms):\n${[...BPF, "trace_openat"].sort().join("\n")}`,
-      action: "Mark the list as known once you recognise it; Bigman then reports when a name is added. The command below shows each program's type and what loaded it.",
+      action: "Once you recognise the list, say so; Bigman then reports when a name is added. The command below shows each program's type and what loaded it.",
       command: "sudo bpftool prog list",
       facts: [{ label: "Names", value: [...BPF, "trace_openat"].sort().join(", "), pinned: true }],
       standing: "changed",
@@ -144,7 +144,7 @@ export function runningReport(items: RunningItem[], id: string, created: number,
     .map((i) => ({
       rule: i.rule,
       severity: i.severity,
-      summary: i.standing === "changed" ? `${i.title} (changed since you marked it as known)` : i.title,
+      summary: i.standing === "changed" ? `${i.title} (changed since you recognised it)` : i.title,
       evidence: i.standing === "changed" ? `${i.evidence}\nChanged: ${i.changed.join("; ")}` : i.evidence,
       action: i.action,
       ...(i.command ? { command: i.command } : {}),
@@ -166,7 +166,7 @@ export function runningReport(items: RunningItem[], id: string, created: number,
         "Programs that read packets below TCP and UDP (packet and raw sockets)",
       ],
       notes: [
-        ...(known ? [`${String(known)} ${known === 1 ? "row you marked as known is" : "rows you marked as known are"} unchanged and not counted.`] : []),
+        ...(known ? [`${String(known)} ${known === 1 ? "row you recognise is" : "rows you recognise are"} unchanged and not counted.`] : []),
         "Program details (files, sockets, watches, environment) are read for your own programs only; other accounts' programs are checked by name.",
         "A kernel module that filters every view at once defeats these comparisons. They find libraries injected into programs and modules that hide from one list; checking the disk from other trusted media is the reliable test.",
       ],

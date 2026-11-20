@@ -255,12 +255,12 @@ export function ReadyDetail({ item, readiness, brief = false, go }: { item: Read
     }
     case "baseline":
       if (item.done && readiness.baseline !== null) {
-        return p(`Marked as known on ${formatDate(readiness.baseline)}. Bigman compares them with that list every six hours and lists only what changes.`);
+        return p(`You said you recognise them on ${formatDate(readiness.baseline)}. Bigman compares them with that list every six hours and lists only what changes.`);
       }
       if (!latest) {
         return (
           <>
-            {p("These are the files that start programs or decide how you log in. Bigman lists them within ten minutes of starting; then you look through the list and mark it as known.")}
+            {p("These are the files that start programs or decide how you log in. Bigman lists them within ten minutes of starting; then you look through the list and say whether you recognise it.")}
             {row(
               <ActionButton key="compare" busy={compare.isPending} onClick={() => compare.mutate({ type: "changes" })}>
                 List them now
@@ -274,7 +274,7 @@ export function ReadyDetail({ item, readiness, brief = false, go }: { item: Read
           {p(
             brief
               ? `Bigman listed ${plural(latest.summary?.findings ?? latest.findings.length, "file")} that start programs or decide how you log in. Only you can say you recognise them.`
-              : `Bigman listed ${plural(latest.summary?.findings ?? latest.findings.length, "startup entry")} ${ago(latest.created, now)}: the files that start programs or decide how you log in. Look through them and mark them as known; later comparisons then show only what changes. Only you can do this: Bigman never marks them for you.`,
+              : `Bigman listed ${plural(latest.summary?.findings ?? latest.findings.length, "startup entry")} ${ago(latest.created, now)}: the files that start programs or decide how you log in. Look through them and say you recognise them; later comparisons then show only what changes. Only you can do this: Bigman never decides it for you.`,
           )}
           {go.openProtect && row(
             <ActionButton key="open" variant="primary" onClick={() => go.openProtect?.("startup")}>

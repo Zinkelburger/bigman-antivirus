@@ -96,7 +96,7 @@ export function DecisionsView() {
       </p>
       {decisions.data.length === 0 ? (
         <EmptyState>
-          When you mark something as known, leave a suggestion as it is or mark an entry as reviewed, it is listed here with the way to take it
+          When you say you recognise something, leave a suggestion as it is or mark an entry as reviewed, it is listed here with the way to take it
           back.
         </EmptyState>
       ) : (

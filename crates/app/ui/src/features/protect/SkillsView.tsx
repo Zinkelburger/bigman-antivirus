@@ -1,6 +1,6 @@
 // Protect > AI skills: every skill and plugin Claude Code, OpenCode and Codex
-// load, what each runs without asking, and the version you marked as known.
-// A mark records the exact files read; a later change to any of them is flagged.
+// load, what each runs without asking, and the version you said you recognise.
+// That records the exact files read; a later change to any of them is flagged.
 import type { ColumnDef } from "@tanstack/react-table";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -53,11 +53,11 @@ function status(item: SkillItem, now: number): { line: string; detail: string | 
   const when = item.approved_at === null ? null : ago(item.approved_at, now);
   switch (item.status) {
     case "changed":
-      return { line: "Changed", detail: when ? `since you marked it as known ${when}` : "since you marked it as known" };
+      return { line: "Changed", detail: when ? `since you recognised it ${when}` : "since you recognised it" };
     case "approved":
-      return { line: "Marked as known", detail: when };
+      return { line: "Recognised", detail: when };
     case "unreviewed":
-      return { line: "Not marked as known yet", detail: null };
+      return { line: "Not recognised yet", detail: null };
   }
 }
 
@@ -162,7 +162,7 @@ function fileGroups(item: SkillItem): FileTreeGroup[] {
   const changed = [...files.filter((f) => f.change), ...removed];
   const rest = files.filter((f) => !f.change);
   return [
-    ...(changed.length ? [{ category: "Changed since you marked it", files: changed, open: true }] : []),
+    ...(changed.length ? [{ category: "Changed since you recognised it", files: changed, open: true }] : []),
     { category: changed.length ? "Other files" : "Files", files: rest, open: !changed.length },
   ].filter((g) => g.files.length > 0);
 }
@@ -234,7 +234,7 @@ function SkillDetail({ itemKey }: { itemKey: string }) {
         </p>
         {item.status === "changed" && (
           <p className="m-0 max-w-[56ch] text-ink">
-            {plural(item.changed.length, "file")} changed since you marked it as known. Read {item.changed.length === 1 ? "it" : "them"} below
+            {plural(item.changed.length, "file")} changed since you recognised it. Read {item.changed.length === 1 ? "it" : "them"} below
             before using it again.
           </p>
         )}
@@ -339,14 +339,14 @@ function SkillDetail({ itemKey }: { itemKey: string }) {
         {item.status !== "approved" && (
           <ActionDialog
             action={{ kind: "approve_skill", report: report.id, key: item.key }}
-            label={item.status === "changed" ? "Mark this version as known…" : "Mark as known…"}
+            label={item.status === "changed" ? "I recognise this version…" : "I recognise this…"}
             // A High finding is something to read about, not a warning to clear.
             variant={high ? "secondary" : "primary"}
             onDone={after}
           />
         )}
         {item.approved_at !== null && (
-          <ActionDialog action={{ kind: "revoke_skill_approval", key: item.key }} label="Take back the mark…" variant="quiet" onDone={after} />
+          <ActionDialog action={{ kind: "revoke_skill_approval", key: item.key }} label="Take back…" variant="quiet" onDone={after} />
         )}
         <span role="status" className="text-small text-ink-muted">
           {recheck.isPending ? "Checking again…" : ""}
@@ -379,8 +379,8 @@ const HOW = (
   <>
     Skills and plugins for Claude Code, OpenCode and Codex can run commands, start servers and approve tools for the
     agent as soon as they load. Bigman reads each one as data and lists what it runs without asking and what its rules
-    find. Mark the version you read as known; if any of its files change afterwards, it is flagged here and in
-    Activity. Nothing in a skill is run, and the wording of its instructions is not judged, so marking one as known is
+    find. When you have read one and recognise it, say so; if any of its files change afterwards, it is flagged here
+    and in Activity. Nothing in a skill is run, and the wording of its instructions is not judged, so recognising one is
     your decision, not a verdict on the skill.
   </>
 );
@@ -414,8 +414,8 @@ export function SkillsView() {
   const flagged = list.filter((i) => toReview(i).length > 0).length;
   const summary = [
     list.length === 1 ? "1 skill or plugin" : `${String(list.length)} skills and plugins`,
-    count("changed") ? `${String(count("changed"))} changed since you marked them as known` : null,
-    count("unreviewed") ? `${String(count("unreviewed"))} not marked as known yet` : null,
+    count("changed") ? `${String(count("changed"))} changed since you recognised them` : null,
+    count("unreviewed") ? `${String(count("unreviewed"))} not recognised yet` : null,
     flagged ? `${String(flagged)} with findings` : null,
   ]
     .filter(Boolean)

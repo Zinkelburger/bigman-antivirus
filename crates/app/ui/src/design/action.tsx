@@ -40,7 +40,7 @@ const useOpenAction = create<ActionStore>((set) => ({
       const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       const row = opener?.closest("li");
       // The opener's parent first: a change often swaps the button for its
-      // counterpart in the same place ("Mark as known…" for "Take back the mark…").
+      // counterpart in the same place ("I recognise this…" for "Take back…").
       const fallbacks = [opener?.parentElement, row?.nextElementSibling, row?.previousElementSibling, opener?.closest("aside, section")];
       set({ current, opener, fallbacks: fallbacks.filter((e): e is Element => e != null) });
       return;

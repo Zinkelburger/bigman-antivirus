@@ -5,28 +5,28 @@ import { ProtectPage } from "./ProtectPage";
 import { useShell } from "@/shell/store";
 
 describe("Protect startup files", () => {
-  it("shows the list the schedule made, for you to look through and mark as known", async () => {
+  it("shows the list the schedule made, for you to look through and say you recognise", async () => {
     useShell.setState({ protectView: "startup" });
     const { user } = renderWithDaemon(<ProtectPage />);
-    expect(await screen.findByRole("heading", { name: "Look through your 8 startup entries, then mark them as known" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Look through your 8 startup entries, then say whether you recognise them" })).toBeInTheDocument();
     expect(screen.getByText(/Compared .* ago\. Bigman compares them every six hours/)).toBeInTheDocument();
     expect(await screen.findByText(/It does not say anything in it is trustworthy/)).toBeInTheDocument();
     expect(screen.getByText(/1 entry is rated 1 Review/)).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Mark as known…" }));
-    const dialog = await screen.findByRole("dialog", { name: "Mark the startup files as known" });
-    await user.click(await within(dialog).findByRole("button", { name: "Mark as known" }));
+    await user.click(screen.getByRole("button", { name: "I recognise these…" }));
+    const dialog = await screen.findByRole("dialog", { name: "You recognise these startup files" });
+    await user.click(await within(dialog).findByRole("button", { name: "I recognise these" }));
     expect(await within(dialog).findByText(/Later comparisons show only what changes/)).toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: "Undo" })).toBeInTheDocument();
   });
 
-  it("compares a changed list on demand after the startup files were marked as known", async () => {
+  it("compares a changed list on demand after you said you recognise the startup files", async () => {
     useShell.setState({ protectView: "startup" });
     const { user } = renderWithDaemon(<ProtectPage />, "calm");
-    expect(await screen.findByText(/^Marked as known on/)).toBeInTheDocument();
+    expect(await screen.findByText(/^You said you recognise them on/)).toBeInTheDocument();
     expect(screen.getByText(/^No findings from these checks\. Ran at/)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Check now" }));
-    expect(await screen.findByRole("heading", { name: /to review since you marked the startup files as known/ })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Take back the mark…" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: /to review since you recognised the startup files/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Take back…" })).toBeInTheDocument();
   });
 });
 
@@ -233,15 +233,15 @@ describe("Protect updates", () => {
 });
 
 describe("Protect AI skills", () => {
-  it("lists skills and plugins, opens one with what it runs, and marks the version read as known", async () => {
+  it("lists skills and plugins, opens one with what it runs, and records the version read as recognised", async () => {
     useShell.setState({ protectView: "skills" });
     const { user } = renderWithDaemon(<ProtectPage />);
     await user.click(await screen.findByRole("button", { name: "Check now" }));
-    expect(await screen.findByRole("heading", { name: "4 skills and plugins · 1 changed since you marked them as known · 2 not marked as known yet · 3 with findings" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "4 skills and plugins · 1 changed since you recognised them · 2 not recognised yet · 3 with findings" })).toBeInTheDocument();
     const grid = screen.getByRole("grid", { name: "Skills and plugins" });
     const rows = within(grid).getAllByRole("row").slice(1);
     expect(rows[0]).toHaveTextContent("deploy-helper");
-    expect(rows[0]).toHaveTextContent("Changedsince you marked it as known 12 days ago");
+    expect(rows[0]).toHaveTextContent("Changedsince you recognised it 12 days ago");
     // Focus moves to the result, and the badge never stands for the count.
     expect(screen.getByRole("heading", { name: /^4 skills and plugins/ })).toHaveFocus();
     expect(within(grid).getByRole("row", { name: /repo-setup/ })).toHaveTextContent("High3 findings");
@@ -256,17 +256,17 @@ describe("Protect AI skills", () => {
     // The SKILL.md is shown with the cited line marked.
     expect(within(panel).getAllByText("skill.download-and-run").length).toBeGreaterThan(0);
 
-    await user.click(within(panel).getByRole("button", { name: "Mark as known…" }));
-    const dialog = await screen.findByRole("dialog", { name: "Mark this version as known" });
+    await user.click(within(panel).getByRole("button", { name: "I recognise this…" }));
+    const dialog = await screen.findByRole("dialog", { name: "You recognise this version" });
     expect(await within(dialog).findByText(/It has a High finding, "Its instructions download and run a program", and 2 more to review/)).toBeInTheDocument();
-    await user.click(within(dialog).getByRole("button", { name: "Mark as known" }));
-    expect(await within(dialog).findByText("repo-setup is marked as known as it is now.")).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "I recognise this" }));
+    expect(await within(dialog).findByText("Recorded: you recognise repo-setup as it is now.")).toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: "Undo" })).toBeInTheDocument();
   });
 });
 
 describe("Protect Running system", () => {
-  it("lists what the two views disagree about first, and marks a row as known after a preview", async () => {
+  it("lists what the two views disagree about first, and records a row as recognised after a preview", async () => {
     useShell.setState({ protectView: "running" });
     const { user } = renderWithDaemon(<ProtectPage />);
     // The schedule has checked already; checking now is one quiet button.
@@ -274,36 +274,36 @@ describe("Protect Running system", () => {
     expect(screen.getByText(/asks your system three questions in two different ways/)).toBeInTheDocument();
     expect(screen.getByText(/^Checked .* ago\. Bigman checks every ten minutes\.$/)).toBeInTheDocument();
     await user.click(await screen.findByRole("button", { name: "Check now" }));
-    const heading = await screen.findByRole("heading", { name: "4 rated Review or High, not marked as known · 2 listed for information · 1 marked as known" });
+    const heading = await screen.findByRole("heading", { name: "4 rated Review or High, not recognised yet · 2 listed for information · 1 you recognise" });
     expect(heading).toHaveFocus();
     const grid = screen.getByRole("grid", { name: "Running system" });
     const rows = within(grid).getAllByRole("row").slice(1);
     // The most severe leads; a row that changed since your mark comes before
-    // new ones of its severity; rows you marked as known come last.
+    // new ones of its severity; rows you recognise come last.
     expect(rows[0]).toHaveTextContent("Two views disagree");
     expect(rows[2]).toHaveTextContent("5 BPF program names are loaded in the kernel");
-    expect(rows[2]).toHaveTextContent("Changed since you marked it 3 days ago");
-    expect(rows[rows.length - 1]).toHaveTextContent("Marked 9 days ago");
+    expect(rows[2]).toHaveTextContent("Changed since you recognised it 3 days ago");
+    expect(rows[rows.length - 1]).toHaveTextContent("Recognised 9 days ago");
 
     await user.click(within(grid).getByRole("row", { name: /agent is told whenever/ }));
     const panel = await screen.findByRole("dialog", { name: "agent is told whenever /home/sam/.ssh changes" });
-    expect(within(panel).getByText("Not marked as known")).toBeInTheDocument();
-    const pinned = within(panel).getByRole("region", { name: "A mark holds while these stay the same" });
+    expect(within(panel).getByText("Not recognised yet")).toBeInTheDocument();
+    const pinned = within(panel).getByRole("region", { name: "It counts again if one of these changes" });
     expect(within(pinned).getByText("/home/sam/.cache/sync-agent/agent")).toBeInTheDocument();
     expect(within(pinned).queryByText("5120")).not.toBeInTheDocument();
 
-    await user.click(within(panel).getByRole("button", { name: "Mark as known…" }));
-    const dialog = await screen.findByRole("dialog", { name: "Mark as known" });
+    await user.click(within(panel).getByRole("button", { name: "I recognise this…" }));
+    const dialog = await screen.findByRole("dialog", { name: "You recognise this" });
     expect(await within(dialog).findByText(/stops counting as something to review/)).toBeInTheDocument();
     // A row rated Review says what a mark is not, not only High ones.
     expect(within(dialog).getByText(/does not change its rating or make it harmless/)).toBeInTheDocument();
-    await user.click(within(dialog).getByRole("button", { name: "Mark as known" }));
-    expect(await within(dialog).findByText("Marked as known: agent is told whenever /home/sam/.ssh changes")).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "I recognise this" }));
+    expect(await within(dialog).findByText("Recorded as recognised: agent is told whenever /home/sam/.ssh changes")).toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: "Undo" })).toBeInTheDocument();
     await user.click(within(dialog).getByRole("button", { name: "Close dialog" }));
-    // The panel follows the mark without losing its place, and focus stays in it.
-    const taken = await within(panel).findByRole("button", { name: "Take back the mark…" });
-    expect(await screen.findByRole("heading", { name: "3 rated Review or High, not marked as known · 2 listed for information · 2 marked as known" })).toBeInTheDocument();
+    // The panel follows the decision without losing its place, and focus stays in it.
+    const taken = await within(panel).findByRole("button", { name: "Take back…" });
+    expect(await screen.findByRole("heading", { name: "3 rated Review or High, not recognised yet · 2 listed for information · 2 you recognise" })).toBeInTheDocument();
     expect(taken).toHaveFocus();
   });
 
@@ -321,7 +321,7 @@ describe("Protect Running system", () => {
     useShell.setState({ protectView: "running" });
     const { user } = renderWithDaemon(<ProtectPage />, "calm");
     await user.click(await screen.findByRole("button", { name: "Check now" }));
-    expect(await screen.findByRole("heading", { name: "2 listed for information · 1 marked as known" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "2 listed for information · 1 you recognise" })).toBeInTheDocument();
     expect(screen.getByText(/^No findings from these checks\. Ran at/)).toBeInTheDocument();
     expect(within(screen.getByRole("grid", { name: "Running system" })).getAllByRole("row")).toHaveLength(4);
   });
@@ -341,9 +341,9 @@ describe("Protect Running system", () => {
     const grid = await screen.findByRole("grid", { name: "Running system" });
     await user.click(within(grid).getByRole("row", { name: /0\.0\.0\.0:4444/ }));
     const panel = await screen.findByRole("dialog", { name: /0\.0\.0\.0:4444/ });
-    expect(within(panel).queryByRole("button", { name: "Mark as known…" })).not.toBeInTheDocument();
-    expect(within(panel).getByText("Cannot be marked as known")).toBeInTheDocument();
-    expect(within(panel).queryByText("A mark holds while these stay the same")).not.toBeInTheDocument();
+    expect(within(panel).queryByRole("button", { name: "I recognise this…" })).not.toBeInTheDocument();
+    expect(within(panel).getByText("Stays listed until it goes away")).toBeInTheDocument();
+    expect(within(panel).queryByText("It counts again if one of these changes")).not.toBeInTheDocument();
     const again = within(panel).getByRole("button", { name: "Check now" });
     await user.click(again);
     expect(await within(panel).findByText(/^Checked .*\. Still listed\.$/)).toBeInTheDocument();
