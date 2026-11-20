@@ -49,6 +49,10 @@ for unit in bigmand.service bigman-update.service bigman-update.timer; do
   [[ -f /usr/lib/systemd/user/$unit ]] || fail "/usr/lib/systemd/user/$unit is missing"
 done
 grep -qx 'ExecStart=/usr/bin/bigmand' /usr/lib/systemd/user/bigmand.service || fail 'bigmand.service runs another program'
+# The administrator entry point, at the path its polkit policy names.
+[[ -x /usr/libexec/bigman/bigman-admin ]] || fail '/usr/libexec/bigman/bigman-admin is missing'
+grep -q '<annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/bigman/bigman-admin</annotate>' /usr/share/polkit-1/actions/org.bigman.admin.policy \
+  || fail 'the polkit policy is missing or names another path'
 [[ ! -e /etc/systemd/user/default.target.wants/bigmand.service ]] || fail 'bigmand.service was enabled for every account at install'
 [[ ! -e /etc/xdg/autostart/bigman-app.desktop ]] || fail 'installing added an autostart entry'
 bigman --version | grep -qF "$version" || fail "bigman --version does not say $version"
@@ -90,5 +94,6 @@ else
 fi
 [[ ! -e /usr/bin/bigman ]] || fail 'removing the package left /usr/bin/bigman'
 [[ ! -e /usr/lib/systemd/user/bigmand.service ]] || fail 'removing the package left bigmand.service'
+[[ ! -e /usr/libexec/bigman/bigman-admin && ! -e /usr/share/polkit-1/actions/org.bigman.admin.policy ]] || fail 'removing the package left bigman-admin or its polkit policy'
 [[ ! -e $hook ]] || fail "removing the package left $hook, which calls the removed /usr/bin/bigman"
 echo "PASS: bigman $version installs, runs and uninstalls cleanly on $(. /etc/os-release && echo "$PRETTY_NAME")"
