@@ -70,6 +70,10 @@ EOF
 FROM docker.io/library/archlinux:latest
 RUN pacman -Syu --noconfirm --needed -q base-devel polkit sqlite procps-ng python webkit2gtk-4.1 gtk3 libsoup3 >/dev/null && pacman -Scc --noconfirm >/dev/null
 RUN useradd -m -u 1000 alice && useradd -m -u 1001 bob && useradd -m builder
+# The image leaves out /usr/share/doc, where the package puts the policy
+# example, and ships no machine ID, without which dbus-broker and machined do
+# not start ("Package not installed"); a computer has both.
+RUN sed -i '/^NoExtract *= *usr\/share\/gtk-doc/d' /etc/pacman.conf && systemd-machine-id-setup >/dev/null
 EOF
       ;;
     *) echo "unknown distribution $1" >&2; return 2 ;;
