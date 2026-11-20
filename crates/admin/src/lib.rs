@@ -224,13 +224,13 @@ mod tests {
         let stale = perform(&op, &sys, Some("0000000000000000"), &record());
         assert_eq!((stale.outcome, stale.ran), (Outcome::Refused, 0));
         assert!(stale.error.unwrap().contains("changed since"));
-        // The fake's firewall-cmd is /usr/bin/firewall-cmd, which is not on
-        // this machine, so the first step fails and the report says so.
+        // The fake's firewall-cmd is /usr/bin/firewall-cmd; unit tests never
+        // run it (exec::test_may_perform), so the first step fails and the
+        // report says so. Run for real, it would change this computer's
+        // firewall, and as the person it puts a polkit dialog on the desktop.
         let run = perform(&op, &sys, Some(&e.digest), &record());
         assert_eq!(run.steps, e.steps, "the run's steps are the explanation's");
-        if !std::path::Path::new("/usr/bin/firewall-cmd").exists() {
-            assert_eq!((run.outcome, run.ran), (Outcome::Failed, 0));
-        }
+        assert_eq!((run.outcome, run.ran), (Outcome::Failed, 0));
         // Root-only checks refuse before any step.
         sys.zones.clear();
         let refused = perform(&op, &sys, Some(&e.digest), &record());

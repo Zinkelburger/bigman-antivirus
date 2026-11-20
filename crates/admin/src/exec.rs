@@ -162,6 +162,13 @@ impl Exec {
     /// how many ran, or how many ran before the one that failed, and why.
     pub fn steps(&self, steps: &[Step]) -> Result<usize, (usize, String)> {
         for (n, step) in steps.iter().enumerate() {
+            // Unit tests never change this computer: a step that would run a
+            // real program (firewall-cmd asks polkit even as the person) or
+            // touch a file outside the temporary folder is refused instead.
+            #[cfg(test)]
+            if let Err(why) = test_may_perform(step) {
+                return Err((n, why));
+            }
             let done = match step {
                 Step::Run(argv) => self.run(argv),
                 Step::Write { path, content } => self.write(path, content),
@@ -175,10 +182,50 @@ impl Exec {
     }
 }
 
+/// What a unit test may perform: `false`/`true` and files under the
+/// temporary folder; nothing else on this computer.
+#[cfg(test)]
+fn test_may_perform(step: &Step) -> Result<(), String> {
+    let temp = std::env::temp_dir();
+    let ok = match step {
+        Step::Run(argv) => argv.first().is_some_and(|p| {
+            ["/usr/bin/false", "/bin/false", "/usr/bin/true", "/bin/true"].contains(&p.as_str())
+                || Path::new(p).starts_with(&temp)
+        }),
+        Step::Write { path, .. } => path.starts_with(&temp),
+        Step::Remove(p) | Step::MakeDir(p) | Step::RemoveDir(p) => p.starts_with(&temp),
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(format!(
+            "unit tests never perform {step:?} on this computer"
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    #[test]
+    fn unit_tests_cannot_change_this_computer() {
+        let (n, why) = Exec {
+            check: |_| Ok(()),
+            chown_root: false,
+        }
+        .steps(&[Step::Run(vec![
+            "/usr/bin/firewall-cmd".into(),
+            "--permanent".into(),
+            "--zone=public".into(),
+            "--remove-port=1025-65535/tcp".into(),
+        ])])
+        .unwrap_err();
+        assert_eq!(n, 0);
+        assert!(why.contains("never perform"), "{why}");
+        assert!(test_may_perform(&Step::Remove("/etc/sysctl.d/90-bigman.conf".into())).is_err());
+    }
 
     fn mine() -> Exec {
         Exec {
