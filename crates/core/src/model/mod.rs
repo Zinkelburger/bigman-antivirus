@@ -3,7 +3,9 @@ mod coverage;
 mod event;
 mod redact;
 mod traffic;
-pub use attention::{Attention, Closing, DecidedItem, OpenItem, PastDecision, Verb, BY_BIGMAND};
+pub use attention::{
+    Attention, Closing, DecidedItem, OpenItem, PastDecision, Verb, ALL_VERBS, BY_BIGMAND,
+};
 pub use coverage::{Coverage, SkipReason, Skipped};
 pub use event::{Event, Link, Observation, Sample, SampleSeries, SourceId, ALL_SOURCES};
 pub use redact::redact;

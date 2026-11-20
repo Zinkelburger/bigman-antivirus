@@ -177,7 +177,7 @@ An *open item* is something Activity folds together (one `source` and `key`) wit
 | `through_event_id` | number | The newest entry (`event_id`) the closing covered; an entry after it opens the item again. For `item_reopened`, the newest entry that is open again |
 | `rule` | string | The rule of that entry, when it has one |
 | `severity` | string | That entry's rating, `review` or `high`. There is no `level`: a closing is not itself a finding, and its journal `PRIORITY` is 6 |
-| `summary` | string | `Closed by <account>, <decision>: <the entry's summary>` or `Reopened by <account>, <decision>: …`, with `Bigman` when `by` is `bigmand` |
+| `summary` | string | `Closed by <account>, <decision>: <the entry's summary>` or `Reopened by <account>, <decision>: …`, with `Bigman` when `by` is `bigmand`; the decision is worded as Protect › Decisions words it (`marked as known`, `took back the mark`, …) |
 
 They are queued like the other lifecycle records, so they have the same delivery: at least once, from when export was turned on (closings from before that are not sent), kept for 30 days while a sink is down.
 

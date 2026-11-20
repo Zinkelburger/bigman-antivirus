@@ -794,26 +794,28 @@ impl Record {
     }
 }
 
-/// How a closing record's summary names the decision.
+/// How a closing record's summary names the decision: the words the app's
+/// Decisions list uses (VERB_LABEL in crates/app/ui/src/design/attention.tsx),
+/// lower-cased; a test keeps the two the same.
 fn verb_words(verb: Verb) -> &'static str {
     match verb {
         Verb::MarkKnown => "marked as known",
-        Verb::Approve => "approved",
-        Verb::AcceptBaseline => "accepted as the baseline",
+        Verb::Approve => "marked as known",
+        Verb::AcceptBaseline => "marked the startup files as known",
         Verb::LeaveAsIs => "left as it is",
-        Verb::Harden => "changed as suggested",
-        Verb::Quarantine => "every flagged file quarantined",
+        Verb::Harden => "made the suggested change",
+        Verb::Quarantine => "quarantined every flagged file",
         Verb::Looked => "marked as reviewed",
         Verb::NoLongerApplies => "no longer applies",
-        Verb::Seen => "marked as seen before items were tracked",
-        Verb::CarriedOver => "decided before items were tracked",
-        Verb::TakeBackMark => "mark taken back",
-        Verb::TakeBackApproval => "approval taken back",
-        Verb::RestoreBaseline => "previous baseline restored",
-        Verb::SuggestAgain => "suggested again",
-        Verb::UndoHardening => "change undone",
-        Verb::Restore => "restored from quarantine",
-        Verb::Reopen => "review taken back",
+        Verb::Seen => "marked as seen, before this version",
+        Verb::CarriedOver => "decided before this version",
+        Verb::TakeBackMark => "took back the mark",
+        Verb::TakeBackApproval => "took back the mark",
+        Verb::RestoreBaseline => "took back the mark on the startup files",
+        Verb::SuggestAgain => "took back Leave as it is",
+        Verb::UndoHardening => "undid the change",
+        Verb::Restore => "restored a quarantined file",
+        Verb::Reopen => "took back Mark as reviewed",
     }
 }
 
@@ -1610,7 +1612,7 @@ mod tests {
         assert_eq!(r.kind, Kind::ItemReopened);
         assert_eq!(
             r.summary.as_deref(),
-            Some("Reopened by alice, mark taken back: A file arrived in Downloads")
+            Some("Reopened by alice, took back the mark: A file arrived in Downloads")
         );
         assert_eq!(Record::from_line(&r.to_line()).unwrap(), r);
     }
@@ -1662,5 +1664,31 @@ mod tests {
         let line = policy.to_line();
         assert!(!line.contains(&TOKEN[4..16]), "{line}");
         assert!(line.contains("[redacted"), "{line}");
+    }
+
+    #[test]
+    fn closing_summaries_use_the_apps_words_for_each_decision() {
+        let ui = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../app/ui/src/design/attention.tsx"),
+        )
+        .unwrap();
+        let table = &ui[ui.find("export const VERB_LABEL").expect("VERB_LABEL")..];
+        let table = &table[..table.find("};").unwrap()];
+        for verb in crate::model::ALL_VERBS {
+            let line = table
+                .lines()
+                .find(|l| l.trim_start().starts_with(&format!("{}:", verb.as_str())))
+                .unwrap_or_else(|| panic!("VERB_LABEL has no {}", verb.as_str()));
+            let label = line.split('"').nth(1).unwrap();
+            let mut words = label.chars();
+            let first = words.next().unwrap().to_lowercase().collect::<String>();
+            assert_eq!(
+                verb_words(verb),
+                first + words.as_str(),
+                "{}",
+                verb.as_str()
+            );
+        }
     }
 }

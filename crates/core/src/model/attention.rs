@@ -102,7 +102,8 @@ impl Verb {
     }
 }
 
-const ALL_VERBS: [Verb; 17] = [
+/// Every verb, in declaration order.
+pub const ALL_VERBS: [Verb; 17] = [
     Verb::MarkKnown,
     Verb::Approve,
     Verb::AcceptBaseline,

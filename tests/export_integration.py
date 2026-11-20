@@ -235,7 +235,7 @@ with tempfile.TemporaryDirectory(prefix='bigman-export-', dir=runtime) as work:
         assert ask(dict(item, type='reopen_item'))['type'] == 'attention'
         reopened = wait_for('the item_reopened record', lambda: next((r for r in records('item_reopened') if r['key'] == first['key']), None))
         assert (reopened['verb'], reopened['by'], reopened['through_event_id']) == ('reopen', 'user', first['event_id']), reopened
-        assert reopened['summary'].startswith(f'Reopened by {me}, review taken back: '), reopened
+        assert reopened['summary'].startswith(f'Reopened by {me}, took back Mark as reviewed: '), reopened
         order = [r['id'] for r in records()]
         assert order.index(first['id']) < order.index(closed['id']) < order.index(reopened['id']), 'a closing before its entry'
         wait_for('the journal copies', lambda: {closed['id'], reopened['id']} <= {r['id'] for _, r in drain()})
