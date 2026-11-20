@@ -10,7 +10,7 @@ pub mod record;
 use crate::{model::Severity, store::db::Db};
 use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::{collections::BTreeMap, path::PathBuf};
 use ts_rs::TS;
 
 pub use record::{Identity, Record, SCHEMA};
@@ -42,7 +42,8 @@ pub const MIN_HEARTBEAT_SECS: u64 = 60;
 pub const MAX_HEARTBEAT_SECS: u64 = 86_400;
 
 /// Where Bigman's records go. Everything is off by default; turning any of it
-/// on is a previewed action.
+/// on is a previewed action, or an administrator's policy, which the daemon
+/// then announces to the person at the keyboard (`Daemon::refresh_policy`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
 #[serde(default)]
 #[ts(export)]
@@ -51,8 +52,9 @@ pub struct ExportSettings {
     pub journald: bool,
     /// Append each record as a JSON line to this file.
     pub file: Option<PathBuf>,
-    /// Timeline entries below this severity are not sent. Lifecycle records
-    /// (heartbeat, started, stopped, settings changed) always are.
+    /// Timeline entries below this severity are not sent, nor are the
+    /// closings and reopenings of items rated below it. The other lifecycle
+    /// records (heartbeat, started, stopped, settings changed) always are.
     pub min_severity: Severity,
     pub evidence: EvidenceMode,
     /// Seconds between heartbeat records.
@@ -325,6 +327,47 @@ pub struct ExportStatus {
     pub default_file: PathBuf,
     /// The sinks that are on.
     pub sinks: Vec<SinkStatus>,
+    /// The policy file that fixes export settings and which ones, when one
+    /// does: export may be on, or sending what it sends, because an
+    /// organization set it so and not because you did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub fixed_by: Option<FixedBy>,
+}
+
+/// The export settings a policy file fixes.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
+#[ts(export)]
+pub struct FixedBy {
+    /// The policy file.
+    pub path: PathBuf,
+    /// It is the administrator's file, /etc/bigman/policy.toml; false for a
+    /// file being tried with `bigmand --policy-path`.
+    pub managed: bool,
+    /// The fixed settings by dotted name (`export.journald`), with the value
+    /// each is fixed at.
+    #[ts(type = "Record<string, unknown>")]
+    pub settings: BTreeMap<String, serde_json::Value>,
+    /// Who to ask, when the file says.
+    pub contact: crate::policy::Contact,
+}
+
+impl FixedBy {
+    /// What the policy as applied fixes about export; None when nothing.
+    pub fn from_policy(applied: &crate::policy::Applied) -> Option<FixedBy> {
+        let settings: BTreeMap<String, serde_json::Value> = applied
+            .locks()
+            .iter()
+            .filter(|(key, _)| key.starts_with("export."))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        (!settings.is_empty()).then(|| FixedBy {
+            path: applied.path.clone(),
+            managed: applied.managed(),
+            settings,
+            contact: applied.policy.contact.clone(),
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
@@ -382,6 +425,37 @@ fn interval_words(secs: u64) -> String {
     } else {
         format!("every {secs} seconds")
     }
+}
+
+/// What is written and where under `s`, to follow "Bigman writes": "every
+/// Activity entry with its evidence, and a heartbeat every 5 minutes, to the
+/// system journal". Empty when no sink is on.
+pub fn sent(s: &ExportSettings) -> String {
+    if !s.enabled() {
+        return String::new();
+    }
+    format!(
+        "{} {}, and a heartbeat {}, to {}",
+        severity_words(s.min_severity),
+        match s.evidence {
+            EvidenceMode::Full => "with its evidence",
+            EvidenceMode::None => "without its evidence",
+        },
+        interval_words(s.heartbeat_secs),
+        destinations(s)
+    )
+}
+
+/// Whether going from `old` to `new` sends more, or somewhere else: a sink
+/// turned on or pointed at another place, a lower `min_severity`, or evidence
+/// included where it was left out. False while nothing is sent under `new`.
+pub fn widens(old: &ExportSettings, new: &ExportSettings) -> bool {
+    new.enabled()
+        && (SINKS.iter().any(|sink| {
+            let now = sink_target(sink, new);
+            now.is_some() && now != sink_target(sink, old)
+        }) || new.min_severity < old.min_severity
+            || (old.evidence == EvidenceMode::None && new.evidence == EvidenceMode::Full))
 }
 
 /// The destinations in a sentence: "the system journal and /home/…/events.jsonl".
@@ -599,6 +673,72 @@ mod tests {
             ..Default::default()
         };
         assert!(relative.validate().is_err());
+    }
+
+    #[test]
+    fn widening_is_a_sink_on_a_lower_floor_or_evidence_included() {
+        let off = ExportSettings::default();
+        let on = ExportSettings {
+            journald: true,
+            min_severity: Severity::Review,
+            evidence: EvidenceMode::None,
+            ..off.clone()
+        };
+        assert!(widens(&off, &on), "a sink turned on");
+        assert!(!widens(&on, &on));
+        assert!(!widens(&on, &off), "turning it off sends less");
+        let with_file = ExportSettings {
+            file: Some("/home/alice/e.jsonl".into()),
+            ..on.clone()
+        };
+        assert!(widens(&on, &with_file), "a second sink");
+        let other_file = ExportSettings {
+            file: Some("/home/alice/other.jsonl".into()),
+            ..on.clone()
+        };
+        assert!(widens(&with_file, &other_file), "another place");
+        assert!(!widens(&with_file, &on), "a sink turned off");
+        let all = ExportSettings {
+            min_severity: Severity::Info,
+            ..on.clone()
+        };
+        assert!(widens(&on, &all) && !widens(&all, &on), "the floor lowered");
+        let evidence = ExportSettings {
+            evidence: EvidenceMode::Full,
+            ..on.clone()
+        };
+        assert!(widens(&on, &evidence) && !widens(&evidence, &on));
+        let slower = ExportSettings {
+            heartbeat_secs: 600,
+            ..on.clone()
+        };
+        assert!(!widens(&on, &slower) && !widens(&slower, &on));
+        // While nothing is sent, nothing is sent more.
+        let off_wider = ExportSettings {
+            min_severity: Severity::Info,
+            evidence: EvidenceMode::Full,
+            ..off.clone()
+        };
+        assert!(!widens(
+            &ExportSettings {
+                min_severity: Severity::High,
+                evidence: EvidenceMode::None,
+                ..off.clone()
+            },
+            &off_wider
+        ));
+        assert_eq!(sent(&off), "");
+        assert_eq!(
+            sent(&on),
+            "each Activity entry rated Review or High without its evidence, and a heartbeat every 5 minutes, to the system journal"
+        );
+        assert_eq!(
+            sent(&ExportSettings {
+                file: Some("/home/alice/e.jsonl".into()),
+                ..all
+            }),
+            "every Activity entry without its evidence, and a heartbeat every 5 minutes, to the system journal and /home/alice/e.jsonl"
+        );
     }
 
     #[test]

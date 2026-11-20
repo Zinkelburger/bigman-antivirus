@@ -118,7 +118,7 @@ As the employee, in their session:
 
 ```sh
 systemctl --user status bigmand.service     # active (running), /usr/bin/bigmand
-bigman policy status                        # exit 0: in force, with the SHA-256 of your file
+bigman policy status                        # "Managed: /etc/bigman/policy.toml is in force." and the SHA-256 of your file; exit 0 alone does not show it, since it is also 0 with no file at all
 bigman export status                        # exit 0: each sink you set is on and working
 ```
 
@@ -297,6 +297,7 @@ bigman policy status                                 # what bigmand applies now,
 |---|---|---|
 | A section or key Bigman does not know (a typo, or a key from a newer version) | Ignored; the rest applies | `policy_unknown` in every heartbeat and policy_changed record; `bigman policy check` and Setup name it |
 | A value of the wrong type or out of range (`watch_downloads = "yes"`, `heartbeat_secs = 10`) | That setting stays the employee's choice; the rest applies | `policy_invalid` in heartbeats and records, with the reason in `check` and Setup |
+| An unusable value for one of the two settings that send less (`evidence = "None"`, `min_severity = "loud"`; the values are lower case) | That setting is locked to the value that sends least until the file is corrected: no evidence, or only entries rated High. A typo in a value meant to reduce what is sent never sends more; the rest applies | `policy_invalid` as above, the reason saying what applies meanwhile; the setting is in `locked` and shows in Setup as set by your organization |
 | TOML that does not parse | Nothing applies | `policy_error: "invalid"`, `managed: false`; the parser's message in `check`, `status` and Setup |
 | Owned by someone other than root, or writable by group or others (the file or a folder above it) | Nothing applies | `policy_error: "untrusted"` |
 | A symbolic link (the file or a folder above it) | Nothing applies | `policy_error: "symlink"` |
@@ -307,7 +308,7 @@ In every case `bigmand` keeps running, Setup tells the employee, and the fact re
 
 ### What a locked setting does
 
-A request to change a locked setting, from Setup, the tray or the command line, is refused whole with a sentence that names it, for example: “Check new downloads” is set by your organization and cannot be changed here (checks.watch_downloads in /etc/bigman/policy.toml). Nothing was changed. Other settings in the same request are not applied either; the employee changes them on their own.
+A request to change a locked setting, from Setup, the tray or the command line, is refused whole with a sentence that names it, for example: “Check new downloads” is set by your organization and cannot be changed here (checks.watch_downloads in /etc/bigman/policy.toml). Nothing was changed. Other settings in the same request are not applied either; the employee changes them on their own. Pausing notifications (the tray's Pause) is not a setting a policy locks: it stays possible with `notifications.findings` locked on, is not recorded, and leaves every entry in Activity and in the export.
 
 The employee's own choice for a locked setting is kept. If the policy goes away or stops locking it, their choice applies again, and that is recorded.
 
@@ -324,7 +325,9 @@ Setup opens with a panel whenever a policy file is there:
 - **Managed by your organization**: that the organization manages Bigman on this computer; which checks and notifications it keeps on or off; exactly what is written, where, and whether evidence is included (or that nothing is sent); any lines of the file that are not used; who to ask (`[contact]`); that the settings come from `/etc/bigman/policy.toml`; and that Bigman still runs as them, can be stopped by them, and that a stop is visible to the organization.
 - **Your organization's settings file is not used**, with the reason and the error verbatim, when the file is there but refused.
 
-The panel opens with one plain statement: who manages Bigman, how many settings it decides, and what it receives. Every locked setting is shown as its state (On or Off), marked **Set by your organization**, not as a switch. Export changes that would alter a locked setting are not offered. The status strip says **Managed by** the contact's name (or "your organization") and opens Setup. Overview's list of steps left asks the employee only to look through their startup files and mark them as known; installing tools and joining groups are left to whoever looks after the computer, and Setup's readiness checklist still shows them with their action. Things an administrator might want to decide that a policy cannot express yet (which tools are installed, the startup files of the system as a fleet baseline, canaries, hardening exceptions, quarantine and restore) stay the employee's, in the same places as on an unmanaged computer. Nothing about being managed is hidden, and the wording neither adds to nor leaves out what is sent: records are the employee's Activity entries, heartbeats and lifecycle records; whole files and Bigman's reports are not sent.
+The panel opens with one plain statement: who manages Bigman, how many settings it decides, and what it receives. Every locked setting is shown as its state (On or Off), marked **Set by your organization**, not as a switch. Export changes that would alter a locked setting are not offered. The status strip says **Managed by** the contact's name (or "your organization") and opens Setup. Overview's list of steps left asks the employee only to look through their startup files and mark them as known; installing tools and joining groups are left to whoever looks after the computer, and Setup's readiness checklist still shows them with their action. Things an administrator might want to decide that a policy cannot express yet (which tools are installed, the startup files of the system as a fleet baseline, canaries, hardening exceptions, quarantine and restore) stay the employee's, in the same places as on an unmanaged computer. Nothing about being managed is hidden. What is sent is the employee's Activity entries at or above `min_severity`, with or without evidence; a record each time one of those entries is closed or reopened, with the account name and the choice; heartbeats; and records of starts, stops, settings and policy changes and of checks or sinks that stop working. Every record carries the hostname, a host ID derived from the machine ID, the account name and user ID. Whole files and Bigman's reports are not sent. [export.md](export.md#what-records-contain-and-how-to-send-less) has the whole list, and the preview bigmand builds for an export change (`bigman export set`) names each of these.
+
+A policy needs nobody at the keyboard, so the preview is not what tells the employee. When a policy turns a sink on, adds one, lowers `min_severity` or includes evidence that was left out, `bigmand` enters what is now sent and where in Activity and shows one desktop notification, once per change (not again when it rereads the same file or restarts; the notification waits while the employee has notifications paused). `bigman export status` names the file and the export settings it fixes. Sending does not wait for the employee to acknowledge any of this.
 
 ## Seeing a laptop that went quiet or was turned down
 

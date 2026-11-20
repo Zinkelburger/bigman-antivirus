@@ -152,6 +152,12 @@ with tempfile.TemporaryDirectory(prefix='bigman-policy-', dir=runtime) as work:
     def policy_changes():
         return records('policy_changed')
 
+    def policy_entries():
+        """Activity entries about what a policy changed in what is sent, oldest first."""
+        got = ask({'type': 'events', 'since': 0, 'until': None, 'sources': ['policy'], 'limit': 50})
+        assert got['type'] == 'events', got
+        return list(reversed(got['value']))
+
     try:
         start()
         # No file: nothing locked, and the tried path is named but not managed.
@@ -179,6 +185,13 @@ with tempfile.TemporaryDirectory(prefix='bigman-policy-', dir=runtime) as work:
         by_policy = {r['setting']: r for r in records('settings_changed') if r.get('by') == 'policy'}
         assert set(by_policy) == {'checks.watch_downloads', 'export.evidence'}, by_policy
         assert by_policy['export.evidence']['lowered'] is True and by_policy['checks.watch_downloads']['lowered'] is False
+        # Export status says which settings are the policy's and not yours.
+        shown = bigman('export', 'status', check=False).stdout
+        assert f'The settings file {policy} (bigmand was started with --policy-path) fixes these export settings' in shown, shown
+        assert 'export.evidence = "none"' in shown and 'Who to ask: IT Security' in shown, shown
+        fixed = ask({'type': 'export'})['value']['fixed_by']
+        assert fixed['settings'] == {'export.evidence': 'none'} and fixed['managed'] is False and fixed['path'] == str(policy), fixed
+        assert policy_entries() == [], 'a policy that sends less is not announced in Activity'
 
         # A locked change is refused over the socket, with the rest of its request.
         refused = ask({'type': 'set_preferences', 'preferences': dict(prefs(), watch_downloads=False, check_updates=False)})
@@ -247,6 +260,34 @@ with tempfile.TemporaryDirectory(prefix='bigman-policy-', dir=runtime) as work:
         assert gone['lowered'] is True and gone['locked'] == [], gone
         restored = [r for r in records('settings_changed') if r.get('by') == 'policy' and r['setting'] == 'checks.watch_downloads']
         assert restored[-1]['to'] is False and restored[-1]['lowered'] is True, restored
+        # Evidence is sent again, because the policy that left it out is gone:
+        # that is an Activity entry, and export status names no policy.
+        back = wait_for('the entry for your own settings applying again', policy_entries)
+        assert len(back) == 1 and 'no longer fixes what is sent, so your own export settings apply again' in back[0]['summary'], back
+        assert 'with its evidence' in back[0]['summary'] and back[0]['severity'] == 'info', back
+        assert 'fixes these export settings' not in bigman('export', 'status', check=False).stdout
+        assert 'fixed_by' not in ask({'type': 'export'})['value']
+
+        # A policy turns a sink on. Nobody previewed it, so Activity says what
+        # is now sent and where, once, and export status names the file.
+        journal_records()
+        sink_on = '[export]\njournald = true\n[contact]\nname = "IT Security"\n'
+        write_policy(sink_on)
+        wait_for('the sink the policy turned on', lambda: ask({'type': 'export'})['value']['settings']['journald'])
+        told = wait_for('the entry for the sink', lambda: len(e := policy_entries()) == 2 and e)[-1]
+        assert told['summary'].startswith(f'The settings file {policy} changed what is sent: Bigman now writes each Activity entry rated Review or High with its evidence'), told
+        assert told['summary'].endswith(f'to the system journal and {export_file}'), told
+        for said in ('Before: Bigman wrote each Activity entry rated Review or High with its evidence', 'export.journald = true', 'Who to ask: IT Security',
+                     'hostname', 'account name', 'closed or reopened', 'sends nothing over the network'):
+            assert said in told['evidence'], (said, told['evidence'])
+        shown = bigman('export', 'status', check=False).stdout
+        assert 'Export is on.' in shown and 'export.journald = true' in shown and 'fixes these export settings' in shown, shown
+        wait_for('a record on the journal the policy turned on', lambda: journal_records())
+        time.sleep(2.5)
+        assert len(policy_entries()) == 2, 'the same policy read again is not announced again'
+        policy.unlink()
+        wait_for('the sink off again', lambda: not ask({'type': 'export'})['value']['settings']['journald'])
+        assert len(policy_entries()) == 2, 'sending less is not announced'
 
         # A policy written while bigmand is stopped is recorded when it starts.
         bigman('daemon', 'stop')
@@ -311,7 +352,7 @@ d = pathlib.Path(sys.argv[sys.argv.index('--datadir') + 1])
 
         os.killpg(daemon.pid, signal.SIGTERM)
         assert daemon.wait(timeout=30) == 0
-        print('PASS: signature updates have one schedule: the timer run follows the preference and the policy lock and downloads at most once a day; tried policy never managed and named, locked changes refused whole (socket and CLI), unlocked applied, edit picked up live, untrusted/invalid/symlink/unreadable shown in status, record and heartbeat, unknown and invalid keys listed, removal restores your choice, change while stopped recorded at start, policy check')
+        print('PASS: signature updates have one schedule: the timer run follows the preference and the policy lock and downloads at most once a day; tried policy never managed and named, locked changes refused whole (socket and CLI), unlocked applied, edit picked up live, untrusted/invalid/symlink/unreadable shown in status, record and heartbeat, unknown and invalid keys listed, removal restores your choice, a policy that turns a sink on or sends more entered in Activity once and named by export status, change while stopped recorded at start, policy check')
     finally:
         if daemon is not None and daemon.poll() is None:
             os.killpg(daemon.pid, signal.SIGTERM)

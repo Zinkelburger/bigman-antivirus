@@ -697,6 +697,7 @@ impl Exporter {
             settings,
             default_file: export::default_file(),
             sinks,
+            fixed_by: export::FixedBy::from_policy(&Applied::load(db)),
         })
     }
 

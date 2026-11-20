@@ -9,7 +9,7 @@ use bigman_core::{
     },
     ipc::{Decision, Live, Waiting},
     model::{now, Event, Link, Observation, Severity, SkipReason, SourceId},
-    notify::{Batch, NotificationSettings},
+    notify::{Batch, Notice, NotificationSettings},
     platform::Notifier,
     platform::Transaction,
     runner::Cancel,
@@ -50,6 +50,9 @@ pub struct Timeline {
     /// first real status is not a flip.
     fresh: Mutex<std::collections::HashSet<&'static str>>,
     batch: Mutex<Batch>,
+    /// A notification about something Bigman itself was made to do (`note`),
+    /// waiting for the notification thread.
+    notice: Mutex<Option<Notice>>,
     /// Previewed transactions waiting for an answer, by receipt id.
     decisions: Mutex<HashMap<String, (std::sync::mpsc::Sender<bool>, Waiting)>>,
     notifier: Mutex<Option<Arc<dyn Notifier>>>,
@@ -69,6 +72,7 @@ impl Timeline {
             flips: Mutex::default(),
             fresh: Mutex::default(),
             batch: Mutex::default(),
+            notice: Mutex::default(),
             decisions: Mutex::default(),
             notifier: Mutex::default(),
             decision_wait: Mutex::new(Duration::from_secs(DECISION_SECS)),
@@ -197,6 +201,33 @@ impl Timeline {
             Some(tx) if tx.send(proceed).is_ok() => Ok(()),
             _ => anyhow::bail!("That transaction is no longer waiting; it went ahead after a minute or was answered elsewhere."),
         }
+    }
+
+    /// Enters in Activity something that is not a source's finding but that
+    /// the person at the keyboard should be told (a policy turning export
+    /// on), and holds `notice` for the notification thread. This one is not
+    /// a category you can turn off, since it is about what Bigman sends
+    /// elsewhere; it waits while you have notifications paused and is shown
+    /// when the pause ends. A newer one replaces one still waiting.
+    pub fn note(&self, o: &Observation, notice: Notice) {
+        match self.db.record(o) {
+            Ok(e) => self.publish(Live::Event(e)),
+            Err(e) => eprintln!("bigmand: could not save an entry: {e:#}"),
+        }
+        *self.notice.lock().unwrap() = Some(notice);
+    }
+
+    /// The notice from `note` that is waiting, without taking it.
+    pub fn waiting_notice(&self) -> Option<Notice> {
+        self.notice.lock().unwrap().clone()
+    }
+
+    /// The notice from `note` to show now: None while notifications are paused.
+    pub fn take_notice(&self, now: u64) -> Option<Notice> {
+        if self.notifications().paused(now) {
+            return None;
+        }
+        self.notice.lock().unwrap().take()
     }
 
     /// Remembers a status that flipped, for the export's source_changed records.
@@ -431,6 +462,9 @@ pub fn start(
         loop {
             let now = now();
             if let Some(n) = daemon.timeline.due_notice(now) {
+                notifier.notify(&n.title, &n.body);
+            }
+            if let Some(n) = daemon.timeline.take_notice(now) {
                 notifier.notify(&n.title, &n.body);
             }
             if now >= last_downsample + 3600 {

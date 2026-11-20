@@ -4,7 +4,8 @@ import type { Severity } from "./Severity";
 
 /**
  * Where Bigman's records go. Everything is off by default; turning any of it
- * on is a previewed action.
+ * on is a previewed action, or an administrator's policy, which the daemon
+ * then announces to the person at the keyboard (`Daemon::refresh_policy`).
  */
 export type ExportSettings = { 
 /**
@@ -16,8 +17,9 @@ journald: boolean,
  */
 file: string | null, 
 /**
- * Timeline entries below this severity are not sent. Lifecycle records
- * (heartbeat, started, stopped, settings changed) always are.
+ * Timeline entries below this severity are not sent, nor are the
+ * closings and reopenings of items rated below it. The other lifecycle
+ * records (heartbeat, started, stopped, settings changed) always are.
  */
 min_severity: Severity, evidence: EvidenceMode, 
 /**
