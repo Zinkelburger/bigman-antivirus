@@ -17,6 +17,8 @@ export type { Coverage } from "./generated/Coverage";
 export type { DaemonHealth } from "./generated/DaemonHealth";
 export type { Decision } from "./generated/Decision";
 export type { Event } from "./generated/Event";
+export type { LoginServices } from "./generated/LoginServices";
+export type { StartedBy } from "./generated/StartedBy";
 export type { EvidenceMode } from "./generated/EvidenceMode";
 export type { ExportSettings } from "./generated/ExportSettings";
 export type { ExportStatus } from "./generated/ExportStatus";

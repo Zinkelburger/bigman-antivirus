@@ -38,6 +38,7 @@ import {
   useStatus,
   useToolGroups,
   type ExportSettings,
+  type LoginServices,
   type NotificationSettings,
   type PolicyError,
 } from "@/ipc";
@@ -377,7 +378,7 @@ function Sources({ disabled }: { disabled: boolean }) {
 }
 
 /** Stops bigmand and quits, since the open app would start it again. */
-function StopChecks({ services }: { services: boolean }) {
+function StopChecks({ services, update }: { services: boolean; update: boolean }) {
   const [open, setOpen] = useState(false);
   return (
     <>
@@ -398,7 +399,7 @@ function StopChecks({ services }: { services: boolean }) {
               and project folders are not checked, Activity and Network record nothing, decoy files are not watched, and
               the daily security-update check does not run.
             </p>
-            {services && (
+            {update && (
               <p className="m-0">
                 Still running, because background services are installed: the daily ClamAV signature download. Remove
                 the services to stop it too.
@@ -414,6 +415,27 @@ function StopChecks({ services }: { services: boolean }) {
       />
     </>
   );
+}
+
+/** What starts at login, and who turned it on: you, or an administrator for every account. */
+function loginText(login: LoginServices | undefined): string {
+  if (!login) return "Checking…";
+  const update = login.update !== "off";
+  const own =
+    login.packaged && login.own_units
+      ? " Your own unit files in ~/.config/systemd/user are used instead of the ones the Bigman package installed; Install again replaces them."
+      : "";
+  if (login.daemon === "everyone") {
+    return `An administrator starts background checks, including the canary and startup monitor if it is on, for every account on this computer when it logs in${login.update === "everyone" ? ", along with a daily ClamAV signature download" : ""}. Only an administrator can turn that off; Stop background checks stops them until your next login.${update && login.update !== "everyone" ? " The daily ClamAV signature download is on for your account." : ""}${own}`;
+  }
+  if (login.daemon === "you" && update) {
+    return `Installed: background checks, including the canary and startup monitor if it is on, start when you log in, along with a daily ClamAV signature download. They follow your login session; nothing system-wide is enabled.${own}`;
+  }
+  const started =
+    login.daemon === "you"
+      ? "Background checks start when you log in (canary setup turned that on), without the daily ClamAV signature download."
+      : "Not installed: background checks run only once you open Bigman.";
+  return `${started} Installing makes them, including the canary and startup monitor if it is on, start when you log in, along with a daily ClamAV signature download. They follow your login session; nothing system-wide is enabled.${own}`;
 }
 
 export function SetupPage() {
@@ -446,7 +468,7 @@ export function SetupPage() {
             </p>
             {health.data && (
               <>
-                <StopChecks services={status.data?.services ?? false} />
+                <StopChecks services={status.data?.services ?? false} update={(status.data?.login.update ?? "off") !== "off"} />
                 <p className="m-0 max-w-[56ch] text-small text-ink-muted">
                   The tray menu&apos;s Quit and stop background checks does the same, and so does{" "}
                   <span className="font-mono">bigman daemon stop</span> in a terminal.
@@ -492,13 +514,10 @@ export function SetupPage() {
 
           <Item title="Background services" done={null}>
             <p className="m-0 max-w-[56ch] text-ink-muted">
-              {status.data?.services
-                ? "Installed: background checks, including the canary and startup monitor if it is on, start when you log in, along with a daily ClamAV signature download."
-                : "Not installed: background checks run only once you open Bigman. Installing makes them, including the canary and startup monitor if it is on, start when you log in, along with a daily ClamAV signature download."}{" "}
-              They follow your login session; nothing system-wide is enabled.
+              {loginText(status.data?.login)}
             </p>
             <div className="flex gap-2">
-              {status.data?.services ? (
+              {status.data && status.data.login.update !== "off" ? (
                 <>
                   <ActionDialog action={{ kind: "services", remove: true }} label="Remove services…" disabled={down} />
                   <ActionDialog action={{ kind: "services", remove: false }} label="Install again…" variant="quiet" disabled={down} />

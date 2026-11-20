@@ -516,10 +516,11 @@ pub fn preview(action: &Action, store: &Store) -> Result<ActionPlan> {
             ..plan(
                 if *remove { "Remove background services" } else { "Install background services" },
                 if *remove { "Remove" } else { "Install" },
-                if *remove {
-                    "Stop and remove Bigman's per-user collector and daily update units; the canary monitor runs inside the collector and stops with it. Reports, the timeline and canary files stay."
-                } else {
-                    "Write and enable per-user units so these start when you log in, not only when you open Bigman: the collector daemon (Activity, Network history, the Downloads and project watches, and the canary and startup monitor if it is on), and a daily ClamAV signature download. Nothing system-wide."
+                match (*remove, setup::uses_packaged_units(store)) {
+                    (true, false) => "Stop and remove Bigman's per-user collector and daily update units; the canary monitor runs inside the collector and stops with it. Reports, the timeline and canary files stay.",
+                    (true, true) => "Stop the collector and the daily update for your account and stop them starting at login; the canary monitor runs inside the collector and stops with it. The units stay installed by the Bigman package. Reports, the timeline and canary files stay.",
+                    (false, false) => "Write and enable per-user units so these start when you log in, not only when you open Bigman: the collector daemon (Activity, Network history, the Downloads and project watches, and the canary and startup monitor if it is on), and a daily ClamAV signature download. Nothing system-wide.",
+                    (false, true) => "Turn on, for your account, the units the Bigman package installed, so these start when you log in, not only when you open Bigman: the collector daemon (Activity, Network history, the Downloads and project watches, and the canary and startup monitor if it is on), and a daily ClamAV signature download. Nothing system-wide.",
                 },
                 setup::services(store, false, *remove, &crate::runner::cancel())?,
             )

@@ -243,6 +243,12 @@ mod tests {
             downloads: "/home/sam/Downloads".into(),
             receipt_hook: None,
             services: false,
+            login: bigman_core::checks::setup::LoginServices {
+                daemon: bigman_core::checks::setup::StartedBy::Off,
+                update: bigman_core::checks::setup::StartedBy::Off,
+                packaged: false,
+                own_units: false,
+            },
             monitor_expected: false,
         }
     }

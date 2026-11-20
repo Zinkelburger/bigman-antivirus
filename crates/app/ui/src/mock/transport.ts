@@ -536,7 +536,9 @@ class MockDaemon {
       case "status": {
         const value = statusScenarios[this.scenario] ?? statusScenarios.findings;
         if (!value) throw new Error("missing fixture");
-        return { type: "status", value: { ...value, monitor: this.monitor ? value.monitor : null, monitor_expected: this.canaries.length > 0 && (this.monitor || value.monitor_expected), receipt_hook: this.hook ? "/etc/dnf/libdnf5-plugins/actions.d/bigman-preview.actions" : null } };
+        // A managed computer: the administrator starts bigmand at every login.
+        const login = this.scenario.startsWith("managed") ? { ...value.login, daemon: "everyone" as const } : value.login;
+        return { type: "status", value: { ...value, login, services: login.daemon !== "off", monitor: this.monitor ? value.monitor : null, monitor_expected: this.canaries.length > 0 && (this.monitor || value.monitor_expected), receipt_hook: this.hook ? "/etc/dnf/libdnf5-plugins/actions.d/bigman-preview.actions" : null } };
       }
       case "doctor": return r(await this.check(token, 1_200, checkup, "Security checkup", "Local Linux workstation"));
       case "hardening": await sleep(400 * this.speed); return { type: "hardening", value: this.hardening.review() };

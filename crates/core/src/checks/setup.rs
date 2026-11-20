@@ -200,25 +200,120 @@ fn quote(s: &str) -> Result<String> {
             .replace('$', "$$")
     ))
 }
+
+/// A path as a unit's Condition…= value takes it: the rest of the line, with
+/// `%` doubled (systemd expands specifiers there) and no quoting.
+fn condition_path(s: &str) -> Result<String> {
+    if s.contains(['\n', '\r', '\0']) || !s.starts_with('/') {
+        bail!("Invalid service argument");
+    }
+    Ok(s.replace('%', "%%"))
+}
+
+const DAEMON_UNIT: &str = "bigmand.service";
+const UPDATE_UNIT: &str = "bigman-update.service";
+const TIMER_UNIT: &str = "bigman-update.timer";
+
+/// Where the Bigman package installs its user units (systemd's directory for
+/// user units that come with a package), disabled. An administrator turns them
+/// on for every account with `systemctl --global enable`; see
+/// docs/organizations.md.
+pub const PACKAGED_UNIT_DIR: &str = "/usr/lib/systemd/user";
+/// Where `systemctl --global enable`, or a preset, links user units for every account.
+pub const GLOBAL_UNIT_DIR: &str = "/etc/systemd/user";
+/// The program the packaged units run.
+const PACKAGED_DAEMON: &str = "/usr/bin/bigmand";
+
+/// The units Setup writes itself, when it does not use the packaged ones: for a
+/// Bigman that is not the package's (a copy under ~/.local), or a separate
+/// profile (`--state`). Each names its program by full path and the store.
+///
+/// - No NoNewPrivileges= on bigmand: it runs pkexec for the changes you
+///   approve (installing a tool, turning reader identification on), and pkexec
+///   refuses to run under it ("pkexec must be setuid root"; seen in a user
+///   unit on Fedora 44, Debian 12, Ubuntu 22.04 and Arch). Earlier versions set
+///   it, which made every such change fail once bigmand was started at login.
+/// - ConditionFileIsExecutable=: once the program is uninstalled the unit is
+///   skipped at login, instead of failing and restarting every 10 seconds.
 pub fn service_plan(store: &Store) -> Result<Vec<(String, String)>> {
-    let exe = runner::bigman_executable()?;
+    units_for(&programs()?, &store.root)
+}
+
+/// `bigman` and `bigmand` as Setup's units name them.
+fn programs() -> Result<(PathBuf, PathBuf)> {
+    Ok((
+        runner::bigman_executable()?,
+        runner::sibling_executable("bigmand")?,
+    ))
+}
+
+fn units_for(
+    (exe, daemon_exe): &(PathBuf, PathBuf),
+    state: &Path,
+) -> Result<Vec<(String, String)>> {
     let base = format!(
         "{} --state {}",
         quote(&exe.to_string_lossy())?,
-        quote(&store.root.to_string_lossy())?
+        quote(&state.to_string_lossy())?
     );
-    let update=format!("[Unit]\nDescription=Bigman private signature update\n[Service]\nType=oneshot\nExecStart={base} update\nNoNewPrivileges=true\nUMask=0077\n");
+    let update = format!("[Unit]\nDescription=Bigman private signature update\nConditionFileIsExecutable={}\n[Service]\nType=oneshot\nExecStart={base} update\nNoNewPrivileges=true\nUMask=0077\n", condition_path(&exe.to_string_lossy())?);
     let daemon = format!(
-        "[Unit]\nDescription=Bigman collector daemon\n[Service]\nType=simple\nExecStart={} --state {}\nRestart=on-failure\nRestartSec=10\nNoNewPrivileges=true\nUMask=0077\n[Install]\nWantedBy=default.target\n",
-        quote(&runner::sibling_executable("bigmand")?.to_string_lossy())?,
-        quote(&store.root.to_string_lossy())?
+        "[Unit]\nDescription=Bigman collector daemon\nConditionFileIsExecutable={}\n[Service]\nType=simple\nExecStart={} --state {}\nRestart=on-failure\nRestartSec=10\nUMask=0077\nLimitCORE=0\n[Install]\nWantedBy=default.target\n",
+        condition_path(&daemon_exe.to_string_lossy())?,
+        quote(&daemon_exe.to_string_lossy())?,
+        quote(&state.to_string_lossy())?
     );
     let update_timer="[Unit]\nDescription=Daily Bigman definitions update\n[Timer]\nOnCalendar=daily\nPersistent=true\nRandomizedDelaySec=5m\n[Install]\nWantedBy=timers.target\n";
     Ok(vec![
-        ("bigmand.service".into(), daemon),
-        ("bigman-update.service".into(), update),
-        ("bigman-update.timer".into(), update_timer.into()),
+        (DAEMON_UNIT.into(), daemon),
+        (UPDATE_UNIT.into(), update),
+        (TIMER_UNIT.into(), update_timer.into()),
     ])
+}
+
+/// What earlier versions of Setup wrote for the same programs and store, so
+/// they are still recognised as Bigman's own and replaced rather than kept as
+/// settings you chose.
+fn earlier_units_for(
+    (exe, daemon_exe): &(PathBuf, PathBuf),
+    state: &Path,
+) -> Result<Vec<(String, String)>> {
+    let base = format!(
+        "{} --state {}",
+        quote(&exe.to_string_lossy())?,
+        quote(&state.to_string_lossy())?
+    );
+    Ok(vec![
+        (
+            DAEMON_UNIT.into(),
+            format!(
+                "[Unit]\nDescription=Bigman collector daemon\n[Service]\nType=simple\nExecStart={} --state {}\nRestart=on-failure\nRestartSec=10\nNoNewPrivileges=true\nUMask=0077\n[Install]\nWantedBy=default.target\n",
+                quote(&daemon_exe.to_string_lossy())?,
+                quote(&state.to_string_lossy())?
+            ),
+        ),
+        (
+            UPDATE_UNIT.into(),
+            format!("[Unit]\nDescription=Bigman private signature update\n[Service]\nType=oneshot\nExecStart={base} update\nNoNewPrivileges=true\nUMask=0077\n"),
+        ),
+    ])
+}
+
+/// Whether `contents` is a unit `name` that Setup wrote, now or in an earlier version.
+fn written_by_setup(store: &Store, name: &str, contents: &[u8]) -> Result<bool> {
+    written_by_setup_for(&programs()?, &store.root, name, contents)
+}
+
+fn written_by_setup_for(
+    programs: &(PathBuf, PathBuf),
+    state: &Path,
+    name: &str,
+    contents: &[u8],
+) -> Result<bool> {
+    Ok(units_for(programs, state)?
+        .into_iter()
+        .chain(earlier_units_for(programs, state)?)
+        .any(|(n, c)| n == name && c.as_bytes() == contents))
 }
 
 /// Units earlier versions installed: the daily Downloads scan, which the
@@ -233,23 +328,167 @@ fn unit_dir() -> PathBuf {
         .join("systemd/user")
 }
 
-/// Whether the background services are installed, so bigmand and the signature
-/// update also start at login. The timer tells this from canary setup, which
-/// installs bigmand.service alone.
+/// Who makes a unit start on its own.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum StartedBy {
+    /// Nobody: it starts only when Bigman is opened (bigmand) or not at all.
+    Off,
+    /// You: Setup, `bigman services --apply`, canary setup or `systemctl --user enable`.
+    You,
+    /// An administrator, for every account on this computer
+    /// (`systemctl --global enable`, or a preset). Only an administrator can
+    /// turn it off; your own choices cannot.
+    Everyone,
+}
+
+/// What starts at login, and from which units.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq, ts_rs::TS)]
+#[ts(export)]
+pub struct LoginServices {
+    /// bigmand (and with it the canary and startup monitor) at login.
+    pub daemon: StartedBy,
+    /// The daily ClamAV signature download.
+    pub update: StartedBy,
+    /// The Bigman package installed its units in /usr/lib/systemd/user, and
+    /// Setup turns those on rather than writing its own.
+    pub packaged: bool,
+    /// Unit files of your own in ~/.config/systemd/user (written by Setup or
+    /// an earlier Bigman, or by you), which systemd uses instead of the
+    /// packaged ones of the same name.
+    pub own_units: bool,
+}
+
+/// The `.wants` folder `systemctl enable` links each unit from.
+fn wants(unit: &str) -> &'static str {
+    if unit == TIMER_UNIT {
+        "timers.target.wants"
+    } else {
+        "default.target.wants"
+    }
+}
+
+fn masked(dir: &Path, unit: &str) -> bool {
+    fs::read_link(dir.join(unit)).is_ok_and(|target| target == Path::new("/dev/null"))
+}
+
+fn linked(dir: &Path, unit: &str) -> bool {
+    dir.join(wants(unit)).join(unit).symlink_metadata().is_ok()
+}
+
+/// Who starts `unit`, from the folders systemd reads for your account: yours
+/// (~/.config/systemd/user), the administrator's for every account
+/// (/etc/systemd/user) and the package's (/usr/lib/systemd/user). A mask in
+/// either of the first two wins, and so does the administrator's link, which
+/// nothing you do removes.
+fn started_by_in(own: &Path, global: &Path, packaged: &Path, unit: &str) -> StartedBy {
+    if masked(own, unit) || masked(global, unit) {
+        return StartedBy::Off;
+    }
+    // The timer starts the service, so the service's file must be there too.
+    let files: &[&str] = if unit == TIMER_UNIT {
+        &[TIMER_UNIT, UPDATE_UNIT]
+    } else {
+        &[unit]
+    };
+    let loadable = files
+        .iter()
+        .all(|f| [own, global, packaged].iter().any(|d| d.join(f).is_file()));
+    if !loadable {
+        StartedBy::Off
+    } else if linked(global, unit) {
+        StartedBy::Everyone
+    } else if linked(own, unit) {
+        StartedBy::You
+    } else {
+        StartedBy::Off
+    }
+}
+
+fn packaged_in(packaged: &Path) -> bool {
+    [DAEMON_UNIT, UPDATE_UNIT, TIMER_UNIT]
+        .iter()
+        .all(|u| packaged.join(u).is_file())
+}
+
+fn own_units_in(own: &Path) -> bool {
+    [DAEMON_UNIT, UPDATE_UNIT, TIMER_UNIT]
+        .iter()
+        .any(|u| own.join(u).is_file())
+}
+
+/// What starts at login now, read from systemd's folders the way the user
+/// service manager reads them (checked against `systemctl --user is-enabled`
+/// by scripts/test-root-paths.sh).
+pub fn login_services() -> LoginServices {
+    let (own, global, packaged) = (
+        unit_dir(),
+        PathBuf::from(GLOBAL_UNIT_DIR),
+        PathBuf::from(PACKAGED_UNIT_DIR),
+    );
+    LoginServices {
+        daemon: started_by_in(&own, &global, &packaged, DAEMON_UNIT),
+        update: started_by_in(&own, &global, &packaged, TIMER_UNIT),
+        packaged: packaged_in(&packaged),
+        own_units: own_units_in(&own),
+    }
+}
+
+/// Whether the background services are on, so bigmand and the signature update
+/// start at login. The timer tells this from canary setup, which turns on
+/// bigmand alone.
 pub fn services_installed() -> bool {
-    unit_dir().join("bigman-update.timer").exists()
+    login_services().update != StartedBy::Off
+}
+
+/// Whether Setup turns on the units the package installed instead of writing
+/// its own: they are there, the bigmand next to this program is the one they
+/// run, and the store is the default one, which they use.
+pub fn uses_packaged_units(store: &Store) -> bool {
+    packaged_in(Path::new(PACKAGED_UNIT_DIR))
+        && runner::sibling_executable("bigmand").is_ok_and(|p| p == Path::new(PACKAGED_DAEMON))
+        && store.root == crate::store::default_root()
+}
+
+fn systemctl_user(args: &[&str], stop: &Cancel) -> Result<runner::Output> {
+    let mut all = vec!["--user"];
+    all.extend_from_slice(args);
+    runner::run(Command::new("systemctl").args(&all), 30, stop)
+}
+
+/// Where a unit of yours that Setup is about to drop goes: deleted when Setup
+/// wrote it, else kept beside it as a backup.
+fn set_aside(store: &Store, path: &Path, name: &str) -> Result<Option<PathBuf>> {
+    let contents = fs::read(path)?;
+    if written_by_setup(store, name, &contents)? {
+        fs::remove_file(path)?;
+        return Ok(None);
+    }
+    let backup = path.with_file_name(format!("{name}.{}.bak", crate::model::now()));
+    fs::rename(path, &backup)?;
+    Ok(Some(backup))
 }
 
 pub fn services(store: &Store, apply: bool, remove: bool, stop: &Cancel) -> Result<String> {
     if apply {
         adopt_monitor_service(store, stop)?;
     }
+    let packaged = uses_packaged_units(store);
     let plan = service_plan(store)?;
     let root = unit_dir();
     let legacy: Vec<&str> = LEGACY
         .iter()
         .copied()
         .filter(|n| root.join(n).exists())
+        .collect();
+    let own: Vec<&str> = [DAEMON_UNIT, UPDATE_UNIT, TIMER_UNIT]
+        .into_iter()
+        .filter(|n| root.join(n).symlink_metadata().is_ok() && !masked(&root, n))
+        .collect();
+    let everyone: Vec<&str> = [DAEMON_UNIT, TIMER_UNIT]
+        .into_iter()
+        .filter(|n| linked(Path::new(GLOBAL_UNIT_DIR), n))
         .collect();
     if !apply {
         let replaced = if legacy.is_empty() {
@@ -260,8 +499,59 @@ pub fn services(store: &Store, apply: bool, remove: bool, stop: &Cancel) -> Resu
                 legacy.join(" and ")
             )
         };
+        let global = if everyone.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "\n\nAn administrator turned on {} for every account on this computer ({}); {}",
+                everyone.join(" and "),
+                GLOBAL_UNIT_DIR,
+                if remove {
+                    "removing yours does not stop that."
+                } else {
+                    "this adds your own choice beside theirs."
+                }
+            )
+        };
+        if packaged {
+            let units = [DAEMON_UNIT, UPDATE_UNIT, TIMER_UNIT]
+                .iter()
+                .map(|n| {
+                    let path = Path::new(PACKAGED_UNIT_DIR).join(n);
+                    format!(
+                        "\n{}\n{}",
+                        path.display(),
+                        fs::read_to_string(&path).unwrap_or_default()
+                    )
+                })
+                .collect::<String>();
+            let yours = if own.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "\n\nYour own {} in {} {} used instead of the packaged units of the same name; {}",
+                    own.join(", "),
+                    root.display(),
+                    if own.len() == 1 { "is" } else { "are" },
+                    if remove {
+                        "they are deleted when Bigman wrote them, and kept as a .bak copy otherwise."
+                    } else {
+                        "they are deleted when Bigman wrote them, and kept as a .bak copy otherwise, so the packaged units apply."
+                    }
+                )
+            };
+            return Ok(format!(
+                "{} for your account:\nsystemctl --user {} bigmand.service bigman-update.timer{yours}{global}{replaced}\n\nThe units are the Bigman package's, in {PACKAGED_UNIT_DIR}:\n{units}",
+                if remove {
+                    "Turn off the units the Bigman package installed"
+                } else {
+                    "Turn on the units the Bigman package installed"
+                },
+                if remove { "disable --now" } else { "enable --now" },
+            ));
+        }
         return Ok(format!(
-            "{} per-user units in {}{replaced}\n{}",
+            "{} per-user units in {}{global}{replaced}\n{}",
             if remove {
                 "Remove"
             } else {
@@ -275,11 +565,7 @@ pub fn services(store: &Store, apply: bool, remove: bool, stop: &Cancel) -> Resu
     }
     fs::create_dir_all(&root)?;
     if legacy.contains(&"bigman-scan.timer") {
-        let o = runner::run(
-            Command::new("systemctl").args(["--user", "disable", "--now", "bigman-scan.timer"]),
-            30,
-            stop,
-        )?;
+        let o = systemctl_user(&["disable", "--now", "bigman-scan.timer"], stop)?;
         if !o.ok() {
             bail!("Could not disable the old daily scan: {}", o.stderr);
         }
@@ -287,33 +573,28 @@ pub fn services(store: &Store, apply: bool, remove: bool, stop: &Cancel) -> Resu
     for n in &legacy {
         fs::remove_file(root.join(n))?;
     }
-    if remove {
-        let o = runner::run(
-            Command::new("systemctl").args([
-                "--user",
-                "disable",
-                "--now",
-                "bigmand.service",
-                "bigman-update.timer",
-            ]),
-            30,
-            stop,
-        )?;
-        if !o.ok() {
+    let mut kept = Vec::new();
+    if remove || (packaged && !own.is_empty()) {
+        // Links of yours go first: they may point at your own files.
+        let o = systemctl_user(&["disable", "--now", DAEMON_UNIT, TIMER_UNIT], stop)?;
+        if !o.ok() && remove {
             bail!("Could not disable units: {}", o.stderr);
         }
-        for (n, _) in &plan {
-            let p = root.join(n);
-            if p.exists() {
-                fs::remove_file(p)?;
+        for n in &own {
+            let path = root.join(n);
+            if packaged {
+                kept.extend(set_aside(store, &path, n)?);
+            } else if remove {
+                fs::remove_file(path)?;
             }
         }
-    } else {
+    }
+    if !remove && !packaged {
         for (n, c) in &plan {
             let p = root.join(n);
             if p.exists() {
-                let existing = fs::read_to_string(&p)?;
-                if existing != *c {
+                let existing = fs::read(&p)?;
+                if existing != c.as_bytes() && !written_by_setup(store, n, &existing)? {
                     fs::copy(&p, root.join(format!("{n}.{}.bak", crate::model::now())))?;
                 }
             }
@@ -323,31 +604,39 @@ pub fn services(store: &Store, apply: bool, remove: bool, stop: &Cancel) -> Resu
             tmp.persist(p).map_err(|e| e.error)?;
         }
     }
-    let o = runner::run(
-        Command::new("systemctl").args(["--user", "daemon-reload"]),
-        30,
-        stop,
-    )?;
+    let o = systemctl_user(&["daemon-reload"], stop)?;
     if !o.ok() {
         bail!("Units written, but daemon reload failed: {}", o.stderr);
     }
     if !remove {
-        let o = runner::run(
-            Command::new("systemctl").args([
-                "--user",
-                "enable",
-                "--now",
-                "bigmand.service",
-                "bigman-update.timer",
-            ]),
-            30,
-            stop,
-        )?;
+        let o = systemctl_user(&["enable", "--now", DAEMON_UNIT, TIMER_UNIT], stop)?;
         if !o.ok() {
             bail!("Units written, but enable failed: {}", o.stderr);
         }
     }
-    Ok(if remove{"User services removed"}else{"The collector daemon, with the canary and startup monitor inside it, and the daily signature update are enabled. They follow your user session; no system-wide service or lingering was enabled. A daemon the app already started keeps running until you log out, and the service takes over from the next login."}.into())
+    let mut done = if remove {
+        "User services removed.".to_string()
+    } else {
+        format!("The collector daemon, with the canary and startup monitor inside it, and the daily signature update are enabled{}. They follow your user session; no system-wide service or lingering was enabled. A daemon the app already started keeps running until you log out, and the service takes over from the next login.", if packaged { ", from the units the Bigman package installed" } else { "" })
+    };
+    if !kept.is_empty() {
+        done.push_str(&format!(
+            " Your own units, which had other settings, are kept as {}.",
+            kept.iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    if remove && !everyone.is_empty() {
+        done.push_str(&format!(
+            " An administrator turned on {} for every account on this computer ({GLOBAL_UNIT_DIR}), so {} still {} at login.",
+            everyone.join(" and "),
+            if everyone.len() == 1 { "it" } else { "they" },
+            if everyone.len() == 1 { "starts" } else { "start" },
+        ));
+    }
+    Ok(done)
 }
 /// Configures only bigmand at login, which carries the monitor; canary setup must
 /// not enable the other units. Removing leaves it when the full background
@@ -359,56 +648,51 @@ pub fn daemon_login_service(store: &Store, remove: bool, stop: &Cancel) -> Resul
     }
     let (name, contents) = service_plan(store)?
         .into_iter()
-        .find(|(name, _)| name == "bigmand.service")
+        .find(|(name, _)| name == DAEMON_UNIT)
         .unwrap();
     let path = root.join(&name);
-    if path.symlink_metadata().is_ok() {
+    let own = path.symlink_metadata().is_ok();
+    let started = login_services().daemon;
+    // The package's unit, when Setup uses it and you have none of your own.
+    let packaged = !own && uses_packaged_units(store);
+    if packaged {
+        // An administrator's link starts it already, and is not yours to remove.
+        if started == StartedBy::Everyone || (started == StartedBy::Off) == remove {
+            return Ok(());
+        }
+    } else if own {
         let existing = crate::store::read_file(&path, crate::store::MAX_INPUT)?;
-        if existing != contents.as_bytes() {
+        if existing != contents.as_bytes() && !written_by_setup(store, &name, &existing)? {
             bail!("Existing bigmand unit has different settings. Review it in Tools before replacing it: {}", path.display());
         }
     } else if remove {
         return Ok(());
     }
-    let probe = runner::run(
-        Command::new("systemctl").args(["--user", "show-environment"]),
-        5,
-        stop,
-    )?;
+    let probe = systemctl_user(&["show-environment"], stop)?;
     if !probe.ok() {
         bail!("User service manager unavailable: {}", probe.stderr);
     }
     if remove {
-        let result = runner::run(
-            Command::new("systemctl").args(["--user", "disable", &name]),
-            10,
-            stop,
-        )?;
+        let result = systemctl_user(&["disable", &name], stop)?;
         if !result.ok() {
             bail!("Could not disable bigmand at login: {}", result.stderr);
         }
-        fs::remove_file(&path)?;
-    } else {
+        if !packaged {
+            fs::remove_file(&path)?;
+        }
+    } else if !packaged {
         fs::create_dir_all(&root)?;
         let mut file = tempfile::NamedTempFile::new_in(&root)?;
         use std::io::Write;
         file.write_all(contents.as_bytes())?;
         file.persist(&path).map_err(|e| e.error)?;
     }
-    let reload = runner::run(
-        Command::new("systemctl").args(["--user", "daemon-reload"]),
-        10,
-        stop,
-    )?;
+    let reload = systemctl_user(&["daemon-reload"], stop)?;
     if !reload.ok() {
         bail!("bigmand unit changed, but reload failed: {}", reload.stderr);
     }
     if !remove {
-        let result = runner::run(
-            Command::new("systemctl").args(["--user", "enable", &name]),
-            10,
-            stop,
-        )?;
+        let result = systemctl_user(&["enable", &name], stop)?;
         if !result.ok() {
             bail!("Could not enable bigmand at login: {}", result.stderr);
         }
@@ -435,11 +719,7 @@ pub fn adopt_monitor_service(store: &Store, stop: &Cancel) -> Result<()> {
         return Ok(());
     }
     crate::checks::canary::setup::keep_on(store)?;
-    let result = runner::run(
-        Command::new("systemctl").args(["--user", "disable", "--now", name]),
-        10,
-        stop,
-    )?;
+    let result = systemctl_user(&["disable", "--now", name], stop)?;
     if !result.ok() {
         bail!(
             "Could not disable the old monitor service: {}",
@@ -606,6 +886,95 @@ mod tests {
         assert_eq!(native_manifest_paths(Some("x")).len(), 4);
         assert!(register_native_hosts(Some("not-an-id")).is_err());
     }
+    #[test]
+    fn who_starts_a_unit_is_read_as_the_user_manager_reads_it() {
+        let d = tempfile::tempdir().unwrap();
+        let (own, global, packaged) = (
+            d.path().join("own"),
+            d.path().join("etc"),
+            d.path().join("usr"),
+        );
+        for dir in [&own, &global, &packaged] {
+            fs::create_dir_all(dir.join("default.target.wants")).unwrap();
+            fs::create_dir_all(dir.join("timers.target.wants")).unwrap();
+        }
+        let link = |dir: &Path, unit: &str| {
+            std::os::unix::fs::symlink(packaged.join(unit), dir.join(wants(unit)).join(unit))
+                .unwrap()
+        };
+        let by = |unit| started_by_in(&own, &global, &packaged, unit);
+        assert_eq!(by(DAEMON_UNIT), StartedBy::Off, "no unit at all");
+        link(&global, DAEMON_UNIT);
+        assert_eq!(
+            by(DAEMON_UNIT),
+            StartedBy::Off,
+            "a link to a unit that is not installed"
+        );
+        for unit in [DAEMON_UNIT, UPDATE_UNIT, TIMER_UNIT] {
+            fs::write(packaged.join(unit), "").unwrap();
+        }
+        assert!(packaged_in(&packaged) && !own_units_in(&own));
+        assert_eq!(by(DAEMON_UNIT), StartedBy::Everyone);
+        assert_eq!(by(TIMER_UNIT), StartedBy::Off);
+        link(&own, DAEMON_UNIT);
+        link(&own, TIMER_UNIT);
+        assert_eq!(
+            by(DAEMON_UNIT),
+            StartedBy::Everyone,
+            "the administrator's link wins"
+        );
+        assert_eq!(by(TIMER_UNIT), StartedBy::You);
+        // Your own unit of the same name replaces the packaged one, still started.
+        fs::write(own.join(DAEMON_UNIT), "").unwrap();
+        assert!(own_units_in(&own));
+        assert_eq!(by(DAEMON_UNIT), StartedBy::Everyone);
+        // A mask, yours or the administrator's, stops it.
+        fs::remove_file(own.join(DAEMON_UNIT)).unwrap();
+        std::os::unix::fs::symlink("/dev/null", own.join(DAEMON_UNIT)).unwrap();
+        assert_eq!(by(DAEMON_UNIT), StartedBy::Off);
+        assert!(!own_units_in(&own), "a mask is not a unit of your own");
+        std::os::unix::fs::symlink("/dev/null", global.join(TIMER_UNIT)).unwrap();
+        assert_eq!(by(TIMER_UNIT), StartedBy::Off);
+        // The timer needs its service.
+        fs::remove_file(global.join(TIMER_UNIT)).unwrap();
+        fs::remove_file(packaged.join(UPDATE_UNIT)).unwrap();
+        assert_eq!(by(TIMER_UNIT), StartedBy::Off);
+    }
+
+    #[test]
+    fn setups_own_units_skip_a_missing_program_and_leave_pkexec_usable() {
+        let programs = (
+            PathBuf::from("/opt/b 1/bigman"),
+            PathBuf::from("/opt/b 1/bigmand"),
+        );
+        let state = Path::new("/home/sam/.local/share/bigman");
+        let plan = units_for(&programs, state).unwrap();
+        let daemon = &plan.iter().find(|(n, _)| n == DAEMON_UNIT).unwrap().1;
+        assert!(
+            daemon.contains("\nConditionFileIsExecutable=/opt/b 1/bigmand\n")
+                && daemon.contains(
+                    "\nExecStart=\"/opt/b 1/bigmand\" --state \"/home/sam/.local/share/bigman\"\n"
+                ),
+            "{daemon}"
+        );
+        assert!(
+            !daemon.contains("NoNewPrivileges"),
+            "pkexec refuses to run under it"
+        );
+        // What earlier versions wrote is still Bigman's own, and so is today's.
+        let earlier = earlier_units_for(&programs, state).unwrap();
+        for (name, contents) in earlier.iter().chain(&plan) {
+            assert!(
+                written_by_setup_for(&programs, state, name, contents.as_bytes()).unwrap(),
+                "{name}"
+            );
+        }
+        let other = b"[Service]\nExecStart=/bin/true\n";
+        assert!(!written_by_setup_for(&programs, state, DAEMON_UNIT, other).unwrap());
+        assert_eq!(condition_path("/a/50%/b").unwrap(), "/a/50%%/b");
+        assert!(condition_path("relative").is_err() && condition_path("/a\nb").is_err());
+    }
+
     #[test]
     fn service_argument_escaping() {
         assert_eq!(quote("/home/a%/my tool").unwrap(), "\"/home/a%%/my tool\"");

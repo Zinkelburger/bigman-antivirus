@@ -578,6 +578,7 @@ impl Daemon {
     }
 
     fn status(&self) -> anyhow::Result<ProtectionStatus> {
+        let login = setup::login_services();
         let last_scan = self
             .store
             .history()?
@@ -591,7 +592,8 @@ impl Daemon {
             last_scan,
             downloads: setup::downloads(),
             receipt_hook: bigman_core::checks::hooks::installed().map(|(_, path)| path),
-            services: setup::services_installed(),
+            services: login.daemon != setup::StartedBy::Off,
+            login,
             monitor_expected: canary::setup::expected(&self.store),
         })
     }

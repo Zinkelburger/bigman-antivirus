@@ -517,7 +517,7 @@ export function OverviewPage() {
           />
         </section>
 
-        {ready && data && <BackgroundNote services={data.services} />}
+        {ready && data && <BackgroundNote services={data.services && data.login.update !== "off"} />}
 
         <section aria-labelledby="life-list" className="flex flex-col gap-3">
           <h2 id="life-list" tabIndex={-1} className="m-0 text-body font-semibold text-ink">

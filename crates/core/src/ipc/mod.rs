@@ -334,9 +334,12 @@ pub struct ProtectionStatus {
     pub downloads: PathBuf,
     /// The package-manager hook that previews receipts, when it is installed.
     pub receipt_hook: Option<PathBuf>,
-    /// The background services are installed: bigmand, the canary monitor and
-    /// the daily signature update also start at login.
+    /// bigmand (with the canary and startup monitor) starts at login, whoever
+    /// turned that on: `login.daemon` is not off.
     pub services: bool,
+    /// What starts at login, who turned it on (you, or an administrator for
+    /// every account) and from which units.
+    pub login: crate::checks::setup::LoginServices,
     /// Canaries are set up, so the monitor should be running. Without them
     /// nothing about the monitor is shown.
     pub monitor_expected: bool,
