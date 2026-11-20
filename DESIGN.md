@@ -224,7 +224,7 @@ A neutral, nearly untinted paper-and-graphite palette (hue 90, chroma at most 0.
 
 ### Primary
 - **Range-Map Violet** (`accent`): the only interactive color. Primary button fill, toggle "on" track, checkbox accent, the entries-to-review count badge on the Overview rail tab, and the first-seen ring. Its pale wash (`accent-soft`) is used only for text selection. In dark mode it lightens to a lilac and its ink flips to a deep violet-black (`accent-ink`).
-- **Focus Violet** (`focus`): the same value as the accent, held as its own token so the focus ring can diverge later. A 2 px outline offset 2 px on every focusable element; inset (offset -2 px) on the Timeline listbox and DataTable grid.
+- **Focus Violet** (`focus`): the same value as the accent, held as its own token so the focus ring can diverge later. A 2 px outline offset 2 px on every focusable element; inset (offset -2 px) on the Timeline listbox and DataTable grid. On the graphite rail the ring is `rail-ink` instead, because violet on graphite is 2.3:1 in the light theme and the rail's own ink is 6.3:1.
 
 ### Secondary (Severity, reserved)
 - **Muted Survey Blue** (`info`, on `info-soft`): the Info severity badge only.
@@ -282,9 +282,9 @@ Tabular numerals are set on `html` (`font-variant-numeric: tabular-nums`), so ev
 
 A fixed two-column desktop shell: a 12rem (192 px) graphite rail and a fluid content column, with a 32 px status strip at the foot of the content column. Minimum window 960 x 600; nothing scrolls horizontally, the main region scrolls vertically.
 
-- **Rail:** 12 px side padding, 16 px top, B mark and "Bigman" wordmark, then seven tabs (36 px tall, 2 px apart) in a fixed order, each with a 16 px icon, label, an optional accent count badge and its digit (1 to 7) right-aligned as the keyboard hint. Sandboxes joins them as the sixth when it is built.
-- **Page:** PageHeader (min 56 px, 24 px gutters, hairline below) holds the h1 left, then page controls (the range Select), then the one primary action at the far right. Content below sits in a 24 px gutter with 20 px between sections.
-- **Overview:** one lead sentence, a row of five tiles (12 px gaps; three columns below 1280 px, five from there), then the life list (Timeline, 420 px max visible, virtualized).
+- **Rail:** 12 px side padding, 16 px top, B mark and "Bigman" wordmark, then six tabs (36 px tall, 2 px apart) in a fixed order (Overview, Network, Activity, Inspect, Protect, Setup), each with a 16 px icon, label, an optional accent count badge and its digit (1 to 6) right-aligned as the keyboard hint. Sandboxes joins them when it is built.
+- **Page:** PageHeader (min 56 px, 24 px gutters, hairline below) holds the h1 left, then page controls (the range Select), then the one primary action at the far right. Content below sits in a 24 px gutter with 20 px between sections. Content, the header's contents and a tab row keep to 84rem on a wide window; the header's and the tab row's hairlines still run the full width.
+- **Overview:** one lead sentence, four tiles (12 px gaps; two columns below 1280 px, four from there), then the life list (Timeline, 560 px max visible, virtualized), which opens with the entries to review. There is no table of findings above it: the list is the queue. What is left to set up is shown as numbered steps only while nothing waits for review; otherwise the Readiness tile says it.
 - **Drill-down:** an absolutely positioned right panel `min(560px, 62%)` over the content; the page behind becomes inert and clicking it closes the panel.
 - **Dialogs:** centered, `min(640px, 100vw - 48px)`, max 85vh, over the `scrim` token (35% near-black in light, 55% black in dark).
 - **Spacing rhythm:** Tailwind's 4 px unit. Working steps are 4, 8, 12, 16, 20, 24 px, with frequent 2 px and 6 px half-steps for badges, icon gaps and chip spacing, and a few 10 and 14 px steps (tile padding, timeline column gap).
@@ -325,7 +325,7 @@ Every action control; it names its action and shows progress inline.
 - **Shadow Strategy:** none (see Elevation).
 - **Border:** `rule`; actionable tiles step up to `rule-strong`, fill `ground` on hover and carry a 16 px chevron bottom-right.
 - **Internal Padding:** tiles 14 px with 28 px on the right for the chevron, min height 112 px; generic panels 16 px.
-- **StatusTile states:** loading (two `sunken` blocks), ready (title value in `ink`, optional SeverityBadge top-right), empty (value in `ink-muted`), incomplete (the word "Incomplete"), disconnected (an em dash and the whole tile at 60% opacity).
+- **StatusTile states:** loading (two `sunken` blocks), ready (title value in `ink`, optional SeverityBadge top-right), empty (value in `ink-muted`), incomplete (the word "Incomplete"), disconnected (an em dash in `ink-muted`; never opacity, which took the label below AA).
 
 ### Inputs / Fields
 - **Style:** TextField, SearchField and Select are 32 px, `surface`, `rule-strong` border, 4 px radius, 12 px padding; labels sit above (small 600, `ink-muted`), hints below (small). SearchField is 16rem wide with a 14 px search glyph, a "/" hint in the placeholder and a clear button; Esc clears it. Select is the native control with a custom chevron. TextField can switch to mono for IDs and URLs.
@@ -334,15 +334,15 @@ Every action control; it names its action and shows progress inline.
 
 ### Navigation
 - **Rail tabs:** graphite rail, `rail-ink-muted` text and 1.75-stroke icons at rest; hover and current fill `rail-active`, current is `rail-ink` 600 with a 2.25-stroke icon and `aria-current="page"`. An accent pill on Overview shows the number of entries to review (open items), the same number as the tray and notifications.
-- **SegmentedTabs** (Protect, Inspect sub-views): 40 px text tabs on a hairline, selected has a 2 px `ink` underline and 600 weight; WAI-ARIA tabs with arrow-key movement across every tab. Grouped tabs (Protect) sit one group to a row, each row led by its group name in `small` `ink-muted` in an 8rem column ("To review", "Records and tools"), rows divided by a hairline; a tab's count follows its label and is part of its accessible name ("Running, 2 to review").
-- **Readiness checklist** (Setup): the checklist rows (circle or circle-check, title, one sentence, one action), required items first, then an "Optional" heading whose undone items use a neutral dot. The same items, as numbered steps with an imperative title, are Overview's steps left.
-- **Status strip:** 32 px, `surface`, hairline above, small `ink-muted` text, 20 px between items: daemon state with its dot (calm when running, hollow ring when down, `rule-strong` while connecting), Ready or the things left to set up and, under a policy, Managed by … (both quiet buttons that open Setup), last entry time. Signatures, tools and the canary monitor are readiness and live in Setup. It is a polite live region.
+- **SegmentedTabs** (Protect's seven views, Activity's Entries and Decisions, Setup's three views): one row of 40 px text tabs on a hairline, selected has a 2 px `ink` underline and 600 weight; WAI-ARIA tabs with arrow-key movement. A tab's count of entries to review follows its label and is part of its accessible name ("Running, 4 to review"); it is the open items decided in that view, so it equals the view's own headline. There are no grouped rows: a view that is a record (Decisions) or a tool (audits) lives where records and tools are, in Activity and Inspect.
+- **Readiness checklist** (Setup › Readiness): three groups under small `ink-muted` h2s. "Left to set up" comes first: each item named by what is missing (circle, title, one sentence, one action). "In place" folds each finished item to one line (circle-check, title, chevron) that opens to its detail. "Optional" follows, undone items with a neutral dot. The same undone items, as numbered steps with an imperative title, are Overview's steps left.
+- **Status strip:** 32 px, `surface`, hairline above, small `ink-muted` text, 20 px between items: daemon state with its dot (calm when running, hollow ring when down, `rule-strong` while connecting), Ready or the things left to set up (a quiet button that opens Setup › Readiness), then, whenever it is true, "Managed by … · records sent" or "Records sent to a log collector" (a quiet button that opens Setup › What leaves this computer), last entry time. Signatures, tools and the canary monitor are readiness and live in Setup. It is a polite live region.
 
 ### Life List (Timeline, FirstSeenMarker, Tally)
 The signature component. A virtualized listbox inside a 6 px `surface` frame.
-- **Grouping:** newest day first; each day opens with a 36 px heading (small 600, `ink`) bottom-aligned on a `rule-strong` hairline.
+- **Grouping:** newest day first; each day opens with a 36 px heading (small 600, `ink`) bottom-aligned on a `rule-strong` hairline. Overview pins one group above the days, headed "To review": the open items whatever their age, highest rating first then newest, at most seven, then one 600-weight row with a chevron ("8 more entries to review, in Activity") that opens the rest. A pinned entry from an earlier day shows its date in the time column. An entry is listed once: a pinned one is not repeated under its day.
 - **Ordering:** within a day, first sightings sit on top, then newest first.
-- **Entry row:** a five-column grid (3rem right-aligned time, 1rem first-seen column, 1rem source icon, the one-sentence summary clamped to two lines, a right badge column) on a hairline, min 40 px, 8 px x 16 px padding.
+- **Entry row:** a five-column grid (3rem right-aligned time, 1rem first-seen column, 1rem source icon, the one-sentence summary clamped to two lines, a right badge column) on a hairline, min 40 px, 8 px x 16 px padding. An entry to review says what was found, never just which check ran; when its sentence is a finding from a report, the check and its subject follow on a second line in small `ink-muted` ("Inspected /home/sam/Downloads/install-tool.sh · 2 more findings").
 - **First-seen mark:** a 12 px ringed dot (ring 1.5 px, centre 2 px radius) in the accent, like a pencil circle around a first sighting; it always carries the text "First seen" (visible in the full form, screen-reader in the compact row form).
 - **Folding:** repeats of the same thing fold into one entry showing the latest occurrence; beneath its sentence a tally (four strokes and a slash per five, 1.4 px `ink-muted` strokes, capped at twenty marks) and "seen N times, first on <date>".
 - **Severity:** Review and High show a SeverityBadge at the right; Info entries carry no badge.
@@ -355,12 +355,15 @@ Small 600 text with a 13 px icon on the severity's soft wash, 4 px radius, 2 x 6
 Sortable, filterable, virtualized grid in a 6 px frame. Sticky 32 px header row (small 600, `ink-muted`, `rule-strong` underline, sort arrows), 36 px rows on hairlines (taller where a cell wraps), cells truncate with a title tooltip, mono cells drop to small. Same focus-only keyboard cursor as the Timeline, plus PageUp/PageDown. No-match text sits in the table; empty data uses EmptyState instead.
 
 ### Drilldown
-The single implementation of the three-level rule: a right side panel with two depths. 48 px header with a back button naming the parent (depth two), the title (body 600, receives focus) and a close button; 16 px padded scrolling body. Slides in over 180 ms (`translateX(16px)` and fade, `cubic-bezier(0.16, 1, 0.3, 1)`). Esc goes back one depth, then closes.
+The single implementation of the three-level rule: a right side panel with two depths. 48 px header with a back button naming the parent (depth two), the title (body 600, receives focus), an optional "Next to review" button (small 600, chevron) when the panel was opened from a list of entries to review, and a close button; 16 px padded scrolling body. Slides in over 180 ms (`translateX(16px)` and fade, `cubic-bezier(0.16, 1, 0.3, 1)`). Esc goes back one depth, then closes, and focus returns to what opened the first panel.
+
+**PanelFooter.** A panel that closes an entry carries its decision in one bar pinned to the foot of the panel (`surface`, hairline above, 12 x 16 px padding): the action first, a one-sentence hint in small `ink-muted` under it. It comes after what was found and its evidence, in every panel, so a finding is never dismissed above its own evidence. After Mark as reviewed the bar says so and offers Take back. An entry opens beside the list it is in: a Protect view provides its own panel for a running row, a skill or a suggestion (`provideDecision`), and Overview, Activity and Network show that panel without changing tab.
 
 ### Evidence (EvidenceBlock, DiffView, FileTree, KeyValue)
 - **EvidenceBlock:** a `sunken` 6 px figure with a caption bar (label small 600, Copy button), mono small at 20 px leading, right-aligned line numbers in `ink-muted`; matched lines tint `review-soft` or `high-soft` with a sans 600 note in the severity ink. Truncates at 2,000 lines with a sentence saying so.
 - **DiffView:** `surface` figure, hunk headers on `sunken`, fixed old/new number gutters, additions on `sunken`, removals in `ink-muted`, rule-matched lines `review-soft` with the rule name in Review ink.
 - **FileTree:** disclosure groups by category with counts right-aligned; groups containing Review or High open by default; files in mono small with change word and badge.
+- **Startup files:** a startup comparison lists files, not rule names: disclosure groups by kind in one 6 px frame, each with its count and "all from packages" or how many are not, rated kinds first, then kinds with a file no package owns (both open), the rest folded. A row is the path in mono small and the package it belongs to in small `ink-muted`, and opens the finding's evidence.
 - **KeyValue:** a two-column definition grid, keys small 600 `ink-muted`, values body (mono small when machine text).
 
 ### Charts (ThroughputChart, Sparkline, StackedAreaChart, ShareList)
@@ -387,7 +390,7 @@ ShareList is one column of a breakdown (programs, addresses, traffic types): a s
 All transitions are 150 ms color/filter changes, except: row fade-in 200 ms ease-out, panel slide 180 ms expo-out, progress fill 300 ms, shimmer and indeterminate bar 1.4 s loops, the busy spinner. Under `prefers-reduced-motion: reduce` every animation and transition collapses to 0.01 ms.
 
 ### Keyboard model
-Digits 1 to 7 switch tabs and move focus to the new page's h1 (ignored while typing or while a modal dialog is open); `/` focuses the page's SearchField; Esc closes the drill-down (back one depth first) and clears a non-empty search; arrows, Home, End (and PageUp/PageDown in tables) move the cursor; Enter opens the row. A "Skip to content" link appears on first Tab.
+Digits 1 to 6 switch tabs and move focus to the new page's h1 (ignored while typing or while a modal dialog is open); `/` focuses the page's SearchField; Esc closes the drill-down (back one depth first) and clears a non-empty search; arrows, Home, End (and PageUp/PageDown in tables) move the cursor; Enter opens the row. A "Skip to content" link appears on first Tab.
 
 ## Do's and Don'ts
 
@@ -398,6 +401,9 @@ Digits 1 to 7 switch tabs and move focus to the new page's h1 (ignored while typ
 - **Do** right-align figures to one margin and keep before/after columns on shared fixed gutters.
 - **Do** open every figure through the single Drilldown panel (tile, then table, then evidence).
 - **Do** route every state-changing action through PreviewDialog (plan, confirm, result, undo where possible).
+- **Do** put the decision that closes an entry in the PanelFooter, after the evidence, and open the entry beside the list it was in.
+- **Do** take every "to review" count from the daemon's open items, so the rail, a tab and its view's headline say the same number.
+- **Do** say "I recognise this…" for a thing as it is now (it counts again if it changes), "Leave as it is…" for a suggestion, and "Mark as reviewed" for an entry with neither; all three are undone with "Take back".
 - **Do** keep each screen to the three sizes (13, 15, 20 px) and two weights (400, 600).
 - **Do** set machine text (paths, hashes, file contents, tool errors) in Atkinson Hyperlegible Mono.
 - **Do** cover all six states with the shared components: Skeleton, EmptyState, the view, StatusLine, IncompleteNotice with CoverageList, and the disconnected notice.
@@ -410,4 +416,6 @@ Digits 1 to 7 switch tabs and move focus to the new page's h1 (ignored while typ
 - **Don't** add a fourth type size, uppercase labels, letter-spacing, or a display face.
 - **Don't** use the red-shield logo inside the app; the rail carries the monochrome B mark.
 - **Don't** build a feature-local side panel, modal flow or loading spinner when Drilldown, PreviewDialog and Skeleton exist.
+- **Don't** list the same entry twice on a page, send a row click to another tab, or mute a state with opacity.
+- **Don't** call a decision "known": on these screens "known" means known-bad (known-malware signatures, known to be exploited).
 - **Don't** animate anything that carries no meaning, and don't animate position on Timeline rows (they are positioned by transform; fade opacity only).
