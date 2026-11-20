@@ -899,7 +899,20 @@ tar -xzf /dist/bigman-"$new_version"-x86_64-linux.tar.gz -C "$tar_dir"
 "$tar_dir/bigman-$new_version/install.sh" /usr/local > /tmp/tarball.txt 2>&1 && pass "sudo ./install.sh /usr/local" || fail "sudo ./install.sh /usr/local: $(cat /tmp/tarball.txt)"
 check "it installed /usr/libexec/bigman/bigman-admin, root:root 755" test "$(stat -c '%U:%G %a' /usr/libexec/bigman/bigman-admin 2> /dev/null)" = "root:root 755"
 check "and the polkit policy the entry point prints" bash -c 'cmp -s <(/usr/libexec/bigman/bigman-admin --policy) /usr/share/polkit-1/actions/org.bigman.admin.policy'
+# What a released Bigman from before the packages shipped the helper set up as
+# root for reader identification: a copy of the helper and a unit naming it.
+# --uninstall as root must not leave that root service behind.
+old_copy=/usr/local/libexec/bigman/bigman-canary-helper
+mkdir -p /usr/local/libexec/bigman /etc/bigman-canary
+cp /usr/local/bin/bigman-canary-helper "$old_copy"
+printf '[Unit]\nDescription=Bigman canary reader identification\n\n[Service]\nExecStart=%s\nRuntimeDirectory=bigman-canary\n\n[Install]\nWantedBy=multi-user.target\n' "$old_copy" > /etc/systemd/system/$helper
+echo 1000 > /etc/bigman-canary/lock-uids
+systemctl daemon-reload
+systemctl enable --now $helper > /dev/null 2>&1
+info "an earlier version's own helper before --uninstall: $(systemctl is-enabled $helper 2>&1), $(systemctl is-active $helper 2>&1)"
 "$tar_dir/bigman-$new_version/install.sh" --uninstall /usr/local > /tmp/tarball.txt 2>&1 && pass "sudo ./install.sh --uninstall /usr/local" || fail "--uninstall: $(cat /tmp/tarball.txt)"
+check "--uninstall turned the earlier version's helper off" bash -c "! systemctl -q is-active $helper && ! systemctl -q is-enabled $helper"
+check "and removed its unit, its copy and root's account-locking opt-in" test ! -e /etc/systemd/system/$helper -a ! -e /usr/local/libexec/bigman -a ! -e /etc/bigman-canary
 rm -rf "$tar_dir"
 left=$(leftovers)
 info "files named bigman left: ${left:-none}"
