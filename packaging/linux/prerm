@@ -46,7 +46,15 @@ unit=bigman-canary-helper.service
 if [ -d /run/systemd/system ]; then
   systemctl disable --now "$unit" > /dev/null 2>&1 || true
 fi
-rm -f "/etc/systemd/system/$unit" /usr/local/libexec/bigman/bigman-canary-helper /etc/bigman-canary/lock-uids
+# A unit in /etc that Bigman wrote for the helper goes with it: one whose
+# ExecStart is a program called bigman-canary-helper, which after removal is
+# either gone or an old copy. Anything else at that path is an administrator's
+# (a mask is a link to /dev/null, not a regular file) and stays.
+own_unit=/etc/systemd/system/$unit
+if [ -f "$own_unit" ] && [ ! -L "$own_unit" ] && grep -Eq '^ExecStart=/[^ ]*/bigman-canary-helper$' "$own_unit"; then
+  rm -f "$own_unit"
+fi
+rm -f /usr/local/libexec/bigman/bigman-canary-helper /etc/bigman-canary/lock-uids
 rmdir /usr/local/libexec/bigman /etc/bigman-canary 2> /dev/null || true
 # Where the dnf hook stages a transaction's packages (empty between transactions).
 rmdir /run/bigman-preview 2> /dev/null || true

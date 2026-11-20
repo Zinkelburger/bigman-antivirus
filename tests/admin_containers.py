@@ -325,6 +325,15 @@ class Box:
                 self.record('hook-remove: hook file gone', self.out(f'test -e {path} && echo present || echo gone') == 'gone')
 
     def helper(self):
+        # An administrator's mask keeps the helper off: turning it on must stop
+        # and leave the mask where it is, not delete it.
+        unit = '/etc/systemd/system/bigman-canary-helper.service'
+        self.sh('systemctl mask bigman-canary-helper.service')
+        r = self.admin('helper-on')
+        link = self.out(f'readlink {unit}')
+        self.record('helper-on: refused while an administrator\'s mask is there, and the mask stays',
+                    r['outcome'] == 'refused' and 'not a file Bigman wrote' in r.get('error', '') and link == '/dev/null', f'{r.get("error")} / {link}')
+        self.sh('systemctl unmask bigman-canary-helper.service')
         r = self.explained_run(['helper-on'], 'helper-on')
         if r:
             self.record('helper-on: packaged unit enabled', self.unit_state('bigman-canary-helper.service')[0] == 'enabled', self.unit_state('bigman-canary-helper.service'))
