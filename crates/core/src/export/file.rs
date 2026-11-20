@@ -7,7 +7,7 @@ use anyhow::{bail, Context, Result};
 use std::{
     fs::{self, File, OpenOptions},
     io::Write,
-    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+    os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Component, Path, PathBuf},
 };
 
@@ -126,6 +126,14 @@ impl FileSink {
 
     /// The open file, reopened when the path no longer names the file we hold
     /// (removed, or rotated by someone else).
+    ///
+    /// A file that does not end in a newline holds the start of a record whose
+    /// write stopped part way (a full disk, a kill). The record is sent again
+    /// whole, so the fragment is ended with a newline first: the collector
+    /// then gets one line it cannot parse and every record after it intact,
+    /// rather than the fragment and the next record merged into one bad line.
+    /// The fragment is not cut off instead, because a file that shrinks makes
+    /// a collector that follows it start over.
     fn open(&mut self) -> Result<&mut File> {
         if let Some(file) = &self.file {
             let held = file.metadata()?;
@@ -141,7 +149,8 @@ impl FileSink {
                 .parent()
                 .context("The export file has no directory")?;
             crate::store::private_dir(dir)?;
-            let file = OpenOptions::new()
+            let mut file = OpenOptions::new()
+                .read(true)
                 .append(true)
                 .create(true)
                 .mode(self.mode)
@@ -158,15 +167,28 @@ impl FileSink {
             if meta.mode() & 0o777 != self.mode {
                 file.set_permissions(fs::Permissions::from_mode(self.mode))?;
             }
+            if meta.len() > 0 {
+                let mut last = [0u8];
+                file.read_exact_at(&mut last, meta.len() - 1)
+                    .with_context(|| format!("Cannot read {}", self.path.display()))?;
+                if last != *b"\n" {
+                    file.write_all(b"\n")
+                        .with_context(|| format!("Cannot write {}", self.path.display()))?;
+                }
+            }
             self.file = Some(file);
         }
         Ok(self.file.as_mut().expect("opened above"))
     }
 
     /// Renames the files one step down, dropping the oldest, so the next write
-    /// starts a new file.
+    /// starts a new file. What this file was given reaches the disk first:
+    /// `send` flushes only the file it ends on, and the lines it wrote here
+    /// earlier in the same call are counted as sent.
     fn rotate(&mut self) -> Result<()> {
-        self.file = None;
+        if let Some(file) = self.file.take() {
+            file.sync_data().context("Cannot flush the export file")?;
+        }
         for n in (1..self.keep).rev() {
             match fs::rename(rotated(&self.path, n), rotated(&self.path, n + 1)) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
@@ -310,6 +332,67 @@ mod tests {
         assert_eq!(ids(&rotated(&path, 2)), ["5", "6"]);
         assert_eq!(ids(&rotated(&path, 3)), ["3", "4"]);
         assert!(!rotated(&path, 4).exists(), "only three are kept");
+    }
+
+    #[test]
+    fn a_record_cut_short_is_ended_before_the_next_one_is_appended() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("export/events.jsonl");
+        let mut sink = FileSink::new(&path);
+        sink.send(&[record(1)]).unwrap();
+        // The disk filled part way through record 2: its start is in the file.
+        let whole = record(2).to_line();
+        let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+        file.write_all(&whole.as_bytes()[..whole.len() / 2])
+            .unwrap();
+        drop(file);
+        // The forwarder sends record 2 again, as it does after any failure
+        // (the sink is reopened, as `send` leaves it after one).
+        let mut sink = FileSink::new(&path);
+        sink.send(&[record(2), record(3)]).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        let read: Vec<Option<String>> = text
+            .lines()
+            .map(|l| Record::from_line(l).ok().map(|r| r.id))
+            .collect();
+        assert_eq!(
+            read,
+            [
+                Some("h:1000:s:stopped:1".to_string()),
+                None,
+                Some("h:1000:s:stopped:2".to_string()),
+                Some("h:1000:s:stopped:3".to_string()),
+            ],
+            "the fragment is a line of its own and nothing after it is damaged"
+        );
+        assert!(text.ends_with('\n'));
+        // A file that already ends in a newline gets no blank line.
+        let mut sink = FileSink::new(&path);
+        sink.send(&[record(4)]).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), 5);
+        assert!(!fs::read_to_string(&path).unwrap().contains("\n\n"));
+    }
+
+    #[test]
+    fn a_fragment_counts_toward_the_size_and_rotates_with_its_file() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("export/events.jsonl");
+        let size = record(1).to_line().len() as u64 + 1;
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::set_permissions(path.parent().unwrap(), fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(&path, "{\"bigman\":{\"schema\":\"bigman.ev").unwrap();
+        let mut sink = FileSink::new(&path).with_max_bytes(size * 2);
+        sink.send(&[record(1), record(2), record(3)]).unwrap();
+        let ids = |p: &Path| -> Vec<String> {
+            fs::read_to_string(p)
+                .unwrap()
+                .lines()
+                .filter_map(|l| Record::from_line(l).ok())
+                .map(|r| r.id.rsplit(':').next().unwrap().to_string())
+                .collect()
+        };
+        assert_eq!(ids(&rotated(&path, 1)), ["1"]);
+        assert_eq!(ids(&path), ["2", "3"]);
     }
 
     #[test]

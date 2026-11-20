@@ -20,9 +20,11 @@ const DAY: u64 = 86_400;
 /// After a package transaction, wait for the package manager to finish.
 const SETTLE: u64 = 120;
 
-/// What one run does: `None` when it is not due after all (no ClamAV, say),
-/// so the next try comes on the next pass rather than a period later.
-type Run = dyn FnMut(&Ctx, &Cancel) -> Option<anyhow::Result<Report>> + Send;
+/// What one run does: `Ok(None)` when it is not due after all (the signatures
+/// were brought up to date by the packaged timer, say), so the next try comes
+/// on the next pass rather than a period later; `Err` when it cannot run at
+/// all (no ClamAV), which Setup shows as a gap, not as a check that ran.
+type Run = dyn FnMut(&Ctx, &Cancel) -> Result<Option<anyhow::Result<Report>>, Gap> + Send;
 
 pub struct Periodic {
     name: &'static str,
@@ -39,9 +41,17 @@ pub struct Periodic {
     stop: Cancel,
 }
 
-/// The setting that holds when a scheduled check last ran.
+/// The setting that holds when a scheduled check last ran. It is written only
+/// by a run (and, as 0, by `run_soon`), so it is absent until the check ran.
 pub fn last_run_key(name: &str) -> String {
     format!("{name}.last_run")
+}
+
+/// The setting that holds when a check that never ran is first due: the wait
+/// after a fresh install, kept apart from `last_run` so that "when it last
+/// ran" stays empty until it has.
+fn first_due_key(name: &str) -> String {
+    format!("{name}.first_due")
 }
 
 /// When a scheduled check last ran, if it ever did.
@@ -105,10 +115,10 @@ impl Periodic {
             after_packages: true,
             subject: "Startup and system configuration",
             run: Box::new(|ctx, stop| {
-                Some(changes::changes(ctx.store, stop).and_then(|r| {
+                Ok(Some(changes::changes(ctx.store, stop).and_then(|r| {
                     ctx.store.save(&r)?;
                     Ok(r)
-                }))
+                })))
             }),
             stop,
         }
@@ -125,7 +135,7 @@ impl Periodic {
             subject: "This computer",
             run: Box::new(|ctx, _| {
                 let r = channels::channels();
-                Some(ctx.store.save(&r).map(|_| r))
+                Ok(Some(ctx.store.save(&r).map(|_| r)))
             }),
             stop,
         }
@@ -145,15 +155,22 @@ impl Periodic {
             subject: "Private ClamAV definitions",
             run: Box::new(|ctx, stop| {
                 if !runner::available("freshclam") {
-                    return None;
+                    return Err(gap(
+                        SkipReason::ToolMissing,
+                        "ClamAV is not installed, so there are no malware signatures to download. Install ClamAV, or turn Update malware signatures off.",
+                    ));
                 }
                 // The same rule as the packaged timer's run (bigman update
                 // --scheduled): at most one download a day, whoever asks first.
-                let updated = scan::update_if_due(ctx.store, stop).transpose()?;
+                let updated = match scan::update_if_due(ctx.store, stop) {
+                    Ok(None) => return Ok(None),
+                    Ok(Some(r)) => Ok(r),
+                    Err(e) => Err(e),
+                };
                 if updated.as_ref().is_ok_and(|r| r.errors.is_empty()) {
                     first_scan(ctx, stop);
                 }
-                Some(updated)
+                Ok(Some(updated))
             }),
             stop,
         }
@@ -193,35 +210,47 @@ impl Source for Periodic {
     }
     fn collect(&mut self, ctx: &Ctx) -> Result<Collected, Gap> {
         let key = last_run_key(self.name);
-        let Some(last) = ctx
-            .db
-            .setting(&key)
-            .ok()
-            .flatten()
-            .and_then(|v| v.parse::<u64>().ok())
-        else {
-            // A fresh install waits before its first run, not at start.
-            let _ = ctx.db.set_setting(
-                &key,
-                &(ctx.now + self.first)
-                    .saturating_sub(self.every)
-                    .to_string(),
-            );
-            return Ok(Collected::default());
+        let stored = |key: &str| {
+            ctx.db
+                .setting(key)
+                .ok()
+                .flatten()
+                .and_then(|v| v.parse::<u64>().ok())
         };
-        let after_change = self.after_packages
-            && ctx
-                .db
-                .events(&EventQuery {
-                    since: last + 1,
-                    until: None,
-                    sources: vec![SourceId::Receipt],
-                    limit: 1,
-                })
-                .unwrap_or_default()
-                .first()
-                .is_some_and(|t| t.at + SETTLE <= ctx.now);
-        if ctx.now < last + self.every && !after_change {
+        let due = match stored(&key) {
+            // Asked for with `run_soon`, or ran before: on its period, or
+            // once a package transaction since then has settled.
+            Some(last) => {
+                ctx.now >= last + self.every
+                    || (self.after_packages
+                        && ctx
+                            .db
+                            .events(&EventQuery {
+                                since: last + 1,
+                                until: None,
+                                sources: vec![SourceId::Receipt],
+                                limit: 1,
+                            })
+                            .unwrap_or_default()
+                            .first()
+                            .is_some_and(|t| t.at + SETTLE <= ctx.now))
+            }
+            // Never ran. A fresh install waits before its first run, not at
+            // start; when that is due has a setting of its own.
+            None => {
+                let first = first_due_key(self.name);
+                match stored(&first) {
+                    Some(at) => ctx.now >= at,
+                    None => {
+                        let _ = ctx
+                            .db
+                            .set_setting(&first, &(ctx.now + self.first).to_string());
+                        false
+                    }
+                }
+            }
+        };
+        if !due {
             return Ok(Collected::default());
         }
         super::downloads::IN_FLIGHT
@@ -229,7 +258,7 @@ impl Source for Periodic {
             .unwrap()
             .insert(self.subject.to_string());
         let ran = (self.run)(ctx, &self.stop);
-        if let Some(Ok(r)) = &ran {
+        if let Ok(Some(Ok(r))) = &ran {
             // The report is this source's to post; the reports source leaves it alone.
             let _ = ctx
                 .db
@@ -239,7 +268,7 @@ impl Source for Periodic {
             .lock()
             .unwrap()
             .remove(self.subject);
-        let Some(result) = ran else {
+        let Some(result) = ran? else {
             return Ok(Collected::default());
         };
         let _ = ctx.db.set_setting(&key, &ctx.now.to_string());
@@ -338,7 +367,7 @@ mod tests {
                 for (rule, severity) in findings.lock().unwrap().iter() {
                     r.add(rule, *severity, rule, "evidence", "");
                 }
-                Some(ctx.store.save(&r).map(|_| r))
+                Ok(Some(ctx.store.save(&r).map(|_| r)))
             }),
             stop: runner::cancel(),
         }
@@ -360,9 +389,17 @@ mod tests {
         let runs = Arc::new(AtomicUsize::new(0));
         let mut p = counting(findings, runs.clone());
         let t = 1_000_000;
+        assert_eq!(last_run(&w.db, "startup"), None);
         pass(&mut p, &w, t);
         pass(&mut p, &w, t + 60);
         assert_eq!(runs.load(Ordering::SeqCst), 0, "nothing runs at start");
+        assert_eq!(
+            last_run(&w.db, "startup"),
+            None,
+            "waiting for the first run is not having run"
+        );
+        pass(&mut p, &w, t + 599);
+        assert_eq!(runs.load(Ordering::SeqCst), 0);
         pass(&mut p, &w, t + 600);
         assert_eq!(
             runs.load(Ordering::SeqCst),
@@ -382,6 +419,53 @@ mod tests {
             3,
             "run_soon runs it on the next pass"
         );
+    }
+
+    #[test]
+    fn a_check_that_cannot_run_is_a_gap_and_has_no_last_run() {
+        let w = world();
+        let tries = Arc::new(AtomicUsize::new(0));
+        let counted = tries.clone();
+        let installed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let tool = installed.clone();
+        // As the signature download does without ClamAV, then with it and
+        // signatures the packaged timer already brought up to date.
+        let mut p = Periodic {
+            name: "signatures",
+            every: HOUR,
+            first: 600,
+            after_packages: false,
+            subject: "Private ClamAV definitions",
+            run: Box::new(move |_, _| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                if tool.load(Ordering::SeqCst) {
+                    Ok(None)
+                } else {
+                    Err(gap(SkipReason::ToolMissing, "ClamAV is not installed"))
+                }
+            }),
+            stop: runner::cancel(),
+        };
+        let t = 4_000_000;
+        let ctx = |now| Ctx {
+            db: &w.db,
+            store: &w.store,
+            now,
+        };
+        assert!(p.collect(&ctx(t)).is_ok(), "the wait after install");
+        assert_eq!(tries.load(Ordering::SeqCst), 0);
+        let missing = p.collect(&ctx(t + 600)).err().expect("a gap");
+        assert_eq!(missing.why, SkipReason::ToolMissing);
+        assert_eq!(last_run(&w.db, "signatures"), None, "it did not run");
+        // Still a gap a pass later, and again a day later.
+        assert!(p.collect(&ctx(t + 660)).is_err());
+        assert!(p.collect(&ctx(t + DAY)).is_err());
+        assert_eq!(last_run(&w.db, "signatures"), None);
+        // The tool arrives; nothing was due, so there is still no run to show.
+        installed.store(true, Ordering::SeqCst);
+        assert!(p.collect(&ctx(t + DAY + 60)).is_ok());
+        assert_eq!(last_run(&w.db, "signatures"), None);
+        assert_eq!(tries.load(Ordering::SeqCst), 4);
     }
 
     #[test]

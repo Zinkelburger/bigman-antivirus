@@ -198,7 +198,15 @@ fn a_new_listener_reaches_subscribers_the_timeline_and_the_open_count() {
         Response::Error(_)
     ));
 
-    // The same listener going away and coming back unchanged stays closed.
+    // It keeps listening: reviewed, it stays closed check after check.
+    std::thread::sleep(Duration::from_millis(3_500));
+    assert_eq!(
+        attention(&mut client).open,
+        0,
+        "still listening is not news"
+    );
+    // The same listener going away and coming back counts again, as Mark as
+    // reviewed says it will.
     sockets.0.lock().unwrap().retain(|s| s.local.port() != 2375);
     std::thread::sleep(Duration::from_millis(3_500));
     sockets
@@ -207,7 +215,11 @@ fn a_new_listener_reaches_subscribers_the_timeline_and_the_open_count() {
         .unwrap()
         .push(listener("dockerd", "0.0.0.0:2375"));
     std::thread::sleep(Duration::from_millis(3_500));
-    assert_eq!(attention(&mut client).open, 0, "a restart is not a change");
+    assert_eq!(
+        attention(&mut client).open,
+        1,
+        "seen again after it went away"
+    );
 
     let Response::Network(net) = client.request(Request::Network).unwrap() else {
         panic!("network")

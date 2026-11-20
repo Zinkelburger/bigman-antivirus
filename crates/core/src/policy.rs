@@ -13,7 +13,12 @@
 //! What happens to a file that is not right:
 //! - unknown section or key: the rest applies; the key is listed as unknown;
 //! - a value of the wrong type or out of range: the rest applies; that setting
-//!   stays the user's choice and the key is listed as invalid;
+//!   stays the user's choice and the key is listed as invalid. Two settings
+//!   exist to send less, and a mistyped value for one must not send more than
+//!   was meant (`evidence = "None"` beside `journald = true` would otherwise
+//!   send full evidence): an unusable `export.evidence` is held at "none" and
+//!   an unusable `export.min_severity` at "high" until the file is corrected,
+//!   and the key is still listed as invalid;
 //! - TOML that does not parse, a file that cannot be read, a symbolic link, or
 //!   an owner or mode that lets someone other than root change it: nothing
 //!   applies, and the error is shown in Setup, in `bigman policy status` and
@@ -163,8 +168,21 @@ pub struct Policy {
     pub contact: Contact,
     /// Sections and keys this version of Bigman does not know, dotted.
     pub unknown: Vec<String>,
-    /// Known keys whose value was refused; those settings stay the user's choice.
+    /// Known keys whose value was refused. Those settings stay the user's
+    /// choice, except the two `held_when_invalid` names, which are locked to
+    /// the value that sends least.
     pub invalid: Vec<Problem>,
+}
+
+/// The settings that reduce what is sent, with the value each is held at
+/// while the policy's own value for it cannot be used, and what that means
+/// in words: a typo in a value meant to send less never sends more.
+fn held_when_invalid(key: &str) -> Option<(&'static str, &'static str)> {
+    match key {
+        "export.evidence" => Some(("none", "no evidence is sent")),
+        "export.min_severity" => Some(("high", "only entries rated High are sent")),
+        _ => None,
+    }
 }
 
 /// The account a policy is read for: `%u` and `%h` in `export.file`.
@@ -336,7 +354,16 @@ pub fn parse(text: &str, account: &Account) -> std::result::Result<Policy, Strin
                     Ok(value) => {
                         policy.locks.insert(key, value);
                     }
-                    Err(message) => policy.invalid.push(Problem { key, message }),
+                    Err(message) => {
+                        let message = match held_when_invalid(&key) {
+                            Some((value, effect)) => {
+                                policy.locks.insert(key.clone(), value.into());
+                                format!("{message}; until this is corrected, {effect}")
+                            }
+                            None => message,
+                        };
+                        policy.invalid.push(Problem { key, message })
+                    }
                 },
             }
         }
@@ -730,7 +757,10 @@ pub struct PolicyStatus {
     pub contact: Contact,
     /// Keys this version does not know; they are ignored.
     pub unknown: Vec<String>,
-    /// Keys whose value was refused; those settings stay the user's choice.
+    /// Keys whose value was refused. Those settings stay the user's choice,
+    /// except `export.evidence` and `export.min_severity`, which are then
+    /// locked to `none` and `high` (they are in `locks` too) so that a
+    /// mistyped value never sends more than was meant.
     pub invalid: Vec<Problem>,
 }
 
@@ -989,9 +1019,15 @@ url = 5
             &alice(),
         )
         .unwrap();
+        // The two settings that send less are held at their strictest value;
+        // every other refused setting stays the user's choice.
         assert_eq!(
             p.locks,
-            BTreeMap::from([("export.journald".into(), json!(true))])
+            BTreeMap::from([
+                ("export.journald".into(), json!(true)),
+                ("export.evidence".into(), json!("none")),
+                ("export.min_severity".into(), json!("high")),
+            ])
         );
         let got: Vec<(&str, &str)> = p
             .invalid
@@ -1006,7 +1042,7 @@ url = 5
                 ("contact.url", "must be text, not a number"),
                 (
                     "export.evidence",
-                    "must be \"full\" or \"none\", not a number"
+                    "must be \"full\" or \"none\", not a number; until this is corrected, no evidence is sent"
                 ),
                 (
                     "export.file",
@@ -1018,11 +1054,72 @@ url = 5
                 ),
                 (
                     "export.min_severity",
-                    "must be \"info\", \"review\" or \"high\", not \"loud\""
+                    "must be \"info\", \"review\" or \"high\", not \"loud\"; until this is corrected, only entries rated High are sent"
                 ),
                 ("notifications.findings", "must be true or false, not text"),
             ]
         );
+    }
+
+    #[test]
+    fn a_mistyped_value_that_was_meant_to_send_less_does_not_send_more() {
+        // The capital N is not a value; without the hold this policy would
+        // turn the journal on and send full evidence.
+        let p = parse(
+            "[export]\njournald = true\nevidence = \"None\"\nmin_severity = \"High\"\n",
+            &alice(),
+        )
+        .unwrap();
+        let keys: Vec<&str> = p.invalid.iter().map(|i| i.key.as_str()).collect();
+        assert_eq!(
+            keys,
+            ["export.evidence", "export.min_severity"],
+            "still reported as invalid"
+        );
+        // The employee had chosen to send everything, with evidence.
+        let own = ExportSettings {
+            evidence: crate::export::EvidenceMode::Full,
+            min_severity: crate::model::Severity::Info,
+            ..Default::default()
+        };
+        let effective = overlay(EXPORT, &own, &p.locks);
+        assert!(effective.journald, "the valid key applies");
+        assert_eq!(effective.evidence, crate::export::EvidenceMode::None);
+        assert_eq!(effective.min_severity, crate::model::Severity::High);
+        // A request to widen it again is refused like any locked setting.
+        let applied = Applied {
+            sha256: Some("ab".repeat(32)),
+            policy: p,
+            ..Applied::default()
+        };
+        let wider = ExportSettings {
+            evidence: crate::export::EvidenceMode::Full,
+            ..effective.clone()
+        };
+        assert!(refuse(
+            &crate::export::changes(EXPORT, &effective, &wider),
+            &applied
+        )
+        .is_err());
+        // Corrected, the policy's own values apply and nothing is invalid.
+        let fixed = parse(
+            "[export]\njournald = true\nevidence = \"full\"\nmin_severity = \"review\"\n",
+            &alice(),
+        )
+        .unwrap();
+        assert!(fixed.invalid.is_empty());
+        let effective = overlay(EXPORT, &own, &fixed.locks);
+        assert_eq!(effective.evidence, crate::export::EvidenceMode::Full);
+        assert_eq!(effective.min_severity, crate::model::Severity::Review);
+        // The other export keys do not widen anything by being left to the
+        // employee, so a refused value for one locks nothing.
+        let p = parse(
+            "[export]\njournald = \"yes\"\nfile = \"relative\"\nheartbeat_secs = 5\n",
+            &alice(),
+        )
+        .unwrap();
+        assert!(p.locks.is_empty(), "{:?}", p.locks);
+        assert_eq!(p.invalid.len(), 3);
     }
 
     #[test]

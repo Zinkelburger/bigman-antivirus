@@ -136,6 +136,13 @@ pub struct OpenItem {
     /// The kind of report the entry links to, such as "File scan", so a client
     /// can say which view holds the decision.
     pub report_kind: Option<String>,
+    /// What was found, in one sentence, when the entry's own sentence names the
+    /// check rather than the finding: the linked report's highest-rated finding
+    /// (its `summary`), or a hardening suggestion's title. None when the entry's
+    /// sentence already says what was found.
+    pub headline: Option<String>,
+    /// How many other findings rated Review or High the linked report holds.
+    pub more: u32,
 }
 
 /// One closing or reopening, as recorded. These records are the audit trail of

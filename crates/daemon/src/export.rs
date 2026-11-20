@@ -41,6 +41,22 @@ const KEEP_QUEUED: u64 = 30 * 86_400;
 pub const FINAL_WAIT: Duration = Duration::from_secs(3);
 /// The setting holding the last closing (Db::closings) put in the export queue.
 const CLOSINGS_QUEUED: &str = "export.closings_queued";
+/// The setting holding the number the last heartbeat's id ended in.
+const HEARTBEAT_N: &str = "export.heartbeat_n";
+
+/// Seconds since the computer started, sleep included (CLOCK_BOOTTIME).
+/// Heartbeats and retries are timed on this, never on the time of day, which
+/// someone or NTP can set back: a clock set back an hour would otherwise mean
+/// an hour without heartbeats.
+fn uptime() -> u64 {
+    let mut t = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // Cannot fail for a clock the kernel has and a valid pointer.
+    unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut t) };
+    t.tv_sec.max(0) as u64
+}
 
 fn load_cursor(db: &Db, sink: &str) -> Option<Cursor> {
     Cursor::load(db, sink)
@@ -70,7 +86,10 @@ fn open_sink(sink: &str, settings: &ExportSettings) -> Option<Box<dyn Sink>> {
 #[derive(Debug, Clone, Default)]
 struct SinkHealth {
     failures: u32,
+    /// When the next try is due, as a time of day, for the status to show.
     retry_at: u64,
+    /// The same on the `uptime` clock, which is what the forwarder goes by.
+    retry: u64,
     last_error: Option<String>,
     why: Option<SkipReason>,
     last_sent: Option<u64>,
@@ -82,8 +101,10 @@ struct Active {
 }
 
 struct Beat {
+    /// When the next heartbeat is due, on the `uptime` clock; 0 is now.
     next: u64,
-    last: u64,
+    /// The number the last heartbeat a sink took ended its id with.
+    last_n: u64,
 }
 
 pub struct Exporter {
@@ -134,7 +155,15 @@ impl Exporter {
             identity: Identity::current(&export::store_id(db)?),
             active: Mutex::default(),
             health: Mutex::default(),
-            beat: Mutex::new(Beat { next: 0, last: 0 }),
+            beat: Mutex::new(Beat {
+                next: 0,
+                last_n: db
+                    .setting(HEARTBEAT_N)
+                    .ok()
+                    .flatten()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0),
+            }),
             woken: Mutex::new(false),
             wake: Condvar::new(),
         })
@@ -176,7 +205,6 @@ impl Exporter {
         active: &mut BTreeMap<&'static str, Active>,
         db: &Db,
         settings: &ExportSettings,
-        now: u64,
     ) {
         for sink in SINKS {
             let target = export::sink_target(sink, settings);
@@ -207,7 +235,7 @@ impl Exporter {
             );
             self.health().insert(sink, SinkHealth::default());
             // A sink just turned on gets a heartbeat right away.
-            self.beat.lock().unwrap().next = now;
+            self.beat.lock().unwrap().next = 0;
         }
     }
 
@@ -307,11 +335,13 @@ impl Exporter {
         };
     }
 
-    fn failed(&self, sink: &'static str, e: &anyhow::Error, now: u64) {
+    fn failed(&self, sink: &'static str, e: &anyhow::Error, now: u64, ticks: u64) {
         let mut health = self.health();
         let h = health.entry(sink).or_default();
         h.failures = h.failures.saturating_add(1);
-        h.retry_at = now + (1u64 << h.failures.min(9)).min(MAX_BACKOFF);
+        let wait = (1u64 << h.failures.min(9)).min(MAX_BACKOFF);
+        h.retry_at = now + wait;
+        h.retry = ticks + wait;
         h.last_error = Some(format!("{e:#}"));
         h.why = Some(reason(e));
     }
@@ -365,11 +395,23 @@ impl Exporter {
         now: u64,
         started: u64,
     ) -> Record {
+        self.numbered_heartbeat(timeline, settings, now, now, started)
+    }
+
+    /// A heartbeat whose id ends in `n`.
+    fn numbered_heartbeat(
+        &self,
+        timeline: &Timeline,
+        settings: &ExportSettings,
+        now: u64,
+        n: u64,
+        started: u64,
+    ) -> Record {
         let preferences = Preferences::load(&timeline.db);
         let policy = Applied::load(&timeline.db);
         let sources = timeline.statuses();
         let last = timeline.db.last_event_id().ok().flatten();
-        Record::lifecycle(&self.identity, Kind::Heartbeat, now, now).with_health(&self.health_body(
+        Record::lifecycle(&self.identity, Kind::Heartbeat, n, now).with_health(&self.health_body(
             settings,
             &preferences,
             &policy,
@@ -383,9 +425,22 @@ impl Exporter {
     /// a heartbeat when one is due, show how each sink is doing, and drop
     /// lifecycle records every sink has.
     pub fn pass(&self, timeline: &Timeline, started: u64, deadline: Instant, retry_all: bool) {
+        self.pass_at(timeline, started, deadline, retry_all, now(), uptime())
+    }
+
+    /// `pass` at the time of day `now` (what records say) and at `ticks` on
+    /// the `uptime` clock (what heartbeats and retries are timed by).
+    fn pass_at(
+        &self,
+        timeline: &Timeline,
+        started: u64,
+        deadline: Instant,
+        retry_all: bool,
+        now: u64,
+        ticks: u64,
+    ) {
         let db = &timeline.db;
         let settings = ExportSettings::load(db);
-        let now = now();
         // Sources that started or stopped working since the last pass.
         let flips = timeline.take_flips();
         if settings.enabled() {
@@ -397,25 +452,29 @@ impl Exporter {
                 }
             }
         }
-        self.queue_closings(db, settings.enabled());
+        self.queue_closings(db, &settings);
         let mut active = self.active();
-        self.sync(&mut active, db, &settings, now);
+        self.sync(&mut active, db, &settings);
         // A sink just turned on shows as working until a send says otherwise,
         // so its first failure is a flip like any later one.
         self.publish(timeline);
+        // A heartbeat's id ends in the second it is sent, or in one more than
+        // the last one's when that would repeat (the clock was set back, or
+        // two fall in one second), so no two heartbeats of a store share an id.
         let heartbeat = {
-            let mut beat = self.beat.lock().unwrap();
-            // Never two heartbeats in one second: the second is part of the id.
-            let due = !retry_all && now >= beat.next && now > beat.last && !active.is_empty();
-            if due {
-                beat.last = now;
-                beat.next = now + settings.heartbeat_secs;
-            }
-            due
-        };
-        let heartbeat = heartbeat.then(|| self.heartbeat(timeline, &settings, now, started));
+            let beat = self.beat.lock().unwrap();
+            (!retry_all && ticks >= beat.next && !active.is_empty())
+                .then(|| now.max(beat.last_n + 1))
+        }
+        .map(|n| {
+            (
+                n,
+                self.numbered_heartbeat(timeline, &settings, now, n, started),
+            )
+        });
+        let mut taken = false;
         for (&name, a) in active.iter_mut() {
-            let due = retry_all || self.health().get(name).is_none_or(|h| h.retry_at <= now);
+            let due = retry_all || self.health().get(name).is_none_or(|h| h.retry <= ticks);
             if !due {
                 continue;
             }
@@ -433,16 +492,29 @@ impl Exporter {
                     &mut save,
                 )
                 .and_then(|n| match &heartbeat {
-                    Some(r) => a
+                    Some((_, r)) => a
                         .sink
                         .send(std::slice::from_ref(r))
-                        .map(|()| n + 1)
+                        .map(|()| {
+                            taken = true;
+                            n + 1
+                        })
                         .map_err(|p| p.error),
                     None => Ok(n),
                 });
             match result {
                 Ok(n) => self.succeeded(name, n, now),
-                Err(e) => self.failed(name, &e, now),
+                Err(e) => self.failed(name, &e, now, ticks),
+            }
+        }
+        // The next heartbeat is an interval after one that a sink took. One
+        // that no sink took stays due, and goes out as soon as a sink works.
+        if let (Some((n, _)), true) = (&heartbeat, taken) {
+            let mut beat = self.beat.lock().unwrap();
+            beat.next = ticks + settings.heartbeat_secs;
+            beat.last_n = *n;
+            if let Err(e) = db.set_setting(HEARTBEAT_N, &n.to_string()) {
+                eprintln!("bigmand: could not save the heartbeat number: {e:#}");
             }
         }
         let through = active
@@ -458,12 +530,15 @@ impl Exporter {
     }
 
     /// Queues an item_closed or item_reopened record for each closing recorded
-    /// since the last call, while anything is being sent; with export off the
-    /// position just moves on, so turning it on sends no history. Closings
-    /// reach the store first (Timeline::record_closings), and moving them into
-    /// the queue is one transaction, so each is queued once even across a crash.
-    pub fn queue_closings(&self, db: &Db, send: bool) {
-        if let Err(e) = db.queue_closings(CLOSINGS_QUEUED, send, |c, item, n| {
+    /// since the last call, while anything is being sent under `settings`;
+    /// with export off the position just moves on, so turning it on sends no
+    /// history. A closing of an item rated below `min_severity` is passed
+    /// over, as its entry was. Closings reach the store first
+    /// (Timeline::record_closings), and moving them into the queue is one
+    /// transaction, so each is queued once even across a crash.
+    pub fn queue_closings(&self, db: &Db, settings: &ExportSettings) {
+        let floor = settings.enabled().then_some(settings.min_severity);
+        if let Err(e) = db.queue_closings(CLOSINGS_QUEUED, floor, |c, item, n| {
             Record::closing(&self.identity, n as u64, c, item).to_line()
         }) {
             eprintln!("bigmand: could not queue closings for export: {e:#}");
@@ -531,7 +606,7 @@ impl Exporter {
         let db = &timeline.db;
         // Closings made under the old settings go out under them, before a
         // sink being turned off is sent its last records.
-        self.queue_closings(db, old.enabled());
+        self.queue_closings(db, old);
         // Only a change to the export itself touches the sinks; a check or a
         // notification category does not wait for a pass in progress.
         let mut active = (old != new).then(|| self.active());
@@ -622,6 +697,7 @@ impl Exporter {
             settings,
             default_file: export::default_file(),
             sinks,
+            fixed_by: export::FixedBy::from_policy(&Applied::load(db)),
         })
     }
 
@@ -637,7 +713,7 @@ impl Exporter {
             .as_millis() as u64;
         let record = Record::test(&self.identity, millis);
         let mut active = self.active();
-        self.sync(&mut active, &timeline.db, &settings, now());
+        self.sync(&mut active, &timeline.db, &settings);
         Ok(active
             .iter_mut()
             .map(|(name, a)| {
@@ -987,8 +1063,14 @@ mod tests {
         let e = anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
         let waits: Vec<u64> = (0..12)
             .map(|_| {
-                exporter.failed("file", &e, 1_000);
-                exporter.health()["file"].retry_at - 1_000
+                exporter.failed("file", &e, 1_000, 50);
+                let h = exporter.health()["file"].clone();
+                assert_eq!(
+                    h.retry - 50,
+                    h.retry_at - 1_000,
+                    "the same wait on both clocks"
+                );
+                h.retry_at - 1_000
             })
             .collect();
         assert_eq!(waits, [2, 4, 8, 16, 32, 64, 128, 256, 300, 300, 300, 300]);
@@ -999,7 +1081,198 @@ mod tests {
         exporter.succeeded("file", 1, 2_000);
         let h = exporter.health()["file"].clone();
         assert!(
-            h.why.is_none() && h.retry_at == 0 && h.failures == 0 && h.last_sent == Some(2_000)
+            h.why.is_none()
+                && h.retry_at == 0
+                && h.retry == 0
+                && h.failures == 0
+                && h.last_sent == Some(2_000)
+        );
+    }
+
+    /// Takes records while `working`, and keeps each one's id and kind.
+    struct Switched {
+        working: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        got: std::sync::Arc<Mutex<Vec<(String, Kind)>>>,
+    }
+
+    impl Sink for Switched {
+        fn send(&mut self, records: &[Record]) -> Result<(), Partial> {
+            if !self.working.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(Partial {
+                    sent: 0,
+                    error: anyhow::anyhow!("not now"),
+                });
+            }
+            let mut got = self.got.lock().unwrap();
+            got.extend(records.iter().map(|r| (r.id.clone(), r.kind)));
+            Ok(())
+        }
+    }
+
+    type Got = std::sync::Arc<Mutex<Vec<(String, Kind)>>>;
+
+    /// A daemon exporting to a file path that a `Switched` sink stands in for.
+    fn exporting(
+        dir: &std::path::Path,
+        settings: ExportSettings,
+    ) -> (Daemon, std::sync::Arc<std::sync::atomic::AtomicBool>, Got) {
+        let store = bigman_core::store::Store::open(Some(dir.join("state"))).unwrap();
+        let none = bigman_core::policy::Source::other(dir.join("no-policy.toml"));
+        let daemon = Daemon::with_policy(store, none).unwrap();
+        let db = &daemon.timeline.db;
+        let settings = ExportSettings {
+            file: Some(dir.join("export/events.jsonl")),
+            ..settings
+        };
+        db.set_setting(
+            ExportSettings::KEY,
+            &serde_json::to_string(&settings).unwrap(),
+        )
+        .unwrap();
+        let target = export::sink_target("file", &settings).unwrap();
+        save_cursor(db, "file", &Cursor::from_now(db, &target).unwrap());
+        // As turning it on would leave it: closings from now on.
+        daemon.exporter.queue_closings(db, &settings);
+        let working = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let got = Got::default();
+        daemon.exporter.active().insert(
+            "file",
+            Active {
+                target,
+                sink: Box::new(Switched {
+                    working: working.clone(),
+                    got: got.clone(),
+                }),
+            },
+        );
+        (daemon, working, got)
+    }
+
+    fn heartbeats(got: &Got) -> Vec<String> {
+        got.lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, kind)| *kind == Kind::Heartbeat)
+            .map(|(id, _)| id.rsplit(':').next().unwrap().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn a_clock_set_back_does_not_stop_heartbeats_or_repeat_an_id() {
+        let d = tempfile::tempdir().unwrap();
+        let (daemon, _, got) = exporting(d.path(), ExportSettings::default());
+        let far = || Instant::now() + Duration::from_secs(5);
+        let pass = |now, ticks| {
+            daemon
+                .exporter
+                .pass_at(&daemon.timeline, 0, far(), false, now, ticks)
+        };
+        pass(10_000, 50);
+        assert_eq!(heartbeats(&got), ["10000"], "the first pass sends one");
+        pass(10_100, 150);
+        assert_eq!(heartbeats(&got).len(), 1, "not before the interval");
+        // The time of day goes back an hour; the interval still ends on time.
+        pass(6_500, 350);
+        assert_eq!(
+            heartbeats(&got),
+            ["10000", "10001"],
+            "sent on time, with an id no earlier heartbeat had"
+        );
+        pass(6_799, 649);
+        assert_eq!(heartbeats(&got).len(), 2);
+        pass(6_800, 650);
+        assert_eq!(heartbeats(&got), ["10000", "10001", "10002"]);
+        // A restart goes on from the saved number, clock still behind.
+        let again = Exporter::new(&daemon.timeline.db).unwrap();
+        assert_eq!(again.beat.lock().unwrap().last_n, 10_002);
+        // Once the clock is past the last number, the id is the second again.
+        pass(20_000, 950);
+        assert_eq!(heartbeats(&got).last().unwrap(), "20000");
+    }
+
+    #[test]
+    fn a_heartbeat_no_sink_took_stays_due() {
+        let d = tempfile::tempdir().unwrap();
+        let (daemon, working, got) = exporting(d.path(), ExportSettings::default());
+        let far = || Instant::now() + Duration::from_secs(5);
+        let pass = |now, ticks| {
+            daemon
+                .exporter
+                .pass_at(&daemon.timeline, 0, far(), false, now, ticks)
+        };
+        working.store(false, std::sync::atomic::Ordering::SeqCst);
+        pass(10_000, 50);
+        assert!(heartbeats(&got).is_empty());
+        // The sink backs off for two seconds, then for four.
+        pass(10_001, 51);
+        pass(10_002, 52);
+        assert!(heartbeats(&got).is_empty());
+        working.store(true, std::sync::atomic::Ordering::SeqCst);
+        pass(10_003, 53);
+        assert!(
+            heartbeats(&got).is_empty(),
+            "the sink is not tried before its retry is due"
+        );
+        pass(10_006, 56);
+        assert_eq!(
+            heartbeats(&got),
+            ["10006"],
+            "the heartbeat that was due goes out with the first send that works, not an interval later"
+        );
+        pass(10_100, 150);
+        assert_eq!(heartbeats(&got).len(), 1);
+        pass(10_306, 356);
+        assert_eq!(
+            heartbeats(&got).len(),
+            2,
+            "the next one an interval after it"
+        );
+    }
+
+    #[test]
+    fn closing_an_entry_below_the_floor_sends_no_record() {
+        let d = tempfile::tempdir().unwrap();
+        let high_only = ExportSettings {
+            min_severity: Severity::High,
+            ..ExportSettings::default()
+        };
+        let (daemon, _, got) = exporting(d.path(), high_only);
+        let db = &daemon.timeline.db;
+        record(db, "review-entry", Severity::Review);
+        record(db, "high-entry", Severity::High);
+        let t = &daemon.timeline;
+        for key in ["review-entry", "high-entry"] {
+            let item = [(SourceId::Scan, key.to_string())];
+            assert_eq!(
+                t.record_closings(&item, bigman_core::model::Verb::Looked, "sam", key)
+                    .len(),
+                1
+            );
+            assert_eq!(
+                t.record_closings(&item, bigman_core::model::Verb::Reopen, "sam", key)
+                    .len(),
+                1
+            );
+        }
+        daemon.exporter.pass_at(
+            t,
+            0,
+            Instant::now() + Duration::from_secs(5),
+            false,
+            10_000,
+            50,
+        );
+        let kinds: Vec<Kind> = got
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, kind)| *kind)
+            .filter(|kind| *kind != Kind::Heartbeat)
+            .collect();
+        assert_eq!(
+            kinds,
+            [Kind::Event, Kind::ItemClosed, Kind::ItemReopened],
+            "the High entry and its closing and reopening; nothing of the Review one"
         );
     }
 }

@@ -31,6 +31,9 @@ pub enum SourceId {
     Running,
     /// Hardening suggestions rated Review or High, as they become open.
     Hardening,
+    /// What your organization's settings file changed about what Bigman
+    /// sends: export turned on, or more being sent than before.
+    Policy,
 }
 
 impl SourceId {
@@ -54,6 +57,7 @@ impl SourceId {
             SourceId::Skill => "skill",
             SourceId::Running => "running",
             SourceId::Hardening => "hardening",
+            SourceId::Policy => "policy",
         }
     }
     pub fn parse(s: &str) -> Option<SourceId> {
@@ -61,7 +65,7 @@ impl SourceId {
     }
 }
 
-pub const ALL_SOURCES: [SourceId; 18] = [
+pub const ALL_SOURCES: [SourceId; 19] = [
     SourceId::Network,
     SourceId::Listener,
     SourceId::Receipt,
@@ -80,6 +84,7 @@ pub const ALL_SOURCES: [SourceId; 18] = [
     SourceId::Skill,
     SourceId::Running,
     SourceId::Hardening,
+    SourceId::Policy,
 ];
 
 /// Where an event's evidence lives.

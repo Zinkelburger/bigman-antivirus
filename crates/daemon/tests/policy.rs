@@ -462,3 +462,253 @@ fn a_policy_that_arrived_while_bigmand_was_stopped_is_recorded_at_the_next_start
     );
     assert!(records(&events).len() >= before);
 }
+
+/// Keeps what would have been shown on the desktop.
+#[derive(Clone, Default)]
+struct Shown(std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>);
+impl bigman_core::platform::Notifier for Shown {
+    fn notify(&self, title: &str, body: &str) {
+        self.0.lock().unwrap().push((title.into(), body.into()));
+    }
+}
+
+fn policy_entries(d: &Daemon) -> Vec<bigman_core::model::Event> {
+    match ask(
+        d,
+        Request::Events {
+            since: 0,
+            until: None,
+            sources: vec![bigman_core::model::SourceId::Policy],
+            limit: 100,
+        },
+    )
+    .unwrap()
+    {
+        Response::Events(mut events) => {
+            events.reverse();
+            events
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_policy_that_turns_export_on_or_sends_more_tells_the_person_once() {
+    let s = scratch();
+    let file = s.root.join("home/.local/state/bigman/export/events.jsonl");
+    let on = "[export]\nfile = \"%h/.local/state/bigman/export/events.jsonl\"\nmin_severity = \"high\"\nevidence = \"none\"\n[contact]\nname = \"IT Security\"\nemail = \"security@example.com\"\n";
+    let d = std::sync::Arc::new(daemon(&s, true));
+    d.refresh_policy();
+    assert!(policy_entries(&d).is_empty() && d.timeline.waiting_notice().is_none());
+
+    // The policy turns export on. Nobody at the keyboard previewed anything.
+    write(&s.file, on, 0o644);
+    d.refresh_policy();
+    assert!(export(&d).enabled());
+    let entries = policy_entries(&d);
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    let entry = &entries[0];
+    assert_eq!(entry.severity, bigman_core::model::Severity::Info);
+    assert_eq!(
+        entry.summary,
+        format!(
+            "Your organization's settings file ({}) turned on sending records to a log collector: Bigman now writes each Activity entry rated High without its evidence, and a heartbeat every 5 minutes, to {}",
+            s.file.display(),
+            file.display()
+        )
+    );
+    for said in [
+        "Before: Bigman wrote no records for a log collector",
+        "Now: Bigman writes each Activity entry rated High without its evidence",
+        "export.file = ",
+        "export.min_severity = \"high\"",
+        "export.evidence = \"none\"",
+        "You cannot change a fixed setting",
+        "Who to ask: IT Security, security@example.com",
+        "hostname",
+        "account name",
+        "closed or reopened",
+        "sends nothing over the network",
+    ] {
+        assert!(entry.evidence.contains(said), "{said}: {}", entry.evidence);
+    }
+    let notice = d.timeline.waiting_notice().expect("a notification waits");
+    assert_eq!(
+        notice.title,
+        "Bigman now writes records for a log collector"
+    );
+    assert!(
+        notice.body.starts_with("Your organization's settings file")
+            && notice.body.ends_with("Activity has the details."),
+        "{}",
+        notice.body
+    );
+    // The words Bigman does not use, in anything it just said.
+    for text in [&entry.summary, &entry.evidence, &notice.title, &notice.body] {
+        let lower = text.to_lowercase();
+        for word in [
+            "threat",
+            "attack",
+            "infected",
+            "danger",
+            "critical",
+            "safe",
+            "clean",
+            "protected",
+            "secure",
+        ] {
+            assert!(
+                !lower.split(|c: char| !c.is_alphabetic()).any(|w| w == word),
+                "{word}: {text}"
+            );
+        }
+    }
+
+    // The notification thread shows it once; a pause holds it until it ends.
+    let far = now() + 3_600;
+    d.timeline
+        .set_notifications(&NotificationSettings {
+            paused_until: Some(far),
+            ..NotificationSettings::default()
+        })
+        .unwrap();
+    assert!(d.timeline.take_notice(now()).is_none(), "held while paused");
+    assert!(d.timeline.waiting_notice().is_some());
+    assert!(d.timeline.take_notice(far + 1).is_some(), "shown after it");
+    assert!(d.timeline.take_notice(far + 2).is_none(), "and only once");
+
+    // Reading the same file again, and a restart with it, say nothing more.
+    d.refresh_policy();
+    d.refresh_policy();
+    let restarted = daemon(&s, true);
+    restarted.refresh_policy();
+    assert_eq!(policy_entries(&restarted).len(), 1);
+    assert!(restarted.timeline.waiting_notice().is_none());
+
+    // The same policy now sends more: that is said, as a change.
+    write(&s.file, &on.replace("\"none\"", "\"full\""), 0o644);
+    d.refresh_policy();
+    let entries = policy_entries(&d);
+    assert_eq!(entries.len(), 2);
+    assert!(
+        entries[1].summary.contains(
+            "changed what is sent: Bigman now writes each Activity entry rated High with its evidence"
+        ),
+        "{}",
+        entries[1].summary
+    );
+    assert!(entries[1]
+        .evidence
+        .contains("Before: Bigman wrote each Activity entry rated High without its evidence"));
+    assert_eq!(
+        d.timeline.waiting_notice().unwrap().title,
+        "Bigman now writes more for a log collector"
+    );
+    assert!(d.timeline.take_notice(far + 3).is_some());
+
+    // Sending less, or the same with another heartbeat, is not announced here
+    // (the records and Setup show it).
+    write(
+        &s.file,
+        &on.replace("\"none\"", "\"full\"")
+            .replace("[contact]", "heartbeat_secs = 600\n[contact]"),
+        0o644,
+    );
+    d.refresh_policy();
+    write(&s.file, on, 0o644);
+    d.refresh_policy();
+    assert_eq!(policy_entries(&d).len(), 2);
+    assert!(d.timeline.waiting_notice().is_none());
+
+    // The policy goes and export goes with it: nothing is sent more.
+    std::fs::remove_file(&s.file).unwrap();
+    d.refresh_policy();
+    assert!(!export(&d).enabled());
+    assert_eq!(policy_entries(&d).len(), 2);
+}
+
+#[test]
+fn a_policy_that_stops_holding_export_down_says_your_own_settings_apply_again() {
+    let s = scratch();
+    let file = s.root.join("export/events.jsonl");
+    let d = daemon(&s, false);
+    d.refresh_policy();
+    // Your own choice: everything, with evidence.
+    apply_export(
+        &d,
+        ExportSettings {
+            file: Some(file.clone()),
+            ..ExportSettings::default()
+        },
+    )
+    .unwrap();
+    write(&s.file, "[export]\nevidence = \"none\"\n", 0o644);
+    d.refresh_policy();
+    assert!(
+        policy_entries(&d).is_empty(),
+        "sending less is not announced"
+    );
+    assert_eq!(export(&d).evidence, EvidenceMode::None);
+    std::fs::remove_file(&s.file).unwrap();
+    d.refresh_policy();
+    let entries = policy_entries(&d);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(
+        entries[0].summary,
+        format!(
+            "The settings file {} no longer fixes what is sent, so your own export settings apply again: Bigman now writes every Activity entry with its evidence, and a heartbeat every 5 minutes, to {}",
+            s.file.display(),
+            file.display()
+        )
+    );
+    assert!(!entries[0].evidence.contains("Fixed by"));
+}
+
+#[test]
+fn the_notice_reaches_the_notifier_and_export_status_names_the_policy() {
+    let s = scratch();
+    write(
+        &s.file,
+        "[export]\nfile = \"%h/export/events.jsonl\"\n[contact]\nname = \"IT Security\"\n",
+        0o644,
+    );
+    let d = std::sync::Arc::new(daemon(&s, true));
+    // As at start: the policy is read before anything can show a notification.
+    d.refresh_policy();
+    assert!(d.timeline.waiting_notice().is_some());
+    let shown = Shown::default();
+    let stop = runner::cancel();
+    let threads = bigman_daemon::timeline::start(&d, vec![], Box::new(shown.clone()), &stop);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while shown.0.lock().unwrap().is_empty() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    for t in threads {
+        t.join().unwrap();
+    }
+    let shown = shown.0.lock().unwrap().clone();
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert_eq!(shown[0].0, "Bigman now writes records for a log collector");
+
+    let status = match ask(&d, Request::Export).unwrap() {
+        Response::Export(status) => status,
+        other => panic!("{other:?}"),
+    };
+    let fixed = status.fixed_by.expect("the policy fixes an export setting");
+    assert!(fixed.managed);
+    assert_eq!(fixed.path, s.file);
+    assert_eq!(
+        fixed.settings.keys().collect::<Vec<_>>(),
+        ["export.file"],
+        "only the export settings it fixes"
+    );
+    assert_eq!(fixed.contact.name.as_deref(), Some("IT Security"));
+    // Without a policy that fixes export, nothing is named.
+    write(&s.file, "[checks]\ncheck_updates = true\n", 0o644);
+    d.refresh_policy();
+    let Response::Export(status) = ask(&d, Request::Export).unwrap() else {
+        panic!("export status")
+    };
+    assert!(status.fixed_by.is_none());
+}

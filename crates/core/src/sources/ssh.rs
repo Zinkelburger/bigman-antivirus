@@ -32,7 +32,7 @@ fn observe(r: &Report, now: u64, key: String) -> Option<Observation> {
     })
 }
 
-/// A tunnel or listener seen again as it was when its entry was dealt with.
+/// A tunnel seen again as it was when its entry was dealt with.
 fn unchanged_since_closed(ctx: &Ctx, o: &Observation) -> bool {
     o.severity != Severity::Info
         && ctx
@@ -176,9 +176,18 @@ impl Source for AuthorizedKeys {
 // ----------------------------------------------------------------- tunnels
 
 /// Your own ssh and autossh processes that forward connections back to this computer.
+///
+/// Each new process is an entry. For a tunnel whose entry you dealt with, a
+/// new process opens it again only when the tunnel went away first: no
+/// process for the same destination and forwards at the check before (every
+/// three seconds). One that autossh replaces within a check, and one already
+/// running when Bigman starts (it cannot tell whether that one ever stopped),
+/// stay closed.
 pub struct Tunnels {
     processes: Box<dyn Processes>,
     reported: BTreeSet<u32>,
+    /// The tunnels (by entry key) there were at the last check; None before the first.
+    present: Option<BTreeSet<String>>,
 }
 
 impl Tunnels {
@@ -186,6 +195,7 @@ impl Tunnels {
         Tunnels {
             processes,
             reported: BTreeSet::new(),
+            present: None,
         }
     }
 }
@@ -226,28 +236,35 @@ impl Source for Tunnels {
         let by_pid: HashMap<u32, &ProcessEntry> = procs.iter().map(|p| (p.pid, p)).collect();
         let mut observations = vec![];
         let mut alive = BTreeSet::new();
+        let mut present = BTreeSet::new();
         for p in &procs {
             let Some(t) = ssh::parse_tunnel(&p.args, p.exe.as_deref()) else {
                 continue;
             };
             alive.insert(p.pid);
+            let key = format!(
+                "ssh-tunnel:{}:{}",
+                t.destination.as_deref().unwrap_or("?"),
+                t.remote_forwards.join(",")
+            );
+            present.insert(key.clone());
             if self.reported.contains(&p.pid) {
                 continue;
             }
             let command = crate::model::clean(&p.args.join(" "));
             let mut r = Report::new("SSH tunnel", p.pid);
             ssh::tunnel_finding(&mut r, &t, p.pid, &command, &ancestry(p.pid, &by_pid));
-            // autossh restarts ssh with the same arguments; those fold into one entry,
-            // and once you dealt with it a restart does not open it again.
-            let key = format!(
-                "ssh-tunnel:{}:{}",
-                t.destination.as_deref().unwrap_or("?"),
-                t.remote_forwards.join(",")
+            // autossh restarts ssh with the same arguments; those fold into one
+            // entry. Once you dealt with it, a new process does not open it again
+            // while the tunnel never went away: it was there at the last check,
+            // or this is the first check and it may have been there all along.
+            let stayed = self.present.as_ref().is_none_or(|was| was.contains(&key));
+            observations.extend(
+                observe(&r, ctx.now, key).filter(|o| !(stayed && unchanged_since_closed(ctx, o))),
             );
-            observations
-                .extend(observe(&r, ctx.now, key).filter(|o| !unchanged_since_closed(ctx, o)));
         }
         self.reported = alive;
+        self.present = Some(present);
         Ok(Collected {
             observations,
             ..Default::default()

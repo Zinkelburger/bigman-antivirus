@@ -19,6 +19,10 @@
 # employee's choice. bigmand re-reads the file about once a second; no restart
 # is needed. Unknown keys and values of the wrong type are ignored and listed
 # in every heartbeat (policy_unknown, policy_invalid); the rest still applies.
+# Two exceptions, so that a typo never sends more than you meant: a value
+# Bigman cannot use for evidence or min_severity (in [export]) is still listed
+# in policy_invalid, and until you correct it no evidence is sent, or only
+# entries rated High are.
 # A file that does not parse, cannot be read or fails the ownership test
 # applies nothing, and every heartbeat says so (policy_error).
 #
@@ -79,11 +83,14 @@
 # file = "%h/.local/state/bigman/export/events.jsonl"
 
 # Timeline entries below this severity are not sent: "info", "review" or
-# "high". Heartbeats and lifecycle records are always sent.
+# "high", in lower case. Heartbeats and lifecycle records are always sent,
+# and so are the records of closing or reopening an entry that was sent.
+# Any other value is refused and counts as "high" until it is corrected.
 # min_severity = "info"
 
 # "full" includes each entry's evidence (matched lines, up to 8 KiB); "none"
-# leaves it out. Summaries can still name paths and programs.
+# leaves it out, in lower case. Summaries can still name paths and programs.
+# Any other value is refused and counts as "none" until it is corrected.
 # evidence = "full"
 
 # Seconds between heartbeats, 60 to 86400. Alert when a computer misses two.

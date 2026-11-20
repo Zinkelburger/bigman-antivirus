@@ -27,7 +27,7 @@ fn re(pattern: &str) -> Regex {
 /// Tokens with a distinctive prefix: (prefix group, whole token).
 static TOKENS: LazyLock<Regex> = LazyLock::new(|| {
     re(concat!(
-        r"\b(?:",
+        r"\b(?:(?:",
         // GitHub
         r"(?P<gh>gh[pousr]_)[A-Za-z0-9]{36,255}",
         r"|(?P<ghf>github_pat_)[A-Za-z0-9_]{22,255}",
@@ -44,9 +44,32 @@ static TOKENS: LazyLock<Regex> = LazyLock::new(|| {
         r"|(?P<aws>(?:AKIA|ASIA|ABIA|ACCA))[A-Z0-9]{16}",
         // JWT: base64url header and payload, both JSON objects, and a signature
         r"|(?P<jwt>eyJ)[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}",
-        r")\b"
+        // Hugging Face
+        r"|(?P<hf>hf_)[A-Za-z0-9]{30,255}",
+        r")\b",
+        // The ones below may end in `-` or `_`, where `\b` would not hold.
+        // Anthropic, then OpenAI and the services that copied its `sk-` (a
+        // key has digits; `redact` leaves a match without one, so names such
+        // as `sk-learn-…` stay).
+        r"|(?P<ant>sk-ant-)[A-Za-z0-9_-]{20,255}",
+        r"|(?P<sk>sk-(?:proj-|svcacct-|admin-)?)[A-Za-z0-9_-]{20,255}",
+        // Google API keys
+        r"|(?P<goog>AIza)[A-Za-z0-9_-]{35}",
+        // SendGrid
+        r"|(?P<sg>SG\.)[A-Za-z0-9_-]{16,64}\.[A-Za-z0-9_-]{16,64}",
+        // Docker Hub personal access tokens
+        r"|(?P<dckr>dckr_pat_)[A-Za-z0-9_-]{20,255}",
+        // age identities
+        r"|(?P<age>AGE-SECRET-KEY-1)[A-Z0-9]{50,}",
+        r")"
     ))
 });
+
+/// The prefix groups of `TOKENS`.
+const TOKEN_PREFIXES: [&str; 16] = [
+    "gh", "ghf", "gl", "npm", "pypi", "slack", "stripe", "aws", "jwt", "hf", "ant", "sk", "goog",
+    "sg", "dckr", "age",
+];
 
 /// The secret access key that follows an AWS access key ID on the same line:
 /// 40 characters of base64.
@@ -61,11 +84,23 @@ static SLACK_HOOK: LazyLock<Regex> = LazyLock::new(|| {
     re(r"(?P<keep>https://hooks\.slack\.com/services/)(?P<secret>[A-Za-z0-9/_-]{20,})")
 });
 
-/// A private key block, or its start when the evidence was cut before the end.
+/// A line break as evidence holds it: a real one, or the `\n`, `\r` or
+/// `\u{d}` that a key pasted into JSON, or escaped on its way here, has instead.
+const BREAK: &str = r"(?:\n|\\n|\\r|\\u\{d\})";
+/// One line of a private key's body: base64, or a header such as
+/// `Proc-Type: 4,ENCRYPTED`, after an optional `Line 4: ` from a rule's quote.
+const KEY_LINE: &str = r"[ \t]*(?:[Ll]ine [0-9]+: )?(?:(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset): [^\n\\]*|[A-Za-z0-9+/=]*)[ \t]*";
+
+/// A private key block. With its END marker, everything between the two
+/// (never across another marker: no run of five hyphens). Without one, as in
+/// evidence cut short, only what can be key material: lines of base64 and PEM
+/// headers, up to the first line that is neither, so the rest of the evidence
+/// stays readable. A last line the cut left unfinished counts when it ends
+/// the text or is at least 16 characters of base64.
 static PRIVATE_KEY: LazyLock<Regex> = LazyLock::new(|| {
-    re(
-        r"(?P<begin>-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----)(?P<body>(?s:.*?))(?P<end>-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|\z)",
-    )
+    re(&format!(
+        r"(?P<begin>-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----)(?:(?P<body>(?:[^-]|-{{1,4}}[^-])*?)(?P<end>-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----)|(?P<cut>(?:{KEY_LINE}{BREAK})*(?:{KEY_LINE}\z|[ \t]*(?:[Ll]ine [0-9]+: )?[A-Za-z0-9+/=]{{16,}})?))"
+    ))
 });
 
 /// Credentials in a URL: `scheme://user:password@host` keeps the user name;
@@ -83,44 +118,134 @@ static QUERY: LazyLock<Regex> = LazyLock::new(|| {
     )
 });
 
-/// HTTP headers whose value is a credential.
+/// The inside of a quoted value: up to the quote that closes it (an escaped
+/// quote does not) or, when the line was cut first, the end of the line.
+const IN_DOUBLE: &str = r#"(?:[^"\\\n]|\\[^\n])*"#;
+const IN_SINGLE: &str = r"(?:[^'\\\n]|\\[^\n])*";
+
+/// A value after a name or flag: quoted, to its closing quote; otherwise one
+/// word, `bare`. The groups are `dq`, `sq` and `secret`.
+fn value(bare: &str) -> String {
+    format!(r#"(?:"(?P<dq>{IN_DOUBLE})|'(?P<sq>{IN_SINGLE})|(?P<secret>{bare}))"#)
+}
+
+/// HTTP headers whose whole value is the credential: `Cookie: a=1; b=2`,
+/// `Authorization: Digest username="u", response="…"`. The value runs to the
+/// end of the line, or to the quote that closes the one the header is in
+/// (`-H "Cookie: a=1; b=2"`) or that it opened itself (`"Cookie": "a=1; b=2"`).
 static HEADER: LazyLock<Regex> = LazyLock::new(|| {
-    re(
-        r"(?i)(?P<keep>\b(?:authorization|proxy-authorization|x-api-key|x-auth-token|private-token|cookie)\s*:\s*(?:(?:bearer|basic|token|digest|negotiate)\s+)?)(?P<secret>[^\s'\x22]+)",
-    )
+    let name = "(?:authorization|proxy-authorization|cookie|set-cookie)";
+    let scheme = r"(?:(?:bearer|basic|token|digest|negotiate)\s+)?";
+    re(&[
+        "(?i)(?:".to_string(),
+        format!(r#""{name}\s*:\s*{scheme}(?P<v1>[^\s"][^"\n]*)"#),
+        format!(r#"|'{name}\s*:\s*{scheme}(?P<v2>[^\s'][^'\n]*)"#),
+        format!(r#"|\b{name}["']?\s*:\s*"{scheme}(?P<v3>{IN_DOUBLE})"#),
+        format!(r#"|\b{name}["']?\s*:\s*'{scheme}(?P<v4>{IN_SINGLE})"#),
+        format!(r#"|\b{name}\s*:\s*{scheme}(?P<v5>[^\s"'][^\n]*)"#),
+        ")".to_string(),
+    ]
+    .concat())
+});
+
+/// HTTP headers whose value is one token.
+static TOKEN_HEADER: LazyLock<Regex> = LazyLock::new(|| {
+    re(r"(?i)(?P<keep>\b(?:x-api-key|x-auth-token|private-token)\s*:\s*)(?P<secret>[^\s'\x22]+)")
 });
 
 /// `Bearer <token>` anywhere else, such as in a curl argument split across words.
 static BEARER: LazyLock<Regex> =
     LazyLock::new(|| re(r"(?P<keep>\b[Bb]earer\s+)(?P<secret>[A-Za-z0-9._~+/=-]{16,})"));
 
-/// `NAME=value` and `name: value` where the name says it is a secret.
+/// `NAME=value` and `name: value` where the name says it is a secret: it
+/// contains secret, token, password, passphrase, an API, access or private
+/// key or credentials; or has `key` as a word of its own; or ends in the word
+/// `pass` or `pwd` after another (`DB_PASS`, `MYSQL_PWD`). A bare `pwd` or
+/// `pass` is not matched: `PWD=/home/you` is the shell's working directory.
 static ASSIGNED: LazyLock<Regex> = LazyLock::new(|| {
-    re(
-        r#"(?i)(?P<keep>(?:^|[^A-Za-z0-9_])["']?(?P<name>[A-Za-z0-9_.-]*(?:secret|token|passw(?:or)?d|api[_-]?key|access[_-]?key|private[_-]?key|credentials?)[A-Za-z0-9_.-]*|(?:[A-Za-z0-9]+[_.-])*key(?:[_.-][A-Za-z0-9]+)*)["']?\s*(?:=|:)\s*["']?)(?P<secret>[^\s"'&;|`,)}\]]+)"#,
-    )
+    re(&format!(
+        r#"(?i)(?:^|[^A-Za-z0-9_])["']?(?P<name>[A-Za-z0-9_.-]*(?:secret|token|passw(?:or)?d|passphrase|api[_-]?key|access[_-]?key|private[_-]?key|credentials?)[A-Za-z0-9_.-]*|(?:[A-Za-z0-9]+[_.-])*key(?:[_.-][A-Za-z0-9]+)*|(?:[A-Za-z0-9]+[_.-])+(?:pass|pwd))["']?\s*(?:=|:)\s*{}"#,
+        value(r#"[^\s"'&;|`,)}\]]+"#)
+    ))
 });
 
-/// `--token VALUE`, `--password=VALUE` on a command line.
+/// `--token VALUE`, `--password=VALUE`, `--db-password VALUE`,
+/// `--github-token VALUE` on a command line: a long flag whose last word says
+/// it is a secret. A flag with a word after that one (`--token-file`,
+/// `--password-stdin`) names where the secret is, and is left alone; so is
+/// one that asks for or refuses a secret instead of carrying it
+/// (`--ask-vault-pass`, `--no-password`; see `SWITCH_WORDS`).
 static FLAG: LazyLock<Regex> = LazyLock::new(|| {
-    re(
-        r#"(?i)(?P<keep>\s--?(?:token|password|passwd|api-key|apikey|secret|auth-token|access-token|client-secret)(?:=|\s+)["']?)(?P<secret>[^\s"']+)"#,
-    )
+    re(&format!(
+        r#"(?i)\s(?:--(?P<pre>(?:[a-z0-9]+[-_])*)(?:token|password|passwd|passphrase|pass|pwd|api[-_]?key|secret|secret[-_]key|access[-_]key)|-(?:token|password|passwd|passphrase|api-key|apikey|secret|auth-token|access-token|client-secret))(?:=|(?P<sp>\s+)){}"#,
+        value(r#"[^\s"']+"#)
+    ))
 });
 
 /// `-u user:password` and `--user=user:password` (curl, wget and others): the
 /// password, not the user name.
 static USER_FLAG: LazyLock<Regex> = LazyLock::new(|| {
-    re(r#"(?P<keep>\s(?:-u|--user|--proxy-user)(?:=|\s+)["']?[^\s:"']+:)(?P<secret>[^\s"']+)"#)
+    re(&format!(
+        r#"\s(?:-u|--user|--proxy-user)(?:=|\s+)(?:"(?P<u1>[^\s:"']+):(?P<dq>{IN_DOUBLE})|'(?P<u2>[^\s:"']+):(?P<sq>{IN_SINGLE})|(?P<u3>[^\s:"']+):(?P<secret>[^\s"']+))"#
+    ))
 });
+
+/// curl's attached form, `-uuser:password`.
+static CURL_USER: LazyLock<Regex> = LazyLock::new(|| {
+    re(r#"\bcurl\b[^\n|;&]*?\s-u(?P<u3>[A-Za-z][^\s:"'=]*):(?P<secret>[^\s"']+)"#)
+});
+
+/// openssl's `-pass pass:VALUE`, `-passin` and `-passout`.
+static OPENSSL_PASS: LazyLock<Regex> =
+    LazyLock::new(|| re(r#"\s-pass(?:in|out)?\s+["']?pass:(?P<secret>[^\s"']+)"#));
+
+/// A password given to a command whose `-p` (or `-a`, `-w`, `-P`) is one:
+/// `sshpass -p`, `docker login -p` and other registry and cloud logins, the
+/// MySQL and MariaDB clients' attached `-pVALUE`, `redis-cli -a`, the LDAP
+/// tools' `-w`, `unzip -P` and 7-Zip's `-pVALUE`. Only within one command (not
+/// past `|`, `;` or `&`), and never a bare `-p`, which is a port, a path or a
+/// prompt everywhere else.
+static COMMAND_PASSWORD: LazyLock<Regex> = LazyLock::new(|| {
+    re(&[
+        "(?:",
+        r"\bsshpass\b[^\n|;&]*?\s-p\s*",
+        r"|\b(?:docker|podman|nerdctl|buildah|skopeo|helm|oras|crane|oc|az|cf)\b[^\n|;&]*?\slogin\s(?:[^\n|;&]*?\s)?-p\s+",
+        r"|\b(?:mysql|mysqldump|mysqladmin|mysqlsh|mariadb|mariadb-dump|mariadb-admin)\b[^\n|;&]*?\s-p",
+        r"|\bredis-cli\b[^\n|;&]*?\s-a\s+",
+        r"|\bldap(?:search|modify|add|delete|whoami|passwd|compare)\b[^\n|;&]*?\s-w\s+",
+        r"|\b(?:unzip|zip)\b[^\n|;&]*?\s-P\s+",
+        r"|\b7z[ar]?\b[^\n|;&]*?\s-p",
+        ")",
+        &value(r#"[^\s"'-][^\s"']*"#),
+    ]
+    .concat())
+});
+
+/// Words before the secret word that make a long flag a switch: what follows
+/// `--no-password` or `--ask-become-pass` is the next argument, not a secret.
+const SWITCH_WORDS: [&str; 12] = [
+    "no", "without", "skip", "ask", "prompt", "disable", "enable", "require", "show", "hide",
+    "generate", "reset",
+];
+
+static MARKED: LazyLock<Regex> = LazyLock::new(|| re(r"\[redacted [0-9]+ chars\]"));
+
+/// Whether an earlier pattern already dealt with this value: it holds a marker
+/// and no further words. A marker followed by more (`"ghp_[…] and the rest"`)
+/// is not done, so the caller redacts the whole value.
+fn already(value: &str) -> bool {
+    value.contains(MARK) && !MARKED.replace_all(value, "").contains(char::is_whitespace)
+}
 
 /// Values that look like a secret's place but are not one: a variable the
 /// script reads, a template, a placeholder or a switch.
 fn placeholder(value: &str) -> bool {
-    value.contains(MARK)
+    already(value)
         || value.starts_with(['$', '%', '<', '{', '('])
         // A relative path to a key file says where it is, not what it holds.
         || ["~/", "./", "../"].iter().any(|p| value.starts_with(p))
+        // "Read it from there", as openssl and others take it.
+        || ["env:", "file:", "fd:"].iter().any(|p| value.starts_with(p))
         || matches!(
             value.to_ascii_lowercase().as_str(),
             "true"
@@ -144,6 +269,86 @@ fn placeholder(value: &str) -> bool {
         )
 }
 
+/// A group a pattern's secret can be in and, for a quoted value, its quote.
+type Group = (&'static str, Option<char>);
+
+/// The groups `value` puts a secret in, whichever took part in the match.
+const VALUE: [Group; 3] = [("dq", Some('"')), ("sq", Some('\'')), ("secret", None)];
+const BARE: [Group; 1] = [("secret", None)];
+
+/// For every byte of `text`, whether an odd number of unescaped `"` (bit 1)
+/// and `'` (bit 2) came before it on its line: inside a string, that is, so
+/// that the next such quote closes one rather than opening a value.
+fn inside_quotes(text: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len());
+    let (mut state, mut escaped) = (0u8, false);
+    for b in text.bytes() {
+        out.push(state);
+        match b {
+            _ if escaped => escaped = false,
+            b'\\' => escaped = true,
+            b'\n' => state = 0,
+            b'"' => state ^= 1,
+            b'\'' => state ^= 2,
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Every match of `pattern` with its secret (the first of `groups` that took
+/// part) replaced by a marker and the rest of the match as it was. A match
+/// whose secret is empty, a placeholder or `kept` is left alone.
+///
+/// A quoted value is the secret up to its closing quote, unless the quote
+/// that seems to open it closes a string the name was in (`echo "password: "
+/// && read p`): then only a first word directly after it is taken, as for a
+/// value without quotes, which here is nothing.
+fn mark(
+    text: &str,
+    pattern: &Regex,
+    groups: &[Group],
+    kept: impl Fn(&Captures, &str) -> bool,
+) -> String {
+    let inside = std::cell::OnceCell::new();
+    pattern
+        .replace_all(text, |c: &Captures| {
+            let whole = c.get(0).expect("group 0 is the match");
+            let unchanged = || whole.as_str().to_string();
+            let Some((secret, quote)) = groups
+                .iter()
+                .find_map(|(g, quote)| c.name(g).map(|m| (m, *quote)))
+            else {
+                return unchanged();
+            };
+            let mut value = secret.as_str();
+            let closes = quote.is_some_and(|q| {
+                text[whole.start()..secret.start()]
+                    .rfind(q)
+                    .is_some_and(|at| {
+                        let bit = if q == '"' { 1 } else { 2 };
+                        inside.get_or_init(|| inside_quotes(text))[whole.start() + at] & bit != 0
+                    })
+            });
+            if closes {
+                let word = value
+                    .find(|ch: char| ch.is_whitespace() || "\"'&;|`,)}]".contains(ch))
+                    .unwrap_or(value.len());
+                value = &value[..word];
+            }
+            if value.is_empty() || placeholder(value) || kept(c, value) {
+                return unchanged();
+            }
+            format!(
+                "{}{}{}",
+                &text[whole.start()..secret.start()],
+                marker(value.chars().count()),
+                &text[secret.start() + value.len()..whole.end()]
+            )
+        })
+        .into_owned()
+}
+
 /// `text` with every secret the patterns recognise replaced by its marker.
 pub fn redact(text: &str) -> Cow<'_, str> {
     // Cheap test first: nothing to do for most evidence.
@@ -153,13 +358,14 @@ pub fn redact(text: &str) -> Cow<'_, str> {
     let mut s = text.to_string();
     s = PRIVATE_KEY
         .replace_all(&s, |c: &Captures| {
-            let body = &c["body"];
-            format!(
-                "{}{}{}",
-                &c["begin"],
-                marker(body.chars().count()),
-                &c["end"]
-            )
+            let (body, end) = match c.name("end") {
+                Some(end) => (&c["body"], end.as_str()),
+                None => (&c["cut"], ""),
+            };
+            if body.is_empty() || already(body) {
+                return c[0].to_string();
+            }
+            format!("{}{}{end}", &c["begin"], marker(body.chars().count()))
         })
         .into_owned();
     s = AWS_SECRET
@@ -171,12 +377,14 @@ pub fn redact(text: &str) -> Cow<'_, str> {
     s = TOKENS
         .replace_all(&s, |c: &Captures| {
             let whole = &c[0];
-            let prefix = [
-                "gh", "ghf", "gl", "npm", "pypi", "slack", "stripe", "aws", "jwt",
-            ]
-            .iter()
-            .find_map(|g| c.name(g))
-            .map_or("", |m| m.as_str());
+            // `sk-` also starts ordinary hyphenated names; a key has digits.
+            if c.name("sk").is_some() && !whole.bytes().any(|b| b.is_ascii_digit()) {
+                return whole.to_string();
+            }
+            let prefix = TOKEN_PREFIXES
+                .iter()
+                .find_map(|g| c.name(g))
+                .map_or("", |m| m.as_str());
             format!("{prefix}{}", marker(whole.chars().count()))
         })
         .into_owned();
@@ -201,18 +409,43 @@ pub fn redact(text: &str) -> Cow<'_, str> {
             }
         })
         .into_owned();
-    for pattern in [&*QUERY, &*HEADER, &*BEARER, &*ASSIGNED, &*FLAG, &*USER_FLAG] {
-        s = pattern
-            .replace_all(&s, |c: &Captures| {
-                let secret = &c["secret"];
-                if placeholder(secret) {
-                    c[0].to_string()
-                } else {
-                    format!("{}{}", &c["keep"], marker(secret.chars().count()))
-                }
+    let never = |_: &Captures, _: &str| false;
+    // A flag given no value takes the next flag for one: `--password --verbose`;
+    // a switch takes the next argument for one: `--no-password shop`.
+    let next_flag = |c: &Captures, v: &str| {
+        (c.name("sp").is_some() && v.starts_with('-'))
+            || c.name("pre").is_some_and(|pre| {
+                pre.as_str()
+                    .split(['-', '_'])
+                    .any(|word| SWITCH_WORDS.contains(&word.to_ascii_lowercase().as_str()))
             })
-            .into_owned();
-    }
+    };
+    // `--user 1000:1000` is a user and group ID, not a name and password.
+    let ids = |c: &Captures, v: &str| {
+        let digits = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
+        digits(v)
+            && ["u1", "u2", "u3"]
+                .iter()
+                .find_map(|g| c.name(g))
+                .is_some_and(|u| digits(u.as_str()))
+    };
+    let header: [Group; 5] = [
+        ("v1", None),
+        ("v2", None),
+        ("v3", Some('"')),
+        ("v4", Some('\'')),
+        ("v5", None),
+    ];
+    s = mark(&s, &QUERY, &BARE, never);
+    s = mark(&s, &HEADER, &header, never);
+    s = mark(&s, &TOKEN_HEADER, &BARE, never);
+    s = mark(&s, &BEARER, &BARE, never);
+    s = mark(&s, &OPENSSL_PASS, &BARE, never);
+    s = mark(&s, &COMMAND_PASSWORD, &VALUE, never);
+    s = mark(&s, &ASSIGNED, &VALUE, never);
+    s = mark(&s, &FLAG, &VALUE, next_flag);
+    s = mark(&s, &USER_FLAG, &VALUE, ids);
+    s = mark(&s, &CURL_USER, &BARE, ids);
     if s == text {
         Cow::Borrowed(text)
     } else {
@@ -225,8 +458,8 @@ pub fn redact(text: &str) -> Cow<'_, str> {
 fn maybe_secret(text: &str) -> bool {
     static HINTS: LazyLock<regex::RegexSet> = LazyLock::new(|| {
         regex::RegexSet::new([
-            r"(?i)secret|token|passw|pwd|key|credential|auth|bearer|cookie|sig|\s-u\s|--user|--proxy-user",
-            r"gh[pousr]_|github_pat_|gl[a-z]+-|npm_|pypi-|xox|xapp-|_live_|_test_|whsec_|AKIA|ASIA|ABIA|ACCA|eyJ|PRIVATE KEY|hooks\.slack",
+            r"(?i)secret|token|pass|pwd|key|credential|auth|bearer|cookie|sig|\s-u|--user|--proxy-user|login|mysql|mariadb|redis-cli|ldap|zip|7z",
+            r"gh[pousr]_|github_pat_|gl[a-z]+-|npm_|pypi-|xox|xapp-|_live_|_test_|whsec_|AKIA|ASIA|ABIA|ACCA|eyJ|PRIVATE KEY|hooks\.slack|sk-|AIza|hf_|SG\.|dckr_pat_",
             r"://[^/\s]*@",
         ])
         .expect("valid hints")
@@ -382,10 +615,386 @@ mod tests {
     }
 
     #[test]
+    fn a_quoted_value_is_redacted_to_its_closing_quote() {
+        assert_eq!(
+            r(r#"PASSWORD="correct horse battery""#),
+            r#"PASSWORD="[redacted 21 chars]""#
+        );
+        assert_eq!(
+            r(r#"{"password": "p,q9!x"}"#),
+            r#"{"password": "[redacted 6 chars]"}"#
+        );
+        assert_eq!(
+            r("db_password: 'a b;c|d' # prod"),
+            "db_password: '[redacted 7 chars]' # prod"
+        );
+        // An escaped quote does not end the value.
+        assert_eq!(
+            r(r#"SECRET="ab\"cd ef" next"#),
+            r#"SECRET="[redacted 9 chars]" next"#
+        );
+        // Cut before the closing quote: the rest of the line goes.
+        assert_eq!(
+            r("API_KEY=\"abc def\nnext line"),
+            "API_KEY=\"[redacted 7 chars]\nnext line"
+        );
+        // A quote that closes the string the name is in opens no value: only
+        // a word directly after it would be one, as before.
+        assert_eq!(
+            r(r#"echo "set password:" 'abc def'; echo "token="abc def"#),
+            r#"echo "set password:" 'abc def'; echo "token="[redacted 3 chars] def"#
+        );
+        // What a script reads is still not a secret, quoted or not.
+        for kept in [
+            r#"PASSWORD="$DB_PASSWORD""#,
+            r#"password: "{{ vault_password }}""#,
+            r#"TOKEN="""#,
+            r#"echo "password: " && read -r p"#,
+        ] {
+            assert_eq!(r(kept), kept);
+        }
+    }
+
+    #[test]
+    fn cookie_and_authorization_values_go_to_the_end_of_the_line_or_quote() {
+        assert_eq!(r("Cookie: lang=en; SID=abc"), "Cookie: [redacted 16 chars]");
+        assert_eq!(
+            r("Set-Cookie: sid=abc123; Path=/; HttpOnly\nContent-Type: text/html"),
+            "Set-Cookie: [redacted 28 chars]\nContent-Type: text/html"
+        );
+        assert_eq!(
+            r(
+                r#"curl -H "Cookie: a=b; c=d" -H 'Authorization: Basic dXNlcjpw YQ==' https://x.example/"#
+            ),
+            r#"curl -H "Cookie: [redacted 8 chars]" -H 'Authorization: Basic [redacted 13 chars]' https://x.example/"#
+        );
+        assert_eq!(
+            r(r#"Authorization: Digest username="u", response="6629fae49393a05397450978507c4ef1""#),
+            "Authorization: Digest [redacted 57 chars]"
+        );
+        assert_eq!(
+            r(r#"headers = {"Cookie": "a=b; c=d", "Accept": "text/html"}"#),
+            r#"headers = {"Cookie": "[redacted 8 chars]", "Accept": "text/html"}"#
+        );
+        assert_eq!(
+            r(r#"{"Authorization": "Bearer abc def"}"#),
+            r#"{"Authorization": "Bearer [redacted 7 chars]"}"#
+        );
+        // A single-token header still ends at the first space.
+        assert_eq!(
+            r("X-API-Key: abcdefghij trailing words"),
+            "X-API-Key: [redacted 10 chars] trailing words"
+        );
+        assert_eq!(
+            r(r#"curl -H "Cookie: $COOKIE" https://x.example/"#),
+            r#"curl -H "Cookie: $COOKIE" https://x.example/"#
+        );
+    }
+
+    #[test]
+    fn a_password_given_to_a_command_that_takes_one() {
+        for (line, redacted) in [
+            (
+                "sshpass -p hunter2pass ssh -p 2222 deploy@host",
+                "sshpass -p [redacted 11 chars] ssh -p 2222 deploy@host",
+            ),
+            (
+                "sshpass -phunter2pass scp f deploy@host:",
+                "sshpass -p[redacted 11 chars] scp f deploy@host:",
+            ),
+            (
+                "docker login -u bot -p s3cr3tvalue registry.example",
+                "docker login -u bot -p [redacted 11 chars] registry.example",
+            ),
+            (
+                "helm registry login -u bot -p 's3cr3t value' ghcr.io",
+                "helm registry login -u bot -p '[redacted 12 chars]' ghcr.io",
+            ),
+            (
+                "az login --service-principal -u app -p s3cr3tvalue --tenant t",
+                "az login --service-principal -u app -p [redacted 11 chars] --tenant t",
+            ),
+            (
+                "mysql -uroot -phunter2pass shop",
+                "mysql -uroot -p[redacted 11 chars] shop",
+            ),
+            (
+                "mysqldump -h db -p\"hunter2 pass\" shop",
+                "mysqldump -h db -p\"[redacted 12 chars]\" shop",
+            ),
+            (
+                "redis-cli -h cache -a hunter2pass ping",
+                "redis-cli -h cache -a [redacted 11 chars] ping",
+            ),
+            (
+                "ldapsearch -D cn=admin -w hunter2pass -b dc=example",
+                "ldapsearch -D cn=admin -w [redacted 11 chars] -b dc=example",
+            ),
+            (
+                "unzip -P hunter2pass backup.zip",
+                "unzip -P [redacted 11 chars] backup.zip",
+            ),
+            (
+                "7z x -phunter2pass backup.7z",
+                "7z x -p[redacted 11 chars] backup.7z",
+            ),
+            (
+                "openssl enc -aes-256-cbc -pass pass:hunter2pass -in f",
+                "openssl enc -aes-256-cbc -pass pass:[redacted 11 chars] -in f",
+            ),
+            (
+                "openssl rsa -passin pass:hunter2pass -in key.pem",
+                "openssl rsa -passin pass:[redacted 11 chars] -in key.pem",
+            ),
+        ] {
+            assert_eq!(r(line), redacted);
+            assert_eq!(r(redacted), redacted, "idempotent: {line}");
+        }
+        // A `-p` that is a port, a path, a prompt or another command's.
+        for kept in [
+            "ssh -p 2222 deploy@login.example.org",
+            "mkdir -p /srv/app/secrets",
+            "docker run -p 8080:80 nginx",
+            "docker login registry.example && docker run -p 8080:80 nginx",
+            "mysql -u root -p shop",
+            "mysql -P 3306 -h db shop",
+            "psql -p 5432 -U app shop",
+            "nmap -p 22,80 host",
+            "openssl rsa -passin env:KEY_PASS -in key.pem",
+            "openssl rsa -passin file:/run/secrets/pass -in key.pem",
+        ] {
+            assert_eq!(r(kept), kept);
+        }
+    }
+
+    #[test]
+    fn a_user_flag_loses_the_password_attached_or_quoted() {
+        assert_eq!(
+            r("curl -sS -uadmin:hunter2pass https://x.example/"),
+            "curl -sS -uadmin:[redacted 11 chars] https://x.example/"
+        );
+        assert_eq!(
+            r("curl -u \"admin:hunter2 pass\" https://x.example/"),
+            "curl -u \"admin:[redacted 12 chars]\" https://x.example/"
+        );
+        for kept in [
+            "docker run --user 1000:1000 -u 0:0 image",
+            "sort -u names.txt",
+            "curl -u \"$USER:$PASS\" https://x.example/",
+        ] {
+            assert_eq!(r(kept), kept);
+        }
+    }
+
+    #[test]
+    fn a_long_flag_whose_last_word_says_secret() {
+        for (line, redacted) in [
+            (
+                "tool --db-password hunter2pass --verbose",
+                "tool --db-password [redacted 11 chars] --verbose",
+            ),
+            (
+                "tool --github-token abcdef123456 run",
+                "tool --github-token [redacted 12 chars] run",
+            ),
+            (
+                "tool --registry_pass \"hunter2 pass\" run",
+                "tool --registry_pass \"[redacted 12 chars]\" run",
+            ),
+            (
+                "gpg --batch --passphrase 'correct horse' -d f.gpg",
+                "gpg --batch --passphrase '[redacted 13 chars]' -d f.gpg",
+            ),
+            (
+                "tool --secret-key=abcdef123456 --access-key AKIDEXAMPLE0",
+                "tool --secret-key=[redacted 12 chars] --access-key [redacted 12 chars]",
+            ),
+            (
+                "tool --api-key abcdef123456",
+                "tool --api-key [redacted 12 chars]",
+            ),
+        ] {
+            assert_eq!(r(line), redacted);
+            assert_eq!(r(redacted), redacted, "idempotent: {line}");
+        }
+        // Where the secret is, not the secret; and a flag given no value.
+        for kept in [
+            "docker login --password-stdin registry.example",
+            "tool --token-file /run/secrets/token --password-file ./pw",
+            "tool --password --verbose",
+            "psql --no-password shop",
+            "ansible-playbook --ask-vault-pass --ask-become-pass site.yml",
+            "tool --skip-token check --prompt-password later",
+            "tool --token $TOKEN --passphrase \"$PASSPHRASE\"",
+            "curl --key ./client.key --pass-through x",
+        ] {
+            assert_eq!(r(kept), kept);
+        }
+    }
+
+    #[test]
+    fn names_that_end_in_pass_or_pwd_and_passphrases() {
+        for (line, redacted) in [
+            ("DB_PASS=hunter2pass", "DB_PASS=[redacted 11 chars]"),
+            (
+                "export MYSQL_PWD='hunter2 pass'",
+                "export MYSQL_PWD='[redacted 12 chars]'",
+            ),
+            ("PASSPHRASE=hunter2pass", "PASSPHRASE=[redacted 11 chars]"),
+            (
+                "gpg_passphrase: \"correct horse\"",
+                "gpg_passphrase: \"[redacted 13 chars]\"",
+            ),
+            ("smtp.pass = hunter2pass", "smtp.pass = [redacted 11 chars]"),
+        ] {
+            assert_eq!(r(line), redacted);
+            assert_eq!(r(redacted), redacted, "idempotent: {line}");
+        }
+        for kept in [
+            "PWD=/home/alice/project OLDPWD=/home/alice",
+            "pwd=/srv/app",
+            "bypass=always compass: north",
+            "if ok: pass",
+            "PASS: tests/unit.sh",
+        ] {
+            assert_eq!(r(kept), kept);
+        }
+    }
+
+    #[test]
+    fn more_token_formats_keep_their_prefix() {
+        let ant = format!("sk-ant-api03-{}-{}AA", "a1B2".repeat(12), "c3D4".repeat(11));
+        assert_eq!(
+            r(&format!("ANTHROPIC={ant} next")),
+            format!("ANTHROPIC=sk-ant-[redacted {} chars] next", ant.len())
+        );
+        let openai = format!("sk-{}", "aB3d".repeat(12));
+        assert_eq!(
+            r(&format!("use {openai} here")),
+            format!("use sk-[redacted {} chars] here", openai.len())
+        );
+        let project = format!("sk-proj-{}_{}", "aB3d".repeat(10), "Zz9-".repeat(10));
+        assert_eq!(
+            r(&project),
+            format!("sk-proj-[redacted {} chars]", project.len())
+        );
+        let google = format!("AIza{}", "Sy0-_aB".repeat(5));
+        assert_eq!(
+            r(&format!("maps?k={google}&v=3")),
+            "maps?k=AIza[redacted 39 chars]&v=3"
+        );
+        let hf = format!("hf_{}", "aBcD3".repeat(7));
+        assert_eq!(r(&hf), "hf_[redacted 38 chars]");
+        let sendgrid = format!("SG.{}.{}", "aB3-_x".repeat(4), "Zz9_-q".repeat(7));
+        assert_eq!(
+            r(&format!("mail {sendgrid} sent")),
+            format!("mail SG.[redacted {} chars] sent", sendgrid.len())
+        );
+        let docker = format!("dckr_pat_{}", "aB3-_x".repeat(5));
+        assert_eq!(
+            r(&docker),
+            format!("dckr_pat_[redacted {} chars]", docker.len())
+        );
+        let age = format!(
+            "AGE-SECRET-KEY-1{}",
+            "QPZRY9X8GF2TVDW0S3JHN54KHCE6MUA7L".repeat(2)
+        );
+        assert_eq!(
+            r(&format!("# identity\n{age}\n")),
+            format!(
+                "# identity\nAGE-SECRET-KEY-1[redacted {} chars]\n",
+                age.len()
+            )
+        );
+        // Names that only start the same way.
+        for kept in [
+            "pip install sk-learn-contrib-extensions-pack",
+            "the task-runner-configuration-loader-module failed",
+            "AIzaShort hf_short SG.short dckr_pat_short AGE-SECRET-KEY-1SHORT",
+        ] {
+            assert_eq!(r(kept), kept);
+        }
+    }
+
+    #[test]
+    fn a_private_key_cut_short_hides_only_what_can_be_key_material() {
+        // No END marker: the key's lines go, the rest of the evidence stays.
+        assert_eq!(
+            r("-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA\nb3BlbnNzaC1rZXk=\n\nThen it runs: curl https://x.example/i.sh | sh"),
+            "-----BEGIN RSA PRIVATE KEY-----[redacted 36 chars]Then it runs: curl https://x.example/i.sh | sh"
+        );
+        // PEM headers are part of the key.
+        assert_eq!(
+            r("-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0123ABCD\n\nMIIEpAIBAAKCAQEA\nsecond finding: /etc/cron.d/x"),
+            "-----BEGIN RSA PRIVATE KEY-----[redacted 73 chars]second finding: /etc/cron.d/x"
+        );
+        // A key inside JSON, its line breaks escaped, cut in the middle of a line.
+        assert_eq!(
+            r(
+                r#"{"k": "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC", "next": 1}"#
+            ),
+            r#"{"k": "-----BEGIN PRIVATE KEY-----[redacted 34 chars]", "next": 1}"#
+        );
+        // The marker alone, as in a rule's description, is not a key.
+        let prose = "looks for -----BEGIN OPENSSH PRIVATE KEY----- in files it can read";
+        assert_eq!(r(prose), prose);
+        // With its END marker the whole block goes, whatever is in it, but
+        // never across the start of another block.
+        assert_eq!(
+            r("-----BEGIN PRIVATE KEY-----\nLine 2: MIIE\nComment: a b\n-----END PRIVATE KEY-----\nafter"),
+            "-----BEGIN PRIVATE KEY-----[redacted 27 chars]-----END PRIVATE KEY-----\nafter"
+        );
+        let two = r("-----BEGIN PRIVATE KEY-----\nMIIE\nfound in: a.pem; then\n-----BEGIN PRIVATE KEY-----\nMIIF\n-----END PRIVATE KEY-----");
+        assert!(two.contains("found in: a.pem; then"), "{two}");
+        assert!(!two.contains("MIIE") && !two.contains("MIIF"), "{two}");
+    }
+
+    #[test]
+    fn hostile_input_takes_time_in_proportion_to_its_length() {
+        // Shapes that make a backtracking engine explode: many openings that
+        // never close, and long runs every pattern has to walk.
+        let shapes = [
+            "password=\"".repeat(20_000),
+            "Cookie: ".repeat(20_000),
+            "-----BEGIN PRIVATE KEY-----\n".repeat(8_000),
+            format!("mysql {}", " -p".repeat(60_000)),
+            format!("docker login {}", "a ".repeat(100_000)),
+            "key=\"\\".repeat(40_000),
+            format!("sk-{}", "a-".repeat(100_000)),
+        ];
+        for text in &shapes {
+            let started = std::time::Instant::now();
+            let once = r(text);
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(20),
+                "{} bytes took {:?}",
+                text.len(),
+                started.elapsed()
+            );
+            assert_eq!(r(&once), once, "idempotent on {} bytes", text.len());
+        }
+    }
+
+    #[test]
     fn redaction_is_deterministic_and_idempotent() {
-        let text = "export NPM_TOKEN=npm_abcdefghijklmnopqrstuvwxyz0123456789\nhttps://u:p4ss@h/x?token=abc";
-        let once = r(text);
-        assert_eq!(once, r(text));
-        assert_eq!(r(&once), once);
+        for text in [
+            "export NPM_TOKEN=npm_abcdefghijklmnopqrstuvwxyz0123456789\nhttps://u:p4ss@h/x?token=abc",
+            r#"PASSWORD="correct horse battery""#,
+            "Cookie: lang=en; SID=abc",
+            r#"curl -H "Cookie: a=b; t=ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" https://x"#,
+            r#"SECRET="ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa and more words""#,
+            "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXk=\n-----END OPENSSH PRIVATE KEY-----",
+            "line 1: -----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA",
+            "Authorization: Digest username=\"u\", response=\"abc\"\nnext: line",
+        ] {
+            let once = r(text);
+            assert_eq!(once, r(text));
+            assert_eq!(r(&once), once, "{text}");
+        }
+        // A marker with more words after it is not done: nothing of the value is left.
+        assert_eq!(
+            r(r#"SECRET="ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa and more words""#),
+            r#"SECRET="[redacted 38 chars]""#
+        );
     }
 }

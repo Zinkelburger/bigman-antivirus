@@ -10,7 +10,7 @@ pub mod record;
 use crate::{model::Severity, store::db::Db};
 use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::{collections::BTreeMap, path::PathBuf};
 use ts_rs::TS;
 
 pub use record::{Identity, Record, SCHEMA};
@@ -42,7 +42,8 @@ pub const MIN_HEARTBEAT_SECS: u64 = 60;
 pub const MAX_HEARTBEAT_SECS: u64 = 86_400;
 
 /// Where Bigman's records go. Everything is off by default; turning any of it
-/// on is a previewed action.
+/// on is a previewed action, or an administrator's policy, which the daemon
+/// then announces to the person at the keyboard (`Daemon::refresh_policy`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
 #[serde(default)]
 #[ts(export)]
@@ -51,8 +52,9 @@ pub struct ExportSettings {
     pub journald: bool,
     /// Append each record as a JSON line to this file.
     pub file: Option<PathBuf>,
-    /// Timeline entries below this severity are not sent. Lifecycle records
-    /// (heartbeat, started, stopped, settings changed) always are.
+    /// Timeline entries below this severity are not sent, nor are the
+    /// closings and reopenings of items rated below it. The other lifecycle
+    /// records (heartbeat, started, stopped, settings changed) always are.
     pub min_severity: Severity,
     pub evidence: EvidenceMode,
     /// Seconds between heartbeat records.
@@ -325,6 +327,47 @@ pub struct ExportStatus {
     pub default_file: PathBuf,
     /// The sinks that are on.
     pub sinks: Vec<SinkStatus>,
+    /// The policy file that fixes export settings and which ones, when one
+    /// does: export may be on, or sending what it sends, because an
+    /// organization set it so and not because you did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub fixed_by: Option<FixedBy>,
+}
+
+/// The export settings a policy file fixes.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
+#[ts(export)]
+pub struct FixedBy {
+    /// The policy file.
+    pub path: PathBuf,
+    /// It is the administrator's file, /etc/bigman/policy.toml; false for a
+    /// file being tried with `bigmand --policy-path`.
+    pub managed: bool,
+    /// The fixed settings by dotted name (`export.journald`), with the value
+    /// each is fixed at.
+    #[ts(type = "Record<string, unknown>")]
+    pub settings: BTreeMap<String, serde_json::Value>,
+    /// Who to ask, when the file says.
+    pub contact: crate::policy::Contact,
+}
+
+impl FixedBy {
+    /// What the policy as applied fixes about export; None when nothing.
+    pub fn from_policy(applied: &crate::policy::Applied) -> Option<FixedBy> {
+        let settings: BTreeMap<String, serde_json::Value> = applied
+            .locks()
+            .iter()
+            .filter(|(key, _)| key.starts_with("export."))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        (!settings.is_empty()).then(|| FixedBy {
+            path: applied.path.clone(),
+            managed: applied.managed(),
+            settings,
+            contact: applied.policy.contact.clone(),
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
@@ -384,6 +427,37 @@ fn interval_words(secs: u64) -> String {
     }
 }
 
+/// What is written and where under `s`, to follow "Bigman writes": "every
+/// Activity entry with its evidence, and a heartbeat every 5 minutes, to the
+/// system journal". Empty when no sink is on.
+pub fn sent(s: &ExportSettings) -> String {
+    if !s.enabled() {
+        return String::new();
+    }
+    format!(
+        "{} {}, and a heartbeat {}, to {}",
+        severity_words(s.min_severity),
+        match s.evidence {
+            EvidenceMode::Full => "with its evidence",
+            EvidenceMode::None => "without its evidence",
+        },
+        interval_words(s.heartbeat_secs),
+        destinations(s)
+    )
+}
+
+/// Whether going from `old` to `new` sends more, or somewhere else: a sink
+/// turned on or pointed at another place, a lower `min_severity`, or evidence
+/// included where it was left out. False while nothing is sent under `new`.
+pub fn widens(old: &ExportSettings, new: &ExportSettings) -> bool {
+    new.enabled()
+        && (SINKS.iter().any(|sink| {
+            let now = sink_target(sink, new);
+            now.is_some() && now != sink_target(sink, old)
+        }) || new.min_severity < old.min_severity
+            || (old.evidence == EvidenceMode::None && new.evidence == EvidenceMode::Full))
+}
+
 /// The destinations in a sentence: "the system journal and /home/…/events.jsonl".
 pub fn destinations(s: &ExportSettings) -> String {
     let mut parts = vec![];
@@ -394,6 +468,27 @@ pub fn destinations(s: &ExportSettings) -> String {
         parts.push(f.display().to_string());
     }
     parts.join(" and ")
+}
+
+/// The records written besides Activity entries and heartbeats, one sentence
+/// per kind (item_closed and item_reopened; settings_changed and
+/// policy_changed; started and stopped; source_changed; test), with what each
+/// carries. The export preview shows this; `record::Kind` is the list it must cover.
+pub const OTHER_RECORDS: &str = "An entry that is sent being closed or reopened: by which account, with which choice, and the entry's sentence. A change to a setting or to your organization's policy: the setting, its old and new value (the export file's path among them) and whether you, the policy or Bigman made it. Bigman starting or stopping, with when and how it last stopped. A check or a destination that stops or starts working. A test record when you run bigman export test.";
+
+/// What every record carries about the computer and the account (`host`,
+/// `host_id`, `user`, `uid`, `version`, `store_id`).
+pub const ON_EVERY_RECORD: &str = "This computer's hostname and an ID derived from its machine ID (never the machine ID itself), your account name and user ID, Bigman's version, and a random ID for Bigman's data on this computer.";
+
+/// What a heartbeat says besides that.
+pub const IN_EACH_HEARTBEAT: &str = "That Bigman is running and for how long, which checks are on, whether each check and destination is working, these export settings, the newest entry's number, and which policy is in force.";
+
+/// What records can contain, in a sentence, with and without evidence.
+pub fn contents(evidence: EvidenceMode) -> &'static str {
+    match evidence {
+        EvidenceMode::Full => "Records can contain file paths (and so user and project names), file hashes, program names and command lines, network and web addresses, package names and, in the evidence, the lines of scripts, launchers and configuration files Bigman flagged. Passwords, tokens and keys Bigman recognizes are replaced by a marker first.",
+        EvidenceMode::None => "Records can contain file paths (and so user and project names), program names, network and web addresses and package names in their one-line summaries; evidence is left out.",
+    }
 }
 
 /// The preview of a change to the export settings. `sample` is a real record
@@ -450,14 +545,11 @@ pub fn plan(
     }
     let starting = !current.enabled();
     let summary = format!(
-        "Bigman writes {}, and a heartbeat {}, to {}. A log collector your organization runs, such as a Wazuh agent, can forward them from there; Bigman itself sends nothing over the network.\n\n{} Bigman runs as you, so you can turn this off or stop Bigman at any time; turning it off is itself written as a record.",
+        "Bigman writes {}, and a heartbeat {}, to {}. It also writes a record when one of those entries is closed or reopened, when a setting or your organization's policy changes, when Bigman starts or stops, and when a check or a destination stops or starts working. Every record names this computer and your account. A log collector your organization runs, such as a Wazuh agent, can forward them from there; Bigman itself sends nothing over the network.\n\n{} Bigman runs as you, so you can turn this off or stop Bigman at any time; turning it off is itself written as a record.",
         severity_words(new.min_severity),
         interval_words(new.heartbeat_secs),
         destinations(new),
-        match new.evidence {
-            EvidenceMode::Full => "Records can contain file paths, file hashes, program names, network addresses and, in the evidence, lines of scripts Bigman flagged.",
-            EvidenceMode::None => "Records can contain file paths, program names and network addresses in their one-line summaries; evidence is left out.",
-        }
+        contents(new.evidence)
     );
     let mut facts = vec![fact(
         "System journal",
@@ -505,6 +597,9 @@ pub fn plan(
         w[..1].make_ascii_uppercase();
         w
     }));
+    facts.push(fact("In each heartbeat", IN_EACH_HEARTBEAT.into()));
+    facts.push(fact("Other records", OTHER_RECORDS.into()));
+    facts.push(fact("On every record", ON_EVERY_RECORD.into()));
     let (details, details_label) = match sample {
         Some(r) => (
             r.to_pretty(),
@@ -578,6 +673,72 @@ mod tests {
             ..Default::default()
         };
         assert!(relative.validate().is_err());
+    }
+
+    #[test]
+    fn widening_is_a_sink_on_a_lower_floor_or_evidence_included() {
+        let off = ExportSettings::default();
+        let on = ExportSettings {
+            journald: true,
+            min_severity: Severity::Review,
+            evidence: EvidenceMode::None,
+            ..off.clone()
+        };
+        assert!(widens(&off, &on), "a sink turned on");
+        assert!(!widens(&on, &on));
+        assert!(!widens(&on, &off), "turning it off sends less");
+        let with_file = ExportSettings {
+            file: Some("/home/alice/e.jsonl".into()),
+            ..on.clone()
+        };
+        assert!(widens(&on, &with_file), "a second sink");
+        let other_file = ExportSettings {
+            file: Some("/home/alice/other.jsonl".into()),
+            ..on.clone()
+        };
+        assert!(widens(&with_file, &other_file), "another place");
+        assert!(!widens(&with_file, &on), "a sink turned off");
+        let all = ExportSettings {
+            min_severity: Severity::Info,
+            ..on.clone()
+        };
+        assert!(widens(&on, &all) && !widens(&all, &on), "the floor lowered");
+        let evidence = ExportSettings {
+            evidence: EvidenceMode::Full,
+            ..on.clone()
+        };
+        assert!(widens(&on, &evidence) && !widens(&evidence, &on));
+        let slower = ExportSettings {
+            heartbeat_secs: 600,
+            ..on.clone()
+        };
+        assert!(!widens(&on, &slower) && !widens(&slower, &on));
+        // While nothing is sent, nothing is sent more.
+        let off_wider = ExportSettings {
+            min_severity: Severity::Info,
+            evidence: EvidenceMode::Full,
+            ..off.clone()
+        };
+        assert!(!widens(
+            &ExportSettings {
+                min_severity: Severity::High,
+                evidence: EvidenceMode::None,
+                ..off.clone()
+            },
+            &off_wider
+        ));
+        assert_eq!(sent(&off), "");
+        assert_eq!(
+            sent(&on),
+            "each Activity entry rated Review or High without its evidence, and a heartbeat every 5 minutes, to the system journal"
+        );
+        assert_eq!(
+            sent(&ExportSettings {
+                file: Some("/home/alice/e.jsonl".into()),
+                ..all
+            }),
+            "every Activity entry without its evidence, and a heartbeat every 5 minutes, to the system journal and /home/alice/e.jsonl"
+        );
     }
 
     #[test]
@@ -727,6 +888,63 @@ mod tests {
             p.summary
         );
         assert!(p.summary.contains("lines of scripts"));
+        // Everything that is written is named: each record kind, and what
+        // every record says about the computer and the account.
+        let fact = |label: &str| {
+            p.facts
+                .iter()
+                .find(|f| f.label == label)
+                .map(|f| f.value.as_str())
+                .unwrap_or_default()
+        };
+        for said in [
+            "closed or reopened",
+            "which account",
+            "setting",
+            "policy",
+            "starting or stopping",
+            "stops or starts working",
+            "bigman export test",
+        ] {
+            assert!(fact("Other records").contains(said), "{said}");
+        }
+        for said in [
+            "hostname",
+            "machine ID",
+            "account name",
+            "user ID",
+            "version",
+            "ID for Bigman's data",
+        ] {
+            assert!(fact("On every record").contains(said), "{said}");
+        }
+        assert!(fact("In each heartbeat").contains("which checks are on"));
+        // No wildcard: a new kind of record does not compile until the
+        // preview says it is written.
+        let shown = format!("{} {}", p.summary, fact("Other records"));
+        for r in record::samples() {
+            use record::Kind;
+            let said = match r.kind {
+                Kind::Event => "every Activity entry",
+                Kind::Heartbeat => "a heartbeat every 5 minutes",
+                Kind::Started | Kind::Stopped => "Bigman starting or stopping",
+                Kind::SettingsChanged => "A change to a setting",
+                Kind::PolicyChanged => "your organization's policy",
+                Kind::SourceChanged => "A check or a destination that stops or starts working",
+                Kind::ItemClosed | Kind::ItemReopened => "being closed or reopened",
+                Kind::Test => "A test record",
+            };
+            assert!(shown.contains(said), "{:?}: {said}", r.kind);
+        }
+        for said in [
+            "closed or reopened",
+            "policy changes",
+            "starts or stops",
+            "names this computer and your account",
+            "command lines",
+        ] {
+            assert!(p.summary.contains(said), "{said}: {}", p.summary);
+        }
         let facts: Vec<(&str, &str)> = p
             .facts
             .iter()

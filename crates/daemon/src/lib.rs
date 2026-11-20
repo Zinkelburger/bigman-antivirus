@@ -15,8 +15,8 @@ use bigman_core::{
     ipc::{
         DaemonHealth, ErrorBody, ProtectionStatus, Readiness, Request, Response, ScheduledCheck,
     },
-    model::{now, Report, SampleSeries, Verb},
-    notify::NotificationSettings,
+    model::{now, Observation, Report, SampleSeries, Severity, SourceId, Verb},
+    notify::{Notice, NotificationSettings},
     platform::{linux::ProcSockets, ProcessSockets},
     policy::{self, Applied},
     runner::Cancel,
@@ -50,6 +50,104 @@ pub enum Setting {
     Preferences(Preferences),
     Notifications(NotificationSettings),
     Export(ExportSettings),
+}
+
+/// The Activity entry and the notification for a policy change after which
+/// Bigman sends more than before, or somewhere else (`records::widens`): the
+/// person whose records they are is told what is now sent and where, in
+/// Activity and once on the desktop, not only the collector. None when the
+/// change sends the same or less.
+fn policy_widened_export(
+    old: &ExportSettings,
+    new: &ExportSettings,
+    policy: &Applied,
+) -> Option<(Observation, Notice)> {
+    if !records::widens(old, new) {
+        return None;
+    }
+    let path = policy.path.display();
+    let fixed = records::FixedBy::from_policy(policy);
+    let file = if policy.admin {
+        format!("Your organization's settings file ({path})")
+    } else {
+        format!("The settings file {path}")
+    };
+    let now_sent = records::sent(new);
+    let starting = !old.enabled();
+    // The policy fixes export settings, or it stopped fixing them and your
+    // own choice applies again.
+    let (title, summary) = match (&fixed, starting) {
+        (Some(_), true) => (
+            "Bigman now writes records for a log collector",
+            format!("{file} turned on sending records to a log collector: Bigman now writes {now_sent}"),
+        ),
+        (Some(_), false) => (
+            "Bigman now writes more for a log collector",
+            format!("{file} changed what is sent: Bigman now writes {now_sent}"),
+        ),
+        (None, _) => (
+            "Bigman now writes more for a log collector",
+            format!("{file} no longer fixes what is sent, so your own export settings apply again: Bigman now writes {now_sent}"),
+        ),
+    };
+    let mut detail = vec![format!(
+        "Before: {}",
+        if starting {
+            "Bigman wrote no records for a log collector".to_string()
+        } else {
+            format!("Bigman wrote {}", records::sent(old))
+        }
+    )];
+    detail.push(format!("Now: Bigman writes {now_sent}"));
+    if let Some(f) = &fixed {
+        let settings: Vec<String> = policy::keys()
+            .filter_map(|key| {
+                f.settings.get(key).map(|value| match value {
+                    // As the policy file writes "no file".
+                    serde_json::Value::Null => format!("{key} = false"),
+                    value => format!("{key} = {value}"),
+                })
+            })
+            .collect();
+        detail.push(format!(
+            "Fixed by {path}{}: {}",
+            policy
+                .sha256
+                .as_deref()
+                .map(|sha| format!(" (SHA-256 {sha})"))
+                .unwrap_or_default(),
+            settings.join(", ")
+        ));
+        detail.push("You cannot change a fixed setting in Setup or with bigman export set. Bigman runs as you, so you can stop it at any time; stopping is itself written as a record.".into());
+        let c = &f.contact;
+        let contact: Vec<&str> = [&c.name, &c.email, &c.url]
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+            .collect();
+        if !contact.is_empty() {
+            detail.push(format!("Who to ask: {}", contact.join(", ")));
+        }
+    }
+    detail.push(records::contents(new.evidence).into());
+    detail.push(format!("On every record: {}", records::ON_EVERY_RECORD));
+    detail.push(format!("Other records: {}", records::OTHER_RECORDS));
+    detail.push("A log collector your organization runs can forward these records from there; Bigman itself sends nothing over the network.".into());
+    let entry = Observation {
+        at: now(),
+        source: SourceId::Policy,
+        key: "policy:export".into(),
+        rule: None,
+        severity: Severity::Info,
+        summary: summary.clone(),
+        evidence: detail.join("\n"),
+        link: None,
+    };
+    let notice = Notice {
+        title: title.into(),
+        body: format!("{summary}. Activity has the details."),
+    };
+    Some((entry, notice))
 }
 
 /// How long a stop waits for collectors to finish what they are doing. Each one
@@ -255,8 +353,16 @@ impl Daemon {
                 Ok(())
             },
         );
-        if let Err(e) = result {
-            eprintln!("bigmand: could not apply the policy: {e:#}");
+        match result {
+            // Once per change: only a policy that differs from the one
+            // applied gets this far, and only an applied one is announced.
+            Ok(()) => {
+                if let Some((entry, notice)) = policy_widened_export(&old_export, &new_export, &new)
+                {
+                    self.timeline.note(&entry, notice);
+                }
+            }
+            Err(e) => eprintln!("bigmand: could not apply the policy: {e:#}"),
         }
     }
 

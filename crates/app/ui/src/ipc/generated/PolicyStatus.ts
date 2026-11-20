@@ -37,6 +37,9 @@ locks: Record<string, unknown>, contact: Contact,
  */
 unknown: Array<string>, 
 /**
- * Keys whose value was refused; those settings stay the user's choice.
+ * Keys whose value was refused. Those settings stay the user's choice,
+ * except `export.evidence` and `export.min_severity`, which are then
+ * locked to `none` and `high` (they are in `locks` too) so that a
+ * mistyped value never sends more than was meant.
  */
 invalid: Array<Problem>, };

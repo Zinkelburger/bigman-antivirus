@@ -1580,7 +1580,7 @@ fn policy_body(s: &bigman_core::policy::PolicyStatus) -> String {
         ));
     }
     if !s.invalid.is_empty() {
-        out.push_str("Ignored, the value cannot be used (the setting stays the user's choice):\n");
+        out.push_str("Ignored, the value cannot be used (the setting stays the user's choice, unless its line says what applies instead):\n");
         for p in &s.invalid {
             out.push_str(&format!("  {}: {}\n", p.key, p.message));
         }
@@ -1679,13 +1679,59 @@ fn policy_status_text(s: &bigman_core::policy::PolicyStatus) -> String {
 fn export_status_text(s: &bigman_core::export::ExportStatus, now: u64) -> String {
     use bigman_core::export::EvidenceMode;
     let settings = &s.settings;
+    // Said first, on or off: these settings are an organization's, not yours.
+    let fixed = s.fixed_by.as_ref().map_or(String::new(), |f| {
+        let mut out = format!(
+            "\n{} fixes these export settings; they cannot be changed here:\n",
+            if f.managed {
+                format!("Your organization's settings file ({})", f.path.display())
+            } else {
+                format!(
+                    "The settings file {} (bigmand was started with --policy-path)",
+                    f.path.display()
+                )
+            }
+        );
+        for key in bigman_core::policy::keys().filter(|k| f.settings.contains_key(*k)) {
+            let value = match &f.settings[key] {
+                serde_json::Value::Null => "false (no file)".to_string(),
+                serde_json::Value::String(v) => format!("\"{v}\""),
+                v => v.to_string(),
+            };
+            let label = bigman_core::policy::label(key).unwrap_or_default();
+            out.push_str(&format!("  {key} = {value}   ({label})\n"));
+        }
+        let c = &f.contact;
+        let contact: Vec<&str> = [&c.name, &c.email, &c.url]
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+            .collect();
+        if !contact.is_empty() {
+            out.push_str(&format!("  Who to ask: {}\n", contact.join(" · ")));
+        }
+        out.push_str("  bigman policy status shows the whole file.\n");
+        out
+    });
     if s.sinks.is_empty() {
         return format!(
-            "Export is off: Bigman writes no records for a log collector.\nTurn it on with: bigman export set --journald on   (or --file default for {})\n",
-            s.default_file.display()
+            "Export is off: Bigman writes no records for a log collector.\n{}{fixed}",
+            if s.fixed_by.as_ref().is_some_and(|f| {
+                ["export.journald", "export.file"]
+                    .iter()
+                    .all(|k| f.settings.contains_key(*k))
+            }) {
+                String::new()
+            } else {
+                format!(
+                    "Turn it on with: bigman export set --journald on   (or --file default for {})\n",
+                    s.default_file.display()
+                )
+            }
         );
     }
     let mut out = String::from("Export is on.\n");
+    out.push_str(&fixed);
     for k in &s.sinks {
         let place = match k.name.as_str() {
             "journald" => "System journal",

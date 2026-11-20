@@ -222,7 +222,7 @@ Bigman reads the administrator's policy file, `/etc/bigman/policy.toml`, and rep
 | 117321 | 5 | `policy_changed` | The policy now locks less than before (`lowered`), including the file going away or becoming unusable. Expected when you changed the file; otherwise someone with root on the laptop did |
 | 117322 | 8 | `started`, `policy_changed` | A policy file is there but not in force: `policy_error` is `untrusted` (it or a folder above it is not owned by root, or is writable by group or others), `symlink`, `unreadable` or `invalid` (not TOML) |
 | 117323 | 8 | `started`, `policy_changed` | Bigman reads another policy file (`policy_path`), as it does when started to try a file; it then never counts as managed |
-| 117324 | 5 | `started`, `policy_changed` | Some values in the policy were refused (`policy_invalid`); those settings stay the user's choice |
+| 117324 | 5 | `started`, `policy_changed` | Some values in the policy were refused (`policy_invalid`); those settings stay the user's choice, except `export.evidence` and `export.min_severity`, which are held at `none` and `high` |
 | 117325 | 5 | `started`, `policy_changed` | The policy has keys this Bigman version does not know (`policy_unknown`), ignored |
 
 With `bigman_site_policy.xml` installed:
