@@ -87,12 +87,14 @@ fn the_program_says_whether_it_uses_stand_ins() {
             String::from_utf8_lossy(&o.stdout).trim().to_string(),
         )
     };
-    // The tests build this program without --release, so it honours the folder.
-    assert!(cfg!(debug_assertions));
-    assert_eq!(
-        ask(Some("/nonexistent/stand-ins")),
+    // Built without --release, as the tests are, it honours the folder; a
+    // release build (cargo test --release) must say that it does not.
+    let honoured = if cfg!(debug_assertions) {
         (Some(0), "/nonexistent/stand-ins".to_string())
-    );
+    } else {
+        (Some(1), String::new())
+    };
+    assert_eq!(ask(Some("/nonexistent/stand-ins")), honoured);
     assert_eq!(ask(None), (Some(1), String::new()));
     // With anything after it, it is not the question, and nothing answers 0.
     let o = Command::new(env!("CARGO_BIN_EXE_bigman-admin"))
