@@ -6,6 +6,18 @@
 # the number of failures (0: all passed). Not meant for a computer of your own:
 # it installs and removes packages, writes /etc and locks an account.
 set -uo pipefail
+# So it refuses to run anywhere else, before anything: as root it sets root's
+# password, writes a polkit rule, deletes /etc/bigman and installs and removes
+# packages, and it goes on after a command fails (no set -e: each check counts
+# its own failure). Podman marks a container with /run/.containerenv, Docker
+# with /.dockerenv, and systemd as PID 1 in one writes /run/systemd/container;
+# scripts/test-root-paths.sh mounts the packages at /dist. Exit status 125:
+# not a count of failed checks.
+if [[ ! -e /run/.containerenv && ! -e /.dockerenv && ! -e /run/systemd/container ]] ||
+  ! grep -q ' /dist ' /proc/self/mountinfo 2> /dev/null || [[ ! -f /dist/PKGBUILD ]]; then
+  echo 'REFUSED: this runs only inside a container that scripts/test-root-paths.sh started (no container marker, or no packages mounted at /dist). Nothing was run.' >&2
+  exit 125
+fi
 export LC_ALL=C.UTF-8 SYSTEMD_PAGER='' PAGER=cat
 failures=0
 pass() { echo "PASS: $*"; }
