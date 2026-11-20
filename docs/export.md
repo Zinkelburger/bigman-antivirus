@@ -6,7 +6,7 @@ For organizations whose log collector (a Wazuh agent, Fluent Bit, Vector, rsyslo
 
 ## Turning it on
 
-In the app: Setup > Sending records to a log collector. Each change opens a preview with the destinations, what records can contain and your newest Activity entry as it would be sent; nothing changes until you confirm, and the result offers Undo.
+In the app: Setup > What leaves this computer > Sending records to a log collector. Each change opens a preview with the destinations, what records can contain and your newest Activity entry as it would be sent; nothing changes until you confirm, and the result offers Undo.
 
 On the command line, `set` shows the same preview and changes nothing without `--apply`:
 
@@ -166,18 +166,18 @@ A sink's own failure reaches the other sink at once and that sink itself once it
 
 ### `item_closed` and `item_reopened`
 
-An *open item* is something Activity folds together (one `source` and `key`) with an entry rated Review or High that nobody has dealt with; the app counts these as entries to review. `item_closed` is written each time one is dealt with: by the verb its view has (Mark as known, Approve, Accept as baseline, Leave as it is, the hardening change, Quarantine of every flagged file), by Mark as reviewed, or by Bigman itself when what it was about no longer applies. `item_reopened` is written when that decision is taken back. Together they let an organization see what the person at the keyboard marked as known or reviewed, and when. Decisions made with the `bigman` command, or while bigmand was not running, are recorded when bigmand next reads Bigman's records (at start, or when the command tells it), with that time.
+An *open item* is something Activity folds together (one `source` and `key`) with an entry rated Review or High that nobody has dealt with; the app counts these as entries to review. `item_closed` is written each time one is dealt with: by the verb its view has (I recognise this for a running-system row, an AI skill's version or the startup files, Leave as it is, the hardening change, Quarantine of every flagged file), by Mark as reviewed, or by Bigman itself when what it was about no longer applies. `item_reopened` is written when that decision is taken back. Together they let an organization see what the person at the keyboard said they recognise or marked as reviewed, and when. Decisions made with the `bigman` command, or while bigmand was not running, are recorded when bigmand next reads Bigman's records (at start, or when the command tells it), with that time.
 
 | Field | Type | Meaning |
 |---|---|---|
 | `source` | string | The item's source, as in a timeline entry |
 | `key` | string | The item's key, as in its timeline entries |
-| `verb` | string | The decision. Closing: `mark_known`, `approve`, `accept_baseline`, `leave_as_is`, `harden`, `quarantine`, `looked` (Mark as reviewed: the person read it, not a judgement that it is harmless), `no_longer_applies` (Bigman: a later complete check of the same thing no longer finds it, or a hardening setting is now in place) and `seen` (Bigman, on upgrading: you had marked Activity as seen up to that entry before items were tracked). `carried_over` is reserved and never written by this version. Reopening: `take_back_mark`, `take_back_approval`, `restore_baseline`, `suggest_again`, `undo_hardening`, `restore`, `reopen` (Undo of Mark as reviewed) |
+| `verb` | string | The decision. Closing: `mark_known`, `approve` and `accept_baseline` (the app's I recognise this, for a running-system row, an AI skill's version and the startup files; the names are from before the app's wording changed and stay as they are), `leave_as_is`, `harden`, `quarantine`, `looked` (Mark as reviewed: the person read it, not a judgement that it is harmless), `no_longer_applies` (Bigman: a later complete check of the same thing no longer finds it, or a hardening setting is now in place) and `seen` (Bigman, on upgrading: you had marked Activity as seen up to that entry before items were tracked). `carried_over` is reserved and never written by this version. Reopening: `take_back_mark`, `take_back_approval` and `restore_baseline` (Take back of those three), `suggest_again`, `undo_hardening`, `restore`, `reopen` (Undo of Mark as reviewed) |
 | `by` | string | `user` when the person at the keyboard decided (the record's `user` is that account; only it can reach bigmand), `bigmand` for what Bigman closed itself. The same field and values as `settings_changed`'s `by`, which also has `policy` |
 | `through_event_id` | number | The newest entry (`event_id`) the closing covered; an entry after it opens the item again. For `item_reopened`, the newest entry that is open again |
 | `rule` | string | The rule of that entry, when it has one |
 | `severity` | string | That entry's rating, `review` or `high`. There is no `level`: a closing is not itself a finding, and its journal `PRIORITY` is 6 |
-| `summary` | string | `Closed by <account>, <decision>: <the entry's summary>` or `Reopened by <account>, <decision>: …`, with `Bigman` when `by` is `bigmand`; the decision is worded as Protect › Decisions words it (`marked as known`, `took back the mark`, …) |
+| `summary` | string | `Closed by <account>, <decision>: <the entry's summary>` or `Reopened by <account>, <decision>: …`, with `Bigman` when `by` is `bigmand`; the decision is worded as Activity › Decisions words it (`recognised`, `took back Recognised`, …) |
 
 They are queued like the other lifecycle records, so they have the same delivery: at least once, from when export was turned on (closings from before that are not sent), kept for 30 days while a sink is down. They follow `min_severity` as their entries do: with only High sent, closing or reopening an item rated Review writes no record.
 

@@ -202,13 +202,13 @@ An item is a Review or High finding in Bigman's Activity (one source and key) th
 
 | Rule | Level | Meaning |
 |---|---|---|
-| 117392 | 8 | The user closed a High item, for example marked it as known (`mark_known`), approved it, accepted it as the baseline, left it as it is, or marked it as reviewed (`looked`: they read it, which is not a judgement that it is harmless) |
+| 117392 | 8 | The user closed a High item, for example said they recognise it (`mark_known` for a running-system row, `approve` for an AI skill, `accept_baseline` for the startup files), left it as it is, or marked it as reviewed (`looked`: they read it, which is not a judgement that it is harmless) |
 | 117391 | 5 | The user closed a Review item, or one whose severity the record does not give |
 | 117393 | 3 | The user closed an item by doing what Bigman suggested: applied the hardening change (`harden`) or quarantined the flagged files (`quarantine`), whatever its severity |
 | 117390 | 3 | Bigman closed the item itself (`by` is `bigmand`): a later check no longer finds what it was about (`no_longer_applies`), or it was decided before items were tracked (`seen`, `carried_over`) |
 | 117395 | 3 | A closing was taken back; the item is open again |
 
-The descriptions say what the person did, from Bigman's own summary ("Closed by alice, marked as known: ..."), and nothing about why.
+The descriptions say what the person did, from Bigman's own summary ("Closed by alice, recognised: ..."), and nothing about why.
 
 There is no rule for many closings in a short time. Wazuh could count them per agent (frequency rules count events from the same agent unless `global_frequency` is set), but closings reach the manager in bursts that say nothing about how fast anyone acted: decisions made with the `bigman` command or while bigmand was not running are recorded together at its next start, a sink that was down sends its backlog at once, and the alert time is the arrival time. Each closing by the user already makes its own alert.
 

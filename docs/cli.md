@@ -20,18 +20,18 @@ bigman repo-check https://github.com/OWNER/take-home   # read it before you clon
 bigman try ./take-home                      # shell in a disposable container with a copy of it
 bigman try --offline --port 3000 ./take-home -- npm start
 bigman skills                                   # installed AI skills and plugins
-bigman skills --approve REPORT_ID 3             # approve item 3 of that report as you read it
+bigman skills --approve REPORT_ID 3             # say you recognise item 3 of that report, as you read it
 bigman check ~/Downloads/some-skill.zip         # a skill folder, SKILL.md, archive or OpenCode plugin
 bigman lockfile ./package-lock.json --against ./old/package-lock.json
 bigman package-sources
 bigman package-policy ./project                 # preview
 bigman package-policy ./project --apply
 bigman changes
-bigman changes --accept-baseline REVIEWED_REPORT_ID
+bigman changes --accept-baseline REVIEWED_REPORT_ID   # say you recognise the startup files it listed
 bigman running                                  # processes, modules and sockets, looked at two ways
 bigman running --rows                           # every row with its number, key and pinned details
-bigman running --known REPORT_ID 3              # mark row 3 as known, pinned to what it is now
-bigman running --forget KEY                     # take the mark back
+bigman running --known REPORT_ID 3              # say you recognise row 3, pinned to what it is now
+bigman running --forget KEY                     # take that back
 bigman stop-watch                               # your programs, and which Bigman will not stop
 bigman stop-watch PID                           # preview: what stopping it sends
 bigman stop-watch PID --apply                   # stop it and watch a minute for what starts it again
@@ -59,7 +59,7 @@ bigman policy check policy.toml         # validate a policy file exactly as bigm
 
 `bigman policy check FILE` reads a policy file the way `bigmand` does, including the test that it and every folder above it belong to root and cannot be written by group or others (skip that test with `--skip-ownership` for a file still in a repository), and prints what it would lock, the contact shown to employees and any ignored keys, in text or with `--json`. It exits 0 when the file would be in force with nothing ignored and 2 otherwise. `bigman policy status` asks `bigmand` what is in force and exits 1 when a file is there but not, or not wholly, in force; without `bigmand` it says what it would apply. The policy file and what it locks are in [organizations.md](organizations.md).
 
-Baseline acceptance rechecks the saved report’s inventory hash and refuses changes made since review.
+`bigman changes --accept-baseline` records that you recognise the startup files a report listed. It rechecks the saved report’s inventory hash and refuses if anything changed since you read it. The flags keep their names from before the app's wording changed: `--accept-baseline`, `skills --approve` and `running --known` are what the app calls **I recognise this**, and `skills --revoke` and `running --forget` are its **Take back**.
 
 Report-producing commands return **0** when there are no review/high findings and no errors, **1** for review/high findings, and **2** for errors/incomplete coverage. Informational findings alone do not cause exit 1. `--json` formats reports and inventories; administrative status messages remain text. Piped input is inspection, never execution.
 

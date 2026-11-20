@@ -112,4 +112,4 @@ bigman services --remove --apply
 systemctl --user status bigmand.service bigman-update.timer
 ```
 
-The monitor compares persistence snapshots every five minutes. Review the initial inventory and establish a baseline first. Existing state remains after disabling services.
+The monitor compares persistence snapshots every five minutes. Look through the first list of startup files and say you recognise it first. Existing state remains after disabling services.
