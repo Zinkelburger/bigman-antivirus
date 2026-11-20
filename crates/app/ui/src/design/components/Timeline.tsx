@@ -45,6 +45,15 @@ export function Timeline({ label, entries, now, onOpen, empty, height = 420 }: T
   });
   const current = Math.min(active, Math.max(0, entryIndexes.length - 1));
   const optionId = (rowIndex: number) => `${base}-${rowIndex}`;
+  // The frame ends on a whole row, so no entry's text is cut by its bottom edge
+  // before you scroll: the rows that fit in `height`, as measured (wrapped
+  // sentences included), plus the frame's two border pixels.
+  const total = virtual.getTotalSize();
+  const inner = height - 2;
+  const fit =
+    total <= inner
+      ? total
+      : virtual.measurementsCache.reduce((end, row) => (row.end <= inner ? Math.max(end, row.end) : end), 0) || inner;
 
   if (entries.length === 0) {
     return (
@@ -75,7 +84,7 @@ export function Timeline({ label, entries, now, onOpen, empty, height = 420 }: T
   };
 
   return (
-    <div ref={scroller} className="relative overflow-auto rounded-panel border border-rule bg-surface" style={{ maxHeight: height }}>
+    <div ref={scroller} className="relative overflow-auto rounded-panel border border-rule bg-surface" style={{ maxHeight: fit + 2 }}>
       <div
         role="listbox"
         aria-label={label}
