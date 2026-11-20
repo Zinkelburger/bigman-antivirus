@@ -918,6 +918,39 @@ url = "https://intranet.example/security"
         assert_eq!(all, known, "a new setting needs a policy key and a label");
     }
 
+    /// The packaged example names every lockable key: with each commented
+    /// key uncommented it parses with nothing unknown or refused and locks
+    /// exactly `keys()`.
+    #[test]
+    fn the_packaged_example_names_every_key() {
+        let example = include_str!("../../../packaging/policy.example.toml");
+        let text: String = example
+            .lines()
+            .map(|l| match l.strip_prefix("# ") {
+                Some(rest)
+                    if rest.split_once(" = ").is_some_and(|(k, _)| {
+                        !k.is_empty() && k.chars().all(|c| c.is_ascii_lowercase() || c == '_')
+                    }) =>
+                {
+                    rest
+                }
+                _ => l,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let p = parse(&text, &alice()).unwrap();
+        assert!(p.unknown.is_empty(), "{:?}", p.unknown);
+        assert!(p.invalid.is_empty(), "{:?}", p.invalid);
+        let mut locked: Vec<&str> = p.locks.keys().map(String::as_str).collect();
+        let mut all: Vec<&str> = keys().collect();
+        locked.sort();
+        all.sort();
+        assert_eq!(
+            locked, all,
+            "packaging/policy.example.toml must name every key"
+        );
+    }
+
     #[test]
     fn unknown_sections_and_keys_are_listed_and_the_rest_applies() {
         let p = parse(

@@ -42,6 +42,10 @@
 # ~/code or Downloads.
 # watch_projects = true
 
+# Download ClamAV's malware signatures once a day into Bigman's private folder
+# (public data; nothing is sent). Takes effect once ClamAV is installed.
+# update_signatures = true
+
 [notifications]
 # Desktop notification categories. Activity and the export keep every entry
 # whatever these say; they only choose what interrupts the employee.
