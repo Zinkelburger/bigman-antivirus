@@ -1,5 +1,5 @@
 import { screen, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { renderWithDaemon } from "@/test-utils";
 import { resetSlots } from "./traffic";
 import { TrafficPage } from "./TrafficPage";
@@ -63,17 +63,26 @@ describe("Traffic", () => {
   });
 
   it("moves through a list with the arrow keys from a single tab stop", async () => {
-    const { user } = renderWithDaemon(<TrafficPage />);
-    const first = await screen.findByRole("button", { name: /^firefox: / });
-    const list = first.closest("ul");
-    if (!list) throw new Error("list missing");
-    const rows = within(list).getAllByRole("button");
-    expect(rows.map((r) => r.tabIndex)).toEqual([0, -1, -1, -1, -1]);
-    first.focus();
-    await user.keyboard("{ArrowDown}{ArrowDown}");
-    expect(rows[2]).toHaveFocus();
-    await user.keyboard("{Home}");
-    expect(rows[0]).toHaveFocus();
+    // The fixture's traffic follows the clock and the page reloads it every few
+    // seconds, so on a slow run the ranking could reorder between the key
+    // presses and the check. Hold the clock still: every reload is then the
+    // same list, and the test is about the keys, not the clock.
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+    try {
+      const { user } = renderWithDaemon(<TrafficPage />);
+      const first = await screen.findByRole("button", { name: /^firefox: / });
+      const list = first.closest("ul");
+      if (!list) throw new Error("list missing");
+      const rows = within(list).getAllByRole("button");
+      expect(rows.map((r) => r.tabIndex)).toEqual([0, -1, -1, -1, -1]);
+      first.focus();
+      await user.keyboard("{ArrowDown}{ArrowDown}");
+      expect(rows[2]).toHaveFocus();
+      await user.keyboard("{Home}");
+      expect(rows[0]).toHaveFocus();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("lists every program in a table when there are more than the page shows", async () => {
