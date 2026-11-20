@@ -10,7 +10,7 @@ Bigman never deletes, moves or runs anything on its own, never uploads your file
 
 ## Install
 
-Download the package for your distribution from the [latest release](https://github.com/Zinkelburger/bigman-antivirus/releases/latest). Each one contains `bigman` (the CLI), `bigmand` (the background service that runs every check) and `bigman-app` (the desktop app), with an application-menu entry, plus `bigman-canary-helper`, which is used only if you turn on reader identification for canaries (it needs one of these system-wide packages, not a copy under `~/.local`); it sets nothing to start at login. Packages are built for x86-64 and tested on Ubuntu 22.04 and later, Debian 12 and later, Fedora 43 and later, and Arch.
+Download the package for your distribution from the [latest release](https://github.com/Zinkelburger/bigman-antivirus/releases/latest). Each one contains `bigman` (the CLI), `bigmand` (the background service that runs every check) and `bigman-app` (the desktop app), with an application-menu entry, plus `bigman-canary-helper`, which is used only if you turn on reader identification for canaries (it needs one of these system-wide packages, not a copy under `~/.local`); it sets nothing to start at login. Packages are built for x86-64 and tested on Ubuntu 22.04 and later, Debian 12 and later, Fedora 43 and later, and Arch. An administrator rolling Bigman out to many laptops can turn `bigmand` on for every account with one command; installing alone does not ([docs/organizations.md](docs/organizations.md#rolling-bigman-out)).
 
 ```sh
 sudo apt install ./bigman_VERSION_amd64.deb      # Debian, Ubuntu
@@ -58,7 +58,7 @@ The first three can be turned off in **Setup → Checks that run on their own**,
 
 On a desktop that shows tray icons (KDE Plasma, or GNOME with the AppIndicator extension), closing the window also leaves the app itself in the tray; clicking the tray icon, or opening Bigman again, brings the same window back, and a right click shows its menu. On other desktops, closing the window quits the app. `bigman-app --background` starts it in the tray without opening a window, which is what a login autostart entry should run.
 
-To stop it, click **Stop background checks…** in **Setup → Background checks** (Bigman quits too, since the open app would start it again), choose **Quit and stop background checks** from the tray menu, or run `bigman daemon stop`. It starts again the next time you open Bigman. The canary monitor stops with it. If you installed the background services, it also starts at your next login, and the daily ClamAV signature download keeps running; remove the services in **Setup → Background services** or with `bigman services --remove --apply`.
+To stop it, click **Stop background checks…** in **Setup → Background checks** (Bigman quits too, since the open app would start it again), choose **Quit and stop background checks** from the tray menu, or run `bigman daemon stop`. It starts again the next time you open Bigman. The canary monitor stops with it. If you installed the background services, it also starts at your next login, and the daily ClamAV signature download keeps running; remove the services in **Setup → Background services** or with `bigman services --remove --apply`. If an administrator turned it on for every account on the computer, it starts at your next login whatever you set, and Setup → Background services says so.
 
 ## What it checks
 

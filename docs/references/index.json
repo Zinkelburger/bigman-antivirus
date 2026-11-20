@@ -3100,6 +3100,21 @@
    ],
    "file": "docs/references/pages/docs.docker.com/reference-cli-docker-login-f8243a18.md"
   },
+  "https://docs.fedoraproject.org/en-US/packaging-guidelines/DefaultServices/": {
+   "file": "docs/references/pages/docs.fedoraproject.org/en-us-packaging-guidelines-defaultservices-50173843.md",
+   "cited_in": [
+    "docs/organizations.md"
+   ],
+   "wayback": "https://web.archive.org/web/20260608201100/https://docs.fedoraproject.org/en-US/packaging-guidelines/DefaultServices/",
+   "title": "Default Services",
+   "site": "Fedora Docs",
+   "captured": "2026-11-19T22:30:56Z",
+   "via": "wayback",
+   "source_url": "https://web.archive.org/web/20260608201100id_/https://docs.fedoraproject.org/en-US/packaging-guidelines/DefaultServices/",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "67531900d336a9380ef94e5e842620452051f09b7ff748b6c49f840cd11d78a8"
+  },
   "https://docs.fedoraproject.org/en-US/quick-docs/selinux-getting-started/": {
    "title": "Getting started with SELinux",
    "site": "Fedora Docs",
@@ -6961,6 +6976,18 @@
    ],
    "file": "docs/references/pages/manpages.debian.org/bookworm-apt-sources-list-5-en-html-71371469.md"
   },
+  "https://manpages.debian.org/bookworm/debhelper/dh_installsystemduser.1.en.html": {
+   "file": "docs/references/pages/manpages.debian.org/bookworm-debhelper-dh-installsystemduser-1-en-html-1c5bb4fd.md",
+   "cited_in": [
+    "docs/organizations.md"
+   ],
+   "title": "dh_installsystemduser(1) — debhelper — Debian bookworm — Debian Manpages",
+   "captured": "2026-11-19T22:29:43Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "7d70008143f91828c25d64d8258b275277ebe25be87cbec3dd3cb32587d3c7f8"
+  },
   "https://manpages.debian.org/bookworm/debsums/debsums.1.en.html": {
    "title": "debsums(1) — debsums — Debian bookworm — Debian Manpages",
    "captured": "2026-11-02T18:38:08Z",
@@ -7689,6 +7716,18 @@
     "docs/threats/02-supply-chain-packages.md"
    ],
    "file": "docs/references/pages/pytorch.org/blog-compromised-nightly-dependency-a2ce2fac.md"
+  },
+  "https://raw.githubusercontent.com/systemd/systemd/main/src/rpm/macros.systemd.in": {
+   "file": "docs/references/pages/raw.githubusercontent.com/systemd-systemd-main-src-rpm-macros-systemd-in-0a306e64.md",
+   "cited_in": [
+    "docs/organizations.md"
+   ],
+   "title": "",
+   "captured": "2026-11-19T22:31:58Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/plain",
+   "sha256": "36948030d4d8128995289178441440572096d7dfb16ca19043e147c5c827d3e3"
   },
   "https://redis.io/docs/latest/operate/oss_and_stack/management/security/": {
    "title": "Redis security",
@@ -8639,6 +8678,7 @@
    "sha256": "d411a81d3d74fffc7ba8048b01f5df6af1e45b478ac076b415f6faface5708d5",
    "wayback": "https://web.archive.org/web/20251029141539/https://specifications.freedesktop.org/autostart-spec/latest/",
    "cited_in": [
+    "docs/organizations.md",
     "docs/threats/04-host-integrity-and-hardening-audit.md"
    ],
    "file": "docs/references/pages/specifications.freedesktop.org/autostart-spec-latest-d7039a00.md"
@@ -9565,6 +9605,19 @@
    "http_status": 200,
    "content_type": "text/html",
    "sha256": "9f1e7a3de80b83092548dbf32d7afb3b7becd14dd099d4ea4b776ca122ce4492"
+  },
+  "https://wiki.archlinux.org/title/Systemd/User": {
+   "file": "docs/references/pages/wiki.archlinux.org/title-systemd-user-f8ec4dc6.md",
+   "cited_in": [
+    "docs/organizations.md"
+   ],
+   "wayback": "https://web.archive.org/web/20261109085409/https://wiki.archlinux.org/title/Systemd/User",
+   "title": "systemd/User - ArchWiki",
+   "captured": "2026-11-19T22:29:48Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "0d6811c3cfe88da1272e9e7945abb9bbb0286caaece1401b454aa6eb0ab31cf8"
   },
   "https://wiki.debian.org/DebianRepository/UseThirdParty": {
    "title": "DebianRepository/UseThirdParty - Debian Wiki",
@@ -10497,6 +10550,19 @@
    ],
    "file": "docs/references/pages/freedesktop.org/software-polkit-docs-latest-polkit-8-html-906733f8.md"
   },
+  "https://www.freedesktop.org/software/systemd/man/latest/journald.conf.html": {
+   "file": "docs/references/pages/freedesktop.org/software-systemd-man-latest-journald-conf-html-3447a783.md",
+   "cited_in": [
+    "docs/export.md"
+   ],
+   "wayback": "https://web.archive.org/web/20261019204845/https://www.freedesktop.org/software/systemd/man/latest/journald.conf.html",
+   "title": "journald.conf",
+   "captured": "2026-11-19T22:29:35Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "b4a9b53e3e53dc5384bfffeb777218ced4c91712b0222b71405146ab470bc340"
+  },
   "https://www.freedesktop.org/software/systemd/man/latest/loginctl.html": {
    "title": "loginctl",
    "captured": "2026-11-02T18:55:53Z",
@@ -10533,6 +10599,19 @@
    "http_status": 200,
    "content_type": "text/html",
    "sha256": "0dd0795be009c9ecaaf698cc276bd60adacb0271f6a8a3dea912149fd2dd00ac"
+  },
+  "https://www.freedesktop.org/software/systemd/man/latest/systemctl.html": {
+   "file": "docs/references/pages/freedesktop.org/software-systemd-man-latest-systemctl-html-4ca55974.md",
+   "cited_in": [
+    "docs/organizations.md"
+   ],
+   "wayback": "https://web.archive.org/web/20261028034216/https://www.freedesktop.org/software/systemd/man/latest/systemctl.html",
+   "title": "systemctl",
+   "captured": "2026-11-19T22:29:29Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "f95e4bc82edf115aa4736ec9c9871cb1fd7f8c4cbe1b9be4f7790ab02c000d6f"
   },
   "https://www.freedesktop.org/software/systemd/man/latest/systemd-analyze.html": {
    "title": "systemd-analyze",
@@ -10580,6 +10659,32 @@
    "http_status": 200,
    "content_type": "text/html",
    "sha256": "b0a421f46b066cee5733515ce2fa089c02168957146464ad8202050e2c355f84"
+  },
+  "https://www.freedesktop.org/software/systemd/man/latest/systemd.preset.html": {
+   "file": "docs/references/pages/freedesktop.org/software-systemd-man-latest-systemd-preset-html-be9b5ced.md",
+   "cited_in": [
+    "docs/organizations.md"
+   ],
+   "wayback": "https://web.archive.org/web/20260820144656/https://www.freedesktop.org/software/systemd/man/latest/systemd.preset.html",
+   "title": "systemd.preset",
+   "captured": "2026-11-19T22:29:31Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "4d3c66098464e92bd2acdeb3ce2508df95395d6ad2a92c0a04341495bacc3061"
+  },
+  "https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html": {
+   "file": "docs/references/pages/freedesktop.org/software-systemd-man-latest-systemd-unit-html-50e62880.md",
+   "cited_in": [
+    "docs/organizations.md"
+   ],
+   "wayback": "https://web.archive.org/web/20261107035212/https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html",
+   "title": "systemd.unit",
+   "captured": "2026-11-19T22:29:34Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "2f78df141d916d973fa189215799e8d26b67a3cf27fee2660a543e5abf3c5009"
   },
   "https://www.gamingonlinux.com/2024/04/flathub-now-prominently-notes-unverified-flatpak-apps": {
    "title": "Flathub now prominently notes unverified Flatpak apps",
