@@ -180,8 +180,10 @@ const places = (settings: ExportSettings) => [settings.journald ? "the system jo
 
 /**
  * Exactly what is written for a log collector while sending is on, one kind
- * of record to a line, and what never is. The same list is shown to someone
- * who turned sending on themselves and to an employee whose organization did.
+ * of record to a line, and what never is. It follows the exporter's own
+ * account (core's export preview: OTHER_RECORDS, ON_EVERY_RECORD,
+ * IN_EACH_HEARTBEAT, contents). The same list is shown to someone who turned
+ * sending on themselves and to an employee whose organization did.
  */
 function WhatIsSent({ settings }: { settings: ExportSettings }) {
   return (
@@ -190,23 +192,24 @@ function WhatIsSent({ settings }: { settings: ExportSettings }) {
         <li>
           {SENT[settings.min_severity].replace(/^./, (c) => c.toUpperCase())}
           {settings.evidence === "none"
-            ? ", without its evidence."
-            : ", with its evidence: the lines of scripts and files Bigman flagged, up to 8 KiB each."}{" "}
-          Entries can contain file paths, program names and command lines, network addresses and package names.
+            ? ", without its evidence. Its one-line summary can still contain file paths (and so user and project names), program names, network and web addresses and package names."
+            : ", with its evidence, up to 8 KiB each: file paths (and so user and project names), file hashes, program names and command lines, network and web addresses, package names, and the lines of scripts, launchers and configuration files Bigman flagged. Passwords, tokens and keys Bigman recognises are replaced by a marker first."}
         </li>
+        <li>What you decide about an entry that is sent: closing it or taking that back, with which choice, your account name and the entry&apos;s sentence.</li>
         <li>
-          What you decide about an entry rated that way: that you recognised it, left a suggestion as it is, marked it as reviewed, or took one of
-          those back, with your account name.
+          Each change to a setting or to your organization&apos;s policy: the setting, its old and new value, and whether you, the policy or Bigman
+          made it.
         </li>
-        <li>When Bigman starts and stops, and each change to these settings or to the ones your organization sets.</li>
+        <li>Bigman starting and stopping, with when and how it last stopped, and a check or a destination that stops or starts working.</li>
         <li>
-          A heartbeat {every(settings.heartbeat_secs)}: a short record saying Bigman is running, which checks are on and which settings file is in
-          force.
+          A heartbeat {every(settings.heartbeat_secs)}: that Bigman is running and for how long, which checks are on and working, these settings,
+          the newest entry&apos;s number, and which policy is in force.
         </li>
       </ul>
       <p className="m-0 text-ink-muted">
-        Every record names this computer and your account. Whole files and Bigman&apos;s reports are not sent. Records are written to{" "}
-        {places(settings)} on this computer, where a log collector picks them up; Bigman itself connects to nothing.
+        Every record carries this computer&apos;s hostname and an ID derived from its machine ID (never the machine ID itself), your account name
+        and user ID, Bigman&apos;s version, and a random ID for Bigman&apos;s data here. Whole files and Bigman&apos;s reports are not sent. Records
+        are written to {places(settings)} on this computer, where a log collector picks them up; Bigman itself connects to nothing.
       </p>
     </div>
   );
@@ -338,7 +341,7 @@ function ManagedSummary({ onDetails }: { onDetails: (() => void) | undefined }) 
           "bigmand was started with --policy-path, so it reads a test file instead of /etc/bigman/policy.toml and applies it as described here."
         ) : (
           `${m.org} manages Bigman on this computer. It decides ${plural(fixed, "setting")}, each shown in Settings with a lock, and ${
-            settings === undefined ? "may receive records from it" : sending ? `receives ${SENT[settings.min_severity]}, what you decide about them, and a heartbeat ${every(settings.heartbeat_secs)}` : "receives nothing from it"
+            settings === undefined ? "may receive records from it" : sending ? `receives ${SENT[settings.min_severity]}, what you decide about them, changes to settings, and a status record ${every(settings.heartbeat_secs)}` : "receives nothing from it"
           }. Everything else is yours to decide.`
         )}
       </p>

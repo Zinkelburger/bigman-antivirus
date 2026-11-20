@@ -3,6 +3,7 @@
 import {
   BellRing,
   Box,
+  Building2,
   Cpu,
   Download,
   Fence,
@@ -54,6 +55,7 @@ const SOURCE_LABEL: Partial<Record<SourceId, string>> = {
   skill: "AI skills",
   running: "Running system",
   hardening: "Hardening",
+  policy: "Organization",
 };
 
 const SOURCE_ICON: Partial<Record<SourceId, LucideIcon>> = {
@@ -75,6 +77,7 @@ const SOURCE_ICON: Partial<Record<SourceId, LucideIcon>> = {
   skill: Sparkles,
   running: Cpu,
   hardening: Fence,
+  policy: Building2,
 };
 
 export function sourceLabel(source: SourceId): string {

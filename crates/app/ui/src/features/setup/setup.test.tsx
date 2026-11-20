@@ -182,10 +182,13 @@ describe("Setup sending records", () => {
     // Not only entries and a heartbeat: decisions, starts and stops, and who and where, are said too.
     const sent = screen.getAllByRole("listitem").map((li) => li.textContent);
     expect(sent.some((t) => /^Every Activity entry, with its evidence/.test(t))).toBe(true);
-    expect(sent.some((t) => /^What you decide about an entry .* with your account name\.$/.test(t))).toBe(true);
-    expect(sent.some((t) => /^When Bigman starts and stops, and each change to these settings/.test(t))).toBe(true);
-    expect(sent.some((t) => /^A heartbeat every 5 minutes: a short record saying Bigman is running/.test(t))).toBe(true);
-    expect(screen.getByText(/^Every record names this computer and your account\. Whole files and Bigman's reports are not sent\./)).toBeInTheDocument();
+    expect(sent.some((t) => /Passwords, tokens and keys Bigman recognises are replaced by a marker first\.$/.test(t))).toBe(true);
+    expect(sent.some((t) => /^What you decide about an entry that is sent: .* your account name and the entry's sentence\.$/.test(t))).toBe(true);
+    expect(sent.some((t) => /^Each change to a setting or to your organization's policy: the setting, its old and new value/.test(t))).toBe(true);
+    expect(sent.some((t) => /^Bigman starting and stopping, .* a check or a destination that stops or starts working\.$/.test(t))).toBe(true);
+    expect(sent.some((t) => /^A heartbeat every 5 minutes: that Bigman is running and for how long/.test(t))).toBe(true);
+    expect(screen.getByText(/^Every record carries this computer's hostname and an ID derived from its machine ID \(never the machine ID itself\), your account name and user ID/)).toBeInTheDocument();
+    expect(screen.getByText(/Whole files and Bigman's reports are not sent\./)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Also write a file…" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Turn off…" })).toBeInTheDocument();
   });
@@ -217,7 +220,7 @@ describe("Setup when an organization manages Bigman", () => {
     const summary = await screen.findByRole("region", { name: "Managed by your organization" });
     // One plain statement first: who manages it, how much it decides, what it receives.
     expect(summary).toHaveTextContent(
-      "IT Security manages Bigman on this computer. It decides 5 settings, each shown in Settings with a lock, and receives every Activity entry, what you decide about them, and a heartbeat every 5 minutes. Everything else is yours to decide.",
+      "IT Security manages Bigman on this computer. It decides 5 settings, each shown in Settings with a lock, and receives every Activity entry, what you decide about them, changes to settings, and a status record every 5 minutes. Everything else is yours to decide.",
     );
     expect(summary).toHaveTextContent("Who to ask about these settings: IT Security · security@example.com · https://intranet.example/security.");
     expect(summary).toHaveTextContent("Bigman still runs as you, and you can stop it; your organization then sees that it stopped.");
@@ -230,9 +233,9 @@ describe("Setup when an organization manages Bigman", () => {
     const text = details.textContent;
     expect(text).toMatch(/Checks that run on their own: it keeps Check new downloads and Check for security updates on\./);
     expect(text).toMatch(/Notifications: it keeps Findings to review on\./);
-    expect(text).toMatch(/Every Activity entry, with its evidence: the lines of scripts and files Bigman flagged, up to 8 KiB each\./);
-    expect(text).toMatch(/What you decide about an entry rated that way/);
-    expect(text).toMatch(/Every record names this computer and your account\. Whole files and Bigman's reports are not sent\./);
+    expect(text).toMatch(/Every Activity entry, with its evidence, up to 8 KiB each: file paths \(and so user and project names\)/);
+    expect(text).toMatch(/What you decide about an entry that is sent/);
+    expect(text).toMatch(/Every record carries this computer's hostname .* Whole files and Bigman's reports are not sent\./);
     expect(text).toMatch(/Records are written to the system journal on this computer, where a log collector picks them up/);
     expect(text).toMatch(/Your organization decides sending to the system journal and whether evidence is included\./);
     // A line of the file Bigman cannot apply is named as it is written, with why, not folded into a sentence.
@@ -240,7 +243,7 @@ describe("Setup when an organization manages Bigman", () => {
     expect(text).toMatch(/You can stop it in Readiness; your organization then sees a last record saying it stopped/);
     expect(text).toMatch(/The settings come from \/etc\/bigman\/policy\.toml/);
     // The list of what is sent is said once on the page.
-    expect(screen.getAllByText(/^Every record names this computer/)).toHaveLength(1);
+    expect(screen.getAllByText(/^Every record carries this computer's hostname/)).toHaveLength(1);
     expect(screen.getByText("What is sent is listed above.")).toBeInTheDocument();
   });
 

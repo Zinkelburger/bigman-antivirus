@@ -117,6 +117,10 @@ export function exportPlan(current: ExportSettings, next: ExportSettings): Actio
       { label: "Entries sent", value: "All: Info, Review and High" },
       { label: "Evidence", value: next.evidence === "full" ? "Included, up to 8 KiB per entry" : "Left out" },
       { label: "Heartbeat", value: "Every 5 minutes" },
+      // As core's export preview words them (OTHER_RECORDS, ON_EVERY_RECORD, IN_EACH_HEARTBEAT).
+      { label: "In each heartbeat", value: "That Bigman is running and for how long, which checks are on, whether each check and destination is working, these export settings, the newest entry's number, and which policy is in force." },
+      { label: "Other records", value: "An entry that is sent being closed or reopened: by which account, with which choice, and the entry's sentence. A change to a setting or to your organization's policy: the setting, its old and new value (the export file's path among them) and whether you, the policy or Bigman made it. Bigman starting or stopping, with when and how it last stopped. A check or a destination that stops or starts working. A test record when you run bigman export test." },
+      { label: "On every record", value: "This computer's hostname and an ID derived from its machine ID (never the machine ID itself), your account name and user ID, Bigman's version, and a random ID for Bigman's data on this computer." },
     ],
     note: starting ? "Sending starts with the next entry; earlier Activity is not sent." : null,
     details_label: "Your newest Activity entry as it would be sent (one line of JSON, shown indented)",
