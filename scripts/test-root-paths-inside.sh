@@ -733,6 +733,8 @@ touch /srv/decoys/alice/decoy && chown alice /srv/decoys/alice/decoy
 (sleep 3; cat /srv/decoys/alice/decoy) &
 event=$(as_user alice python3 /srv/client.py helper-watch /srv/decoys/alice/decoy 8)
 info "alice watches a decoy on tmpfs, root reads it: $(tr '\n' ' ' <<< "$event")"
+# A closed connection gives its slot back within the helper's 0.5 s poll.
+sleep 1
 limit5=$(as_user alice python3 /srv/client.py helper-hold 4)
 check "a fifth connection from one account is refused" grep -q 'Too many connections' <<< "$limit5"
 idle=$(as_user alice python3 /srv/client.py helper-idle)

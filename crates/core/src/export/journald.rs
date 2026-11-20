@@ -465,10 +465,12 @@ mod tests {
         for _ in 0..3 {
             receive(&server);
         }
-        assert!(
-            PACE * 2 <= 10_000,
-            "half of journald's default burst at most"
-        );
+        const {
+            assert!(
+                PACE * 2 <= 10_000,
+                "half of journald's default burst at most"
+            )
+        };
     }
 
     #[test]
