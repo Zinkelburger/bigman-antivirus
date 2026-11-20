@@ -25,6 +25,7 @@ that the undo, built from what the run reported it replaced, puts it back.
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -133,8 +134,15 @@ class Box:
         # (one drop-in for every service): rootless Podman cannot set those up,
         # and polkitd, systemd-resolved, firewalld and rpcbind fail to start
         # otherwise. Nothing of Bigman's is relaxed.
-        self.podman('run', '-d', '--name', self.name, '--hostname', self.name, '--systemd=always', '--cap-add', 'SYS_ADMIN', self.image)
-        self.sh('systemctl is-system-running --wait >/dev/null 2>&1; true')
+        # NET_ADMIN and NET_RAW, also only in the container's own namespaces,
+        # for firewalld, ufw and systemd-resolved.
+        self.podman('run', '-d', '--name', self.name, '--hostname', self.name, '--systemd=always',
+                    '--cap-add', 'SYS_ADMIN,NET_ADMIN,NET_RAW', self.image)
+        for _ in range(120):
+            state = self.sh('systemctl is-system-running --wait 2>/dev/null').stdout.strip()
+            if state in ('running', 'degraded'):
+                break
+            time.sleep(1)
         relax = '[Service]\\n' + ''.join(f'{k}=no\\n' for k in ['PrivateDevices', 'PrivateNetwork', 'PrivateTmp', 'ProtectControlGroups', 'ProtectHome', 'ProtectKernelModules', 'ProtectKernelLogs', 'ProtectKernelTunables', 'ProtectSystem', 'ProtectClock', 'ProtectHostname'])
         self.sh(f'mkdir -p /etc/systemd/system/service.d && printf "{relax}" > /etc/systemd/system/service.d/bigman-admintest.conf; systemctl daemon-reload; systemctl reset-failed; systemctl restart polkit', check=True)
         for src, dest, mode in [
@@ -336,17 +344,18 @@ class Box:
             p = self.podman('exec', '--user', 'alice', self.name, 'expect', '/tmp/auth.exp', password, *cmd, check=False)
             return p.returncode, p.stdout.replace('\r', '')
 
-        self.sh('systemctl enable --now cups-browsed')
-        code, text = auth('rootpw', 'pkexec', ADMIN, 'service-off.cups-browsed')
+        ssh = 'ssh.service' if self.distro == 'debian' else 'sshd.service'
+        self.sh(f'systemctl enable --now {ssh}')
+        code, text = auth('rootpw', 'pkexec', ADMIN, 'service-off.sshd')
         head = [l for l in text.split('\n') if l.strip()]
-        self.record('pkexec picks org.bigman.admin.service-off.cups-browsed and shows its message', 'AUTHENTICATING FOR org.bigman.admin.service-off.cups-browsed' in text and 'Bigman asks to turn off cups-browsed' in text, '\n'.join(head[:4]))
+        self.record('pkexec picks org.bigman.admin.service-off.sshd and shows its message', 'AUTHENTICATING FOR org.bigman.admin.service-off.sshd' in text and 'Bigman asks to turn off the SSH server' in text, '\n'.join(head[:4]))
         report = text[text.find('{"version"'):].split('\n')[0] if '{"version"' in text else ''
-        self.record('the approved run turned cups-browsed off', code == 0 and '"outcome":"done"' in report and self.unit_state('cups-browsed.service')[1] != 'active', f'exit {code}; {report[:200]}')
-        self.dialogs.append(('\n'.join(head[:4])))
-        code, text = auth('wrongpw', 'pkexec', ADMIN, 'service-on.cups-browsed', '--enable', 'cups-browsed.service')
-        self.record('a wrong password: pkexec exits 127 and nothing changes', code == 127 and self.unit_state('cups-browsed.service')[1] != 'active', f'exit {code}: {text.strip().splitlines()[-1] if text.strip() else ""}')
-        code, text = auth('rootpw', 'pkexec', ADMIN, 'service-on.cups-browsed', '--enable', 'cups-browsed.service')
-        self.record('the undo through pkexec turned it back on', code == 0 and self.unit_state('cups-browsed.service')[1] == 'active', f'exit {code}')
+        self.record('the approved run turned the SSH server off', code == 0 and '"outcome":"done"' in report and self.unit_state(ssh)[1] != 'active', f'exit {code}; {report[:200]}')
+        self.dialogs.append('\n'.join(head[:4]))
+        code, text = auth('wrongpw', 'pkexec', ADMIN, 'service-on.sshd', '--enable', ssh)
+        self.record('a wrong password: pkexec exits 127 and nothing changes', code == 127 and self.unit_state(ssh)[1] != 'active', f'exit {code}: {text.strip().splitlines()[-1] if text.strip() else ""}')
+        code, text = auth('rootpw', 'pkexec', ADMIN, 'service-on.sshd', '--enable', ssh)
+        self.record('the undo through pkexec turned it back on', code == 0 and self.unit_state(ssh)[1] == 'active', f'exit {code}')
         code, text = auth('rootpw', 'pkexec', ADMIN, 'zone-close', 'public', '1025-65535/tcp')
         line = next((l for l in text.split('\n') if 'Bigman asks to close' in l), '')
         self.record('zone-close: the message names the zone and ranges ($(command_line) expanded)', 'zone-close public 1025-65535/tcp' in line and '$(' not in line, line)
@@ -363,21 +372,26 @@ class Box:
 
     def cli(self):
         """The real caller: bigman's preview and apply, as alice, through pkexec."""
-        self.sh('systemctl enable --now cups-browsed')
-        p = self.sh('bigman harden harden.service.cups_browsed', user='alice')
+        ssh = 'ssh.service' if self.distro == 'debian' else 'sshd.service'
+        self.sh(f'systemctl enable --now {ssh}')
+        p = self.sh('bigman harden harden.sshd', user='alice')
         preview = p.stdout
-        ok = all(s in preview for s in ['Password prompt: Bigman asks to turn off cups-browsed', 'Polkit action: org.bigman.admin.service-off.cups-browsed', f'{ADMIN} service-off.cups-browsed --expect=', 'systemctl disable --now cups-browsed.service'])
+        ok = all(s in preview for s in ['Password prompt: Bigman asks to turn off the SSH server', 'Polkit action: org.bigman.admin.service-off.sshd', f'{ADMIN} service-off.sshd --expect=', f'systemctl disable --now {ssh}'])
         self.record('bigman harden preview shows the action, the message, the helper command and its steps', ok, preview[-700:] or p.stderr[-300:])
-        p = self.podman('exec', '--user', 'alice', self.name, 'expect', '/tmp/auth.exp', 'rootpw', 'bigman', 'harden', 'harden.service.cups_browsed', '--apply', check=False)
-        self.record('bigman harden --apply through pkexec and the entry point', p.returncode == 0 and 'new setting is in place' in p.stdout and self.unit_state('cups-browsed.service')[1] != 'active', p.stdout.replace('\r', '')[-400:])
-        p = self.podman('exec', '--user', 'alice', self.name, 'expect', '/tmp/auth.exp', 'rootpw', 'bigman', 'harden', 'harden.service.cups_browsed', '--undo', check=False)
-        self.record('bigman harden --undo through pkexec and the entry point', p.returncode == 0 and 'Put back' in p.stdout and self.unit_state('cups-browsed.service')[1] == 'active', p.stdout.replace('\r', '')[-400:])
+        p = self.podman('exec', '--user', 'alice', self.name, 'expect', '/tmp/auth.exp', 'rootpw', 'bigman', 'harden', 'harden.sshd', '--apply', check=False)
+        self.record('bigman harden --apply through pkexec and the entry point', p.returncode == 0 and 'new setting is in place' in p.stdout and self.unit_state(ssh)[1] != 'active', p.stdout.replace('\r', '')[-400:])
+        p = self.podman('exec', '--user', 'alice', self.name, 'expect', '/tmp/auth.exp', 'rootpw', 'bigman', 'harden', 'harden.sshd', '--undo', check=False)
+        self.record('bigman harden --undo through pkexec and the entry point', p.returncode == 0 and 'Put back' in p.stdout and self.unit_state(ssh)[1] == 'active', p.stdout.replace('\r', '')[-400:])
 
     def run(self, target: Path):
         self.target = target
         self.dialogs: list[str] = []
-        self.start(target)
         try:
+            try:
+                self.start(target)
+            except Exception as e:
+                self.record('container start', False, f'{type(e).__name__}: {e}')
+                return
             for case in [self.refusals, self.services, self.firewall, self.sysctls, self.llmnr, self.groups, self.tool, self.hook, self.helper, self.polkit, self.cli]:
                 try:
                     case()
