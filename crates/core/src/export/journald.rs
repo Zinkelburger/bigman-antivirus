@@ -38,9 +38,19 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(2);
 /// systemd's own client asks for this much send buffer; the kernel caps it.
 const SNDBUF: libc::c_int = 8 * 1024 * 1024;
 
-/// journald's socket. `BIGMAN_JOURNAL_SOCKET` points tests at a fake one.
+/// Points tests at a socket they bind instead of journald's. Read by debug
+/// builds only, like BIGMAN_TEST_STAND_INS: nothing in a person's environment
+/// can send a release build's records somewhere other than the journal.
+pub const TEST_SOCKET: &str = "BIGMAN_JOURNAL_SOCKET";
+
+/// journald's socket (in a debug build, the one `TEST_SOCKET` names).
 pub fn socket_path() -> PathBuf {
-    std::env::var_os("BIGMAN_JOURNAL_SOCKET")
+    socket_path_for(cfg!(debug_assertions), std::env::var_os(TEST_SOCKET))
+}
+
+fn socket_path_for(debug_build: bool, test_socket: Option<std::ffi::OsString>) -> PathBuf {
+    test_socket
+        .filter(|_| debug_build)
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(SOCKET))
 }
@@ -234,6 +244,18 @@ impl Sink for Journald {
         }
         Some(self.pace.saturating_sub(self.recent.len()))
     }
+}
+
+#[cfg(test)]
+#[test]
+fn only_a_debug_build_takes_another_socket() {
+    let named = Some(std::ffi::OsString::from("/run/user/1000/fake.sock"));
+    assert_eq!(
+        socket_path_for(true, named.clone()),
+        Path::new("/run/user/1000/fake.sock")
+    );
+    assert_eq!(socket_path_for(false, named), Path::new(SOCKET));
+    assert_eq!(socket_path_for(true, None), Path::new(SOCKET));
 }
 
 /// Test support: reads journald's format back into fields.
