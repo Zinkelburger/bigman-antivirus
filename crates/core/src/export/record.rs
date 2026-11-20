@@ -151,7 +151,9 @@ pub struct Record {
     /// Policy keys this version does not know, ignored.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub policy_unknown: Option<Vec<String>>,
-    /// Policy keys whose value was refused; those settings stay the user's.
+    /// Policy keys whose value was refused. Those settings stay the user's,
+    /// except `export.evidence` and `export.min_severity`, held at `none`
+    /// and `high` (`policy::parse`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub policy_invalid: Option<Vec<String>>,
     /// The policy file read, when it is not /etc/bigman/policy.toml.
