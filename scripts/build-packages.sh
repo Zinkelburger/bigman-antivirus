@@ -50,6 +50,10 @@ install -Dm755 -t "$dir/bin" "$target/release/bigman" "$target/release/bigmand" 
 install -Dm644 packaging/linux/bigman-app.desktop "$dir/share/applications/bigman-app.desktop"
 # For the Arch package: the helper's unit and the scripts its bigman-bin.install runs.
 install -Dm644 packaging/linux/bigman-canary-helper.service "$dir/lib/systemd/system/bigman-canary-helper.service"
+# The user units an administrator can turn on for every account, installed disabled.
+install -Dm644 -t "$dir/lib/systemd/user" packaging/linux/user/bigmand.service \
+  packaging/linux/user/bigman-update.service packaging/linux/user/bigman-update.timer
+install -Dm644 packaging/linux/user/90-bigman.preset "$dir/lib/systemd/user-preset/90-bigman.preset"
 install -Dm755 -t "$dir/lib/bigman" packaging/linux/postinst packaging/linux/prerm
 icons=crates/app/src-tauri/icons
 for pair in 32x32:32x32.png 128x128:128x128.png 256x256:128x128@2x.png 512x512:icon.png; do
@@ -58,7 +62,7 @@ done
 install -Dm755 packaging/tarball/install.sh "$dir/install.sh"
 install -Dm644 LICENSE "$dir/LICENSE"
 install -Dm644 README.md "$dir/README.md"
-install -Dm644 packaging/policy.example.toml "$dir/share/doc/bigman/policy.example.toml"
+install -Dm644 -t "$dir/share/doc/bigman" packaging/policy.example.toml packaging/linux/bigman-app-autostart.desktop
 tar --sort=name --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner \
   -C "$tree" -cf - "bigman-$version" | gzip -9n > "dist/$name.tar.gz"
 

@@ -1,0 +1,12 @@
+# Bigman's user units stay off unless someone turns them on: the account
+# itself (Setup > Background services), or an administrator for every account,
+# with  systemctl --global enable bigmand.service bigman-update.timer  or with
+# a preset file of their own that sorts before this one, for example
+# /etc/systemd/user-preset/50-bigman.preset containing
+#   enable bigmand.service
+#   enable bigman-update.timer
+# The package applies presets once, when it is first installed, so such a file
+# placed before installing turns them on for every account. See
+# docs/organizations.md.
+disable bigmand.service
+disable bigman-update.timer

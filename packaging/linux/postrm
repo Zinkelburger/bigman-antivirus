@@ -1,0 +1,11 @@
+#!/bin/sh
+# Bigman package, after removal (not after an upgrade): Debian postrm ("remove",
+# "purge"), RPM %postun (0). The .rpm does not own its folders under
+# /usr/share, so rpm leaves them behind empty; dpkg and pacman remove their own.
+set -e
+case "$1" in
+  remove | purge | 0) ;;
+  *) exit 0 ;;
+esac
+rmdir /usr/share/doc/bigman /usr/share/licenses/bigman 2> /dev/null || true
+exit 0

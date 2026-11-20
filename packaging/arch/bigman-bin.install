@@ -1,10 +1,12 @@
-# The same scripts the .deb and .rpm run; see the comments in each.
+# The same scripts the .deb and .rpm run; see the comments in each. pacman
+# passes the new version, and when upgrading the old one second; postinst
+# takes "configure" and, when upgrading, the old version, as dpkg passes them.
 post_install() {
   sh /usr/lib/bigman/postinst configure
 }
 
 post_upgrade() {
-  sh /usr/lib/bigman/postinst configure
+  sh /usr/lib/bigman/postinst configure "$2"
 }
 
 pre_remove() {

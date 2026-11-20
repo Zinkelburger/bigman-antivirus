@@ -22,6 +22,10 @@ package() {
   cd "bigman-$pkgver"
   install -Dm755 -t "$pkgdir/usr/bin" bin/bigman bin/bigmand bin/bigman-app bin/bigman-canary-helper
   install -Dm644 -t "$pkgdir/usr/lib/systemd/system" lib/systemd/system/bigman-canary-helper.service
+  # Disabled user units an administrator can turn on for every account.
+  install -Dm644 -t "$pkgdir/usr/lib/systemd/user" lib/systemd/user/bigmand.service \
+    lib/systemd/user/bigman-update.service lib/systemd/user/bigman-update.timer
+  install -Dm644 -t "$pkgdir/usr/lib/systemd/user-preset" lib/systemd/user-preset/90-bigman.preset
   install -Dm755 -t "$pkgdir/usr/lib/bigman" lib/bigman/postinst lib/bigman/prerm
   install -Dm644 -t "$pkgdir/usr/share/applications" share/applications/bigman-app.desktop
   for icon in share/icons/hicolor/*/apps/bigman-app.png; do
@@ -29,5 +33,6 @@ package() {
   done
   install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE
   # An example for administrators; never installed as /etc/bigman/policy.toml.
-  install -Dm644 -t "$pkgdir/usr/share/doc/bigman" share/doc/bigman/policy.example.toml
+  install -Dm644 -t "$pkgdir/usr/share/doc/bigman" share/doc/bigman/policy.example.toml \
+    share/doc/bigman/bigman-app-autostart.desktop
 }

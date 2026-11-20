@@ -1,0 +1,14 @@
+# Bigman's private ClamAV signature download, started daily by
+# bigman-update.timer. Installed disabled, like bigmand.service.
+[Unit]
+Description=Bigman ClamAV signature update
+Documentation=https://github.com/Zinkelburger/bigman-antivirus/blob/main/docs/organizations.md
+# Skipped, rather than failed, on a computer without ClamAV.
+ConditionFileIsExecutable=/usr/bin/freshclam
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/bigman update
+NoNewPrivileges=yes
+UMask=0077
+LimitCORE=0

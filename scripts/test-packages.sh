@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Installs a built package inside a fresh distribution container and checks that the
-# programs run. Run as root in the container, from the repository root, after
-# scripts/build-packages.sh:
+# programs run (scripts/test-root-paths.sh goes further, with systemd and real root).
+# Run as root in the container, from the repository root, after scripts/build-packages.sh:
 #   podman run --rm -v "$PWD:/src:ro" -w /src fedora:44 scripts/test-packages.sh
 # Picks the .deb (apt), the .rpm (dnf) or the PKGBUILD (pacman, built with makepkg
 # from the local tarball) by which package manager the container has.
@@ -44,6 +44,13 @@ unit=/usr/lib/systemd/system/bigman-canary-helper.service
 grep -qx 'ExecStart=/usr/bin/bigman-canary-helper' "$unit" || fail "$unit is missing or runs another program"
 # Installed disabled: nothing runs as root until reader identification is turned on.
 [[ ! -e /etc/systemd/system/multi-user.target.wants/bigman-canary-helper.service ]] || fail 'the helper was enabled at install'
+# The user units an administrator can turn on for every account, also disabled.
+for unit in bigmand.service bigman-update.service bigman-update.timer; do
+  [[ -f /usr/lib/systemd/user/$unit ]] || fail "/usr/lib/systemd/user/$unit is missing"
+done
+grep -qx 'ExecStart=/usr/bin/bigmand' /usr/lib/systemd/user/bigmand.service || fail 'bigmand.service runs another program'
+[[ ! -e /etc/systemd/user/default.target.wants/bigmand.service ]] || fail 'bigmand.service was enabled for every account at install'
+[[ ! -e /etc/xdg/autostart/bigman-app.desktop ]] || fail 'installing added an autostart entry'
 bigman --version | grep -qF "$version" || fail "bigman --version does not say $version"
 bigmand --version | grep -qF "$version" || fail "bigmand --version does not say $version"
 # Every library the desktop app links must come with the package's dependencies.
@@ -82,5 +89,6 @@ else
   pacman -R --noconfirm bigman-bin >/dev/null
 fi
 [[ ! -e /usr/bin/bigman ]] || fail 'removing the package left /usr/bin/bigman'
+[[ ! -e /usr/lib/systemd/user/bigmand.service ]] || fail 'removing the package left bigmand.service'
 [[ ! -e $hook ]] || fail "removing the package left $hook, which calls the removed /usr/bin/bigman"
 echo "PASS: bigman $version installs, runs and uninstalls cleanly on $(. /etc/os-release && echo "$PRETTY_NAME")"

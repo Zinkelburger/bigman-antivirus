@@ -1,0 +1,15 @@
+# An example, not installed as an autostart entry by any package: start
+# Bigman's tray icon at login, without opening a window. An administrator who
+# wants that for every account copies this file to
+#   /etc/xdg/autostart/bigman-app.desktop
+# An account turns it off by putting a file of the same name with Hidden=true
+# in ~/.config/autostart (what desktops' startup-applications settings do).
+# See docs/organizations.md.
+[Desktop Entry]
+Type=Application
+Name=Bigman
+Comment=Bigman's tray icon, without opening a window
+Exec=/usr/bin/bigman-app --background
+Icon=bigman-app
+Terminal=false
+NoDisplay=true
