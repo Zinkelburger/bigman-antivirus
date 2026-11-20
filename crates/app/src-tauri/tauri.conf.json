@@ -47,13 +47,19 @@
           "/usr/libexec/bigman/bigman-admin": "bundle-bin/bigman-admin",
           "/usr/share/polkit-1/actions/org.bigman.admin.policy": "../../../packaging/linux/org.bigman.admin.policy",
           "/usr/lib/systemd/system/bigman-canary-helper.service": "../../../packaging/linux/bigman-canary-helper.service",
+          "/usr/lib/systemd/user/bigmand.service": "../../../packaging/linux/user/bigmand.service",
+          "/usr/lib/systemd/user/bigman-update.service": "../../../packaging/linux/user/bigman-update.service",
+          "/usr/lib/systemd/user/bigman-update.timer": "../../../packaging/linux/user/bigman-update.timer",
+          "/usr/lib/systemd/user-preset/90-bigman.preset": "../../../packaging/linux/user/90-bigman.preset",
           "/usr/share/applications/bigman-app.desktop": "../../../packaging/linux/bigman-app.desktop",
           "/usr/share/icons/hicolor/256x256/apps/bigman-app.png": "icons/128x128@2x.png",
           "/usr/share/doc/bigman/copyright": "../../../LICENSE",
-          "/usr/share/doc/bigman/policy.example.toml": "../../../packaging/policy.example.toml"
+          "/usr/share/doc/bigman/policy.example.toml": "../../../packaging/policy.example.toml",
+          "/usr/share/doc/bigman/bigman-app-autostart.desktop": "../../../packaging/linux/bigman-app-autostart.desktop"
         },
         "postInstallScript": "../../../packaging/linux/postinst",
-        "preRemoveScript": "../../../packaging/linux/prerm"
+        "preRemoveScript": "../../../packaging/linux/prerm",
+        "postRemoveScript": "../../../packaging/linux/postrm"
       },
       "rpm": {
         "desktopTemplate": "../../../packaging/linux/bigman-hidden.desktop",
@@ -64,13 +70,19 @@
           "/usr/libexec/bigman/bigman-admin": "bundle-bin/bigman-admin",
           "/usr/share/polkit-1/actions/org.bigman.admin.policy": "../../../packaging/linux/org.bigman.admin.policy",
           "/usr/lib/systemd/system/bigman-canary-helper.service": "../../../packaging/linux/bigman-canary-helper.service",
+          "/usr/lib/systemd/user/bigmand.service": "../../../packaging/linux/user/bigmand.service",
+          "/usr/lib/systemd/user/bigman-update.service": "../../../packaging/linux/user/bigman-update.service",
+          "/usr/lib/systemd/user/bigman-update.timer": "../../../packaging/linux/user/bigman-update.timer",
+          "/usr/lib/systemd/user-preset/90-bigman.preset": "../../../packaging/linux/user/90-bigman.preset",
           "/usr/share/applications/bigman-app.desktop": "../../../packaging/linux/bigman-app.desktop",
           "/usr/share/icons/hicolor/256x256/apps/bigman-app.png": "icons/128x128@2x.png",
           "/usr/share/licenses/bigman/LICENSE": "../../../LICENSE",
-          "/usr/share/doc/bigman/policy.example.toml": "../../../packaging/policy.example.toml"
+          "/usr/share/doc/bigman/policy.example.toml": "../../../packaging/policy.example.toml",
+          "/usr/share/doc/bigman/bigman-app-autostart.desktop": "../../../packaging/linux/bigman-app-autostart.desktop"
         },
         "postInstallScript": "../../../packaging/linux/postinst",
-        "preRemoveScript": "../../../packaging/linux/prerm"
+        "preRemoveScript": "../../../packaging/linux/prerm",
+        "postRemoveScript": "../../../packaging/linux/postrm"
       }
     }
   }

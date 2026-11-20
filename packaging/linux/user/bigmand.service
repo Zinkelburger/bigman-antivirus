@@ -1,0 +1,29 @@
+# bigmand, Bigman's background checks, for the account that logs in. The
+# package installs this unit disabled: installing it starts nothing at login.
+# It starts at login once the account turns on Setup > Background services, or
+# once an administrator turns it on for every account:
+#   systemctl --global enable bigmand.service
+# A unit of the same name in ~/.config/systemd/user, which Setup writes for a
+# Bigman that is not this package's, is used instead of this one.
+# See docs/organizations.md.
+#
+# No sandboxing settings: bigmand runs pkexec for the changes its user
+# approves, and in a user unit each sandboxing setting either implies
+# NoNewPrivileges= or needs a user namespace, and pkexec refuses to run under
+# both ("pkexec must be setuid root"). scripts/test-root-paths.sh checks that.
+[Unit]
+Description=Bigman background checks
+Documentation=https://github.com/Zinkelburger/bigman-antivirus/blob/main/docs/organizations.md
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/bigmand
+Restart=on-failure
+RestartSec=10
+# What bigmand creates is its user's alone, and a crash leaves no core file
+# with what it was reading.
+UMask=0077
+LimitCORE=0
+
+[Install]
+WantedBy=default.target

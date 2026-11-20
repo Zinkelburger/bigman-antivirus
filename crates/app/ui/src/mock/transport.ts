@@ -27,6 +27,7 @@ import {
   type Attention,
   type OpenItem,
   type PastDecision,
+  type LoginServices,
   type Readiness,
   type SignatureState,
   type ToolGroup,
@@ -372,14 +373,22 @@ class MockDaemon {
     return this.reports.find((r) => r.kind === kind);
   }
 
+  /** Who starts bigmand at login: a managed computer's administrator for every account, else you once the services are installed. */
+  login(base: LoginServices): LoginServices {
+    if (this.scenario.startsWith("managed")) return { ...base, daemon: "everyone", update: "off" };
+    return { ...base, daemon: this.services ? "you" : "off", update: this.services ? "you" : "off" };
+  }
+
   readiness(): Readiness {
     const prefs = this.effectivePreferences();
     const empty = this.scenario === "empty";
     const sources = [...sourceStatuses(this.scenario, prefs), ...exportSources(this.effectiveExport(), this.exportFailing)];
     const check = (name: string, last: number | null | undefined, every: number, off = false) => ({ name, last: last ?? null, every, off });
+    const login = this.login((statusScenarios[this.scenario] ?? statusScenarios.findings)?.login ?? { daemon: "off", update: "off", packaged: true, own_units: false });
     return {
       checked_at: now(),
-      services: this.services,
+      services: login.daemon !== "off",
+      login,
       clamav: this.toolGroups().some((g) => g.id === "clamav" && g.installed),
       signatures: this.signatures,
       baseline: this.baseline,
@@ -726,7 +735,10 @@ class MockDaemon {
       case "status": {
         const value = statusScenarios[this.scenario] ?? statusScenarios.findings;
         if (!value) throw new Error("missing fixture");
-        return { type: "status", value: { ...value, services: this.services, signatures: this.signatures, tools: value.tools.map((t) => (t.name === "clamscan" || t.name === "freshclam") && this.installed.has("clamav") ? { ...t, available: true } : t), monitor: this.monitor ? value.monitor : null, monitor_expected: this.canaries.length > 0 && (this.monitor || value.monitor_expected), receipt_hook: this.hook ? "/etc/dnf/libdnf5-plugins/actions.d/bigman-preview.actions" : null } };
+        // Who starts bigmand at login: a managed computer's administrator for every
+        // account, else you once you install the services.
+        const login = this.login(value.login);
+        return { type: "status", value: { ...value, login, services: login.daemon !== "off", signatures: this.signatures, tools: value.tools.map((t) => (t.name === "clamscan" || t.name === "freshclam") && this.installed.has("clamav") ? { ...t, available: true } : t), monitor: this.monitor ? value.monitor : null, monitor_expected: this.canaries.length > 0 && (this.monitor || value.monitor_expected), receipt_hook: this.hook ? "/etc/dnf/libdnf5-plugins/actions.d/bigman-preview.actions" : null } };
       }
       case "doctor": return r(await this.check(token, 1_200, checkup, "Security checkup", "Local Linux workstation"));
       case "hardening": await sleep(400 * this.speed); return { type: "hardening", value: this.hardening.review() };

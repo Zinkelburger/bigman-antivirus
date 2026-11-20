@@ -50,6 +50,25 @@ describe("Setup on a build without the Bigman package", () => {
   });
 });
 
+describe("Setup: who starts bigmand at login", () => {
+  it("on a managed computer, says the administrator starts it for everyone and offers no button", async () => {
+    renderWithDaemon(<SetupPage />, "managed");
+    const item = (await screen.findByText("Bigman starts when you log in")).closest("li");
+    if (!item) throw new Error("login item missing");
+    expect(await within(item).findByText(/administrator starts background checks.* for every account/)).toBeInTheDocument();
+    expect(within(item).queryByRole("button", { name: /services/ })).not.toBeInTheDocument();
+    expect(within(item).getByText(/never downloads twice in a day/)).toBeInTheDocument();
+  });
+
+  it("otherwise offers to install the services, which turn on the package's units", async () => {
+    renderWithDaemon(<SetupPage />);
+    const item = (await screen.findByText("Bigman starts when you log in")).closest("li");
+    if (!item) throw new Error("login item missing");
+    expect(await within(item).findByText(/^Off: background checks start when you first open Bigman/)).toBeInTheDocument();
+    expect(within(item).getByRole("button", { name: "Install services…" })).toBeInTheDocument();
+  });
+});
+
 describe("Setup notifications", () => {
   it("keeps findings on by default and saves a category change", async () => {
     const { user } = renderWithDaemon(<SetupPage />);

@@ -1,19 +1,48 @@
 #!/bin/sh
-# Bigman package, after install or upgrade: Debian postinst ("configure"),
-# RPM %post (1 or 2), Arch post_install and post_upgrade (bigman-bin.install).
+# Bigman package, after install or upgrade: Debian postinst ("configure", with
+# the previous version when upgrading), RPM %post (1 to install, 2 or more to
+# upgrade), Arch post_install and post_upgrade (bigman-bin.install, which
+# passes "configure" and, when upgrading, the previous version).
 #
-# If reader identification is on, the helper restarts so the new program runs.
-# Older Bigman versions set the helper up as a copy in /usr/local/libexec/bigman
-# with a unit in /etc/systemd/system, which would keep running the old copy and
-# hide the packaged unit: that is moved onto the packaged unit, kept on if it
-# was on. Nothing is started that was not running.
+# User units (bigmand.service, bigman-update.timer in /usr/lib/systemd/user):
+# on the first install, presets are applied to them once, as Fedora's
+# guidelines ask for user units. The package's own preset (90-bigman.preset)
+# says disable, so nothing starts at login unless an administrator's preset
+# that sorts first says enable. Running user managers then reload, so they see
+# the units. On an upgrade, each running bigmand.service that runs
+# /usr/bin/bigmand restarts, so the new program runs.
+#
+# Canary helper: if reader identification is on, the helper restarts so the
+# new program runs. Older Bigman versions set the helper up as a copy in
+# /usr/local/libexec/bigman with a unit in /etc/systemd/system, which would
+# keep running the old copy and hide the packaged unit: that is moved onto the
+# packaged unit, kept on if it was on. Nothing is started that was not running.
 set -e
 case "$1" in
-  configure | [1-9]*) ;;
+  configure) if [ -z "$2" ]; then first=yes; else first=no; fi ;;
+  1) first=yes ;;
+  [2-9] | [1-9][0-9]*) first=no ;;
   *) exit 0 ;;
 esac
+if [ "$first" = yes ]; then
+  # Files only: this works without a running systemd too.
+  systemctl --global preset bigmand.service bigman-update.timer > /dev/null 2>&1 || true
+fi
 # Without a running systemd (a container, an image build) there is nothing to restart.
 [ -d /run/systemd/system ] || exit 0
+
+# Each account's running user manager, by UID.
+for uid in $(systemctl list-units 'user@*.service' --no-legend --plain 2> /dev/null |
+  sed -n 's/^user@\([0-9][0-9]*\)\.service .*/\1/p'); do
+  export SYSTEMD_BUS_TIMEOUT=15s
+  systemctl --user -M "$uid@" daemon-reload > /dev/null 2>&1 || continue
+  [ "$first" = no ] || continue
+  if systemctl --user -M "$uid@" show -p ExecStart --value bigmand.service 2> /dev/null |
+    grep -q 'path=/usr/bin/bigmand ;'; then
+    systemctl --user -M "$uid@" try-restart bigmand.service > /dev/null 2>&1 || true
+  fi
+done
+
 unit=bigman-canary-helper.service
 old_unit=/etc/systemd/system/$unit
 old_copy=/usr/local/libexec/bigman/bigman-canary-helper

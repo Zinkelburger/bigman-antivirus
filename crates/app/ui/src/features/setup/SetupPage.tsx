@@ -360,7 +360,7 @@ function Managed() {
 }
 
 /** Stops bigmand and quits, since the open app would start it again. */
-function StopChecks({ services }: { services: boolean }) {
+function StopChecks({ services, update }: { services: boolean; update: boolean }) {
   const [open, setOpen] = useState(false);
   return (
     <>
@@ -381,10 +381,10 @@ function StopChecks({ services }: { services: boolean }) {
               and project folders are not checked, Activity and Network record nothing, decoy files are not watched, and
               the daily security-update check does not run.
             </p>
-            {services && (
+            {update && (
               <p className="m-0">
-                Still running, because background services are installed: the daily ClamAV signature download. Remove
-                the services to stop it too.
+                Still on, because the background services are installed: their daily signature timer, which downloads
+                only on a day bigmand did not. Remove the services to stop it too.
               </p>
             )}
             <p className="m-0 text-ink-muted">Reports, Activity history and canary files stay as they are.</p>
@@ -439,7 +439,7 @@ function Readiness({ down }: { down: boolean }) {
           </p>
           {health.data && (
             <>
-              <StopChecks services={r?.services ?? false} />
+              <StopChecks services={r?.services ?? false} update={(r?.login.update ?? "off") !== "off"} />
               <p className="m-0 max-w-[56ch] text-small text-ink-muted">
                 The tray menu&apos;s Quit and stop background checks does the same, and so does <span className="font-mono">bigman daemon stop</span> in a
                 terminal.

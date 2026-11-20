@@ -524,6 +524,9 @@ def capture(url: str, cited_in: list[str], known_snapshot: str | None = None) ->
             # even when there is no snapshot to fall back on.
             if len(text.strip()) < 200:
                 raise ValueError("page text under 200 characters (likely a bot check or a script-rendered page)")
+            # Anubis, a proof-of-work wall some project sites use, answers with a long page of its own.
+            if "Making sure you're not a bot!" in text and "Anubis" in text:
+                raise ValueError("an Anubis bot check, not the page")
             entry.update({
                 "title": title,
                 "site": meta.get("og:site_name"),

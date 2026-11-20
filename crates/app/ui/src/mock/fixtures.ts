@@ -82,6 +82,7 @@ export const statusScenarios: Record<string, ProtectionStatus> = {
     downloads: "/home/sam/Downloads",
     receipt_hook: null,
     services: false,
+    login: { daemon: "off", update: "off", packaged: true, own_units: false },
     tools: tools(["lynis", "osv-scanner", "osqueryi", "yr", "pdfid.py", "pdf-parser.py"]),
     signatures: { updated: minutes(300), location: "/home/sam/.local/share/bigman/signatures", stale: false },
     monitor_expected: true,
@@ -101,6 +102,7 @@ export const statusScenarios: Record<string, ProtectionStatus> = {
     downloads: "/home/sam/Downloads",
     receipt_hook: null,
     services: false,
+    login: { daemon: "off", update: "off", packaged: true, own_units: false },
     tools: tools([]),
     signatures: { updated: minutes(180), location: "/home/sam/.local/share/bigman/signatures", stale: false },
     monitor_expected: true,
@@ -120,6 +122,7 @@ export const statusScenarios: Record<string, ProtectionStatus> = {
     downloads: "/home/sam/Downloads",
     receipt_hook: null,
     services: false,
+    login: { daemon: "off", update: "off", packaged: true, own_units: false },
     tools: tools(["shellcheck", "strace"]),
     // The daily download has been failing: signatures are older than the threshold.
     signatures: { updated: days(5), location: "/home/sam/.local/share/bigman/signatures", stale: true },
@@ -133,6 +136,7 @@ export const statusScenarios: Record<string, ProtectionStatus> = {
     downloads: "/home/sam/Downloads",
     receipt_hook: null,
     services: false,
+    login: { daemon: "off", update: "off", packaged: true, own_units: false },
     tools: tools(TOOL_LIST.map(([name]) => name)),
     signatures: null,
     // Nobody set up a canary: nothing is said about the monitor.

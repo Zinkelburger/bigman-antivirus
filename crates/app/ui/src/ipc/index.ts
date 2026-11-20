@@ -21,6 +21,8 @@ export type { PastDecision } from "./generated/PastDecision";
 export type { Readiness } from "./generated/Readiness";
 export type { ScheduledCheck } from "./generated/ScheduledCheck";
 export type { Event } from "./generated/Event";
+export type { LoginServices } from "./generated/LoginServices";
+export type { StartedBy } from "./generated/StartedBy";
 export type { EvidenceMode } from "./generated/EvidenceMode";
 export type { ExportSettings } from "./generated/ExportSettings";
 export type { ExportStatus } from "./generated/ExportStatus";

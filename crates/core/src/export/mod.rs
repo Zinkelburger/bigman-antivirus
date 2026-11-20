@@ -223,6 +223,11 @@ pub fn changes<T: Serialize>(group: &str, from: &T, to: &T) -> Vec<Change> {
 /// a record.
 pub trait Sink: Send {
     fn send(&mut self, records: &[Record]) -> std::result::Result<(), Partial>;
+    /// How many more records the sink takes now without the receiver dropping
+    /// any; the rest wait for a later pass. None: no such limit.
+    fn room(&mut self) -> Option<usize> {
+        None
+    }
 }
 
 /// A send that stopped part way.

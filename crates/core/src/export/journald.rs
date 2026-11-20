@@ -18,10 +18,20 @@ use std::{
         unix::net::UnixDatagram,
     },
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub const SOCKET: &str = "/run/systemd/journal/socket";
+/// journald drops a unit's messages past RateLimitBurst= (10,000 by default,
+/// up to 6 times that with free disk space) in RateLimitIntervalSec= (30 s),
+/// and the sender cannot tell: the datagram was taken. The unit it counts is
+/// the system one, so everything an account runs under its user manager
+/// (user@UID.service: bigmand, its other services, apps the desktop started)
+/// shares one allowance; seen with systemd 259. Records use at most half of
+/// the default, and a backlog leaves over several passes instead of being
+/// dropped; what the account's other programs log is beyond bigmand's reach.
+pub const PACE: usize = 5_000;
+pub const PACE_WINDOW: Duration = Duration::from_secs(30);
 /// How long one send may wait on a full journal queue before it counts as a
 /// failure and is retried later.
 const SEND_TIMEOUT: Duration = Duration::from_secs(2);
@@ -143,13 +153,23 @@ fn send_memfd(socket: &UnixDatagram, payload: &[u8]) -> io::Result<()> {
 pub struct Journald {
     path: PathBuf,
     socket: Option<UnixDatagram>,
+    /// When each record of the last [`PACE_WINDOW`] went out.
+    recent: std::collections::VecDeque<Instant>,
+    pace: usize,
 }
 
 impl Journald {
     pub fn new(path: &Path) -> Self {
+        Self::paced(path, PACE)
+    }
+
+    /// A sink that sends at most `pace` records in any [`PACE_WINDOW`].
+    pub fn paced(path: &Path, pace: usize) -> Self {
         Journald {
             path: path.into(),
             socket: None,
+            recent: Default::default(),
+            pace,
         }
     }
 
@@ -187,6 +207,8 @@ impl Journald {
             .and_then(|socket| send_payload(socket, &payload));
         if result.is_err() {
             self.socket = None;
+        } else {
+            self.recent.push_back(Instant::now());
         }
         result.with_context(|| format!("Cannot write to the journal at {}", path.display()))
     }
@@ -200,6 +222,17 @@ impl Sink for Journald {
             }
         }
         Ok(())
+    }
+
+    fn room(&mut self) -> Option<usize> {
+        while self
+            .recent
+            .front()
+            .is_some_and(|at| at.elapsed() >= PACE_WINDOW)
+        {
+            self.recent.pop_front();
+        }
+        Some(self.pace.saturating_sub(self.recent.len()))
     }
 }
 
@@ -409,6 +442,35 @@ mod tests {
         file.read_to_end(&mut content).unwrap();
         let f = decode(&content);
         assert_eq!(get(&f, "MESSAGE"), Some(big.as_str()));
+    }
+
+    #[test]
+    fn records_past_the_pace_wait_for_a_later_pass() {
+        let (_dir, path, server) = fake_journal();
+        let mut sink = Journald::paced(&path, 3);
+        assert_eq!(sink.room(), Some(3));
+        let r = Record::stopped(&identity(), 1, 0, "signal");
+        sink.send(&[r.clone(), r.clone()])
+            .map_err(|p| p.error)
+            .unwrap();
+        assert_eq!(sink.room(), Some(1));
+        sink.send(std::slice::from_ref(&r))
+            .map_err(|p| p.error)
+            .unwrap();
+        assert_eq!(sink.room(), Some(0));
+        // Older than the window, they no longer count.
+        let old = Instant::now().checked_sub(PACE_WINDOW).unwrap();
+        sink.recent.iter_mut().take(2).for_each(|at| *at = old);
+        assert_eq!(sink.room(), Some(2));
+        for _ in 0..3 {
+            receive(&server);
+        }
+        const {
+            assert!(
+                PACE * 2 <= 10_000,
+                "half of journald's default burst at most"
+            )
+        };
     }
 
     #[test]

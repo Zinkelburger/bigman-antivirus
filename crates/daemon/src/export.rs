@@ -232,7 +232,13 @@ impl Exporter {
     ) -> Result<usize> {
         let mut sent = 0;
         while Instant::now() < deadline {
-            let queued = db.queued_after(cursor.records, BATCH)?;
+            // A sink that takes no more now gets the rest in a later pass.
+            let room = sink.room().unwrap_or(BATCH as usize);
+            if room == 0 {
+                break;
+            }
+            let batch_size = room.min(BATCH as usize) as u32;
+            let queued = db.queued_after(cursor.records, batch_size)?;
             // Queued records whose entries have all gone out, in a run.
             let ready: Vec<(i64, Record)> = queued
                 .iter()
@@ -260,7 +266,7 @@ impl Exporter {
             }
             // Entries up to the next queued record, or all of them.
             let through = queued.first().map_or(i64::MAX, |q| q.after_event);
-            let events = db.events_between(cursor.events, through, BATCH)?;
+            let events = db.events_between(cursor.events, through, batch_size)?;
             let Some(last) = events.last().map(|e| e.id) else {
                 match queued.first() {
                     // Entries it waits for are gone (the store was trimmed):
@@ -774,6 +780,59 @@ mod tests {
             "nothing lost, nothing twice"
         );
         assert_eq!((cursor.records, cursor.events), (1, 5));
+    }
+
+    /// Takes everything, but says it has room for only `room` more.
+    struct Paced {
+        room: usize,
+        got: Vec<String>,
+    }
+
+    impl Sink for Paced {
+        fn send(&mut self, records: &[Record]) -> Result<(), Partial> {
+            self.room = self.room.saturating_sub(records.len());
+            self.got.extend(
+                records
+                    .iter()
+                    .map(|r| r.summary.clone().unwrap_or_default()),
+            );
+            Ok(())
+        }
+
+        fn room(&mut self) -> Option<usize> {
+            Some(self.room)
+        }
+    }
+
+    #[test]
+    fn a_sink_out_of_room_gets_the_rest_later_without_a_failure() {
+        let d = tempfile::tempdir().unwrap();
+        let db = Db::open(&d.path().join("bigman.db")).unwrap();
+        let exporter = Exporter::new(&db).unwrap();
+        let settings = ExportSettings::default();
+        for key in ["a", "b", "c", "d", "e"] {
+            record(&db, key, Severity::Info);
+        }
+        let mut cursor = Cursor {
+            target: "t".into(),
+            events: 0,
+            records: 0,
+        };
+        let mut sink = Paced {
+            room: 2,
+            got: vec![],
+        };
+        let far = Instant::now() + Duration::from_secs(5);
+        let sent = exporter
+            .deliver(&db, &mut sink, &mut cursor, &settings, far, &mut |_| {})
+            .unwrap();
+        assert_eq!((sent, cursor.events), (2, 2), "stops at the room it had");
+        sink.room = 10;
+        exporter
+            .deliver(&db, &mut sink, &mut cursor, &settings, far, &mut |_| {})
+            .unwrap();
+        assert_eq!(sink.got, ["a", "b", "c", "d", "e"]);
+        assert_eq!(cursor.events, 5);
     }
 
     #[test]

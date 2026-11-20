@@ -61,14 +61,17 @@ pub fn private_dir(path: &Path) -> Result<()> {
     Ok(())
 }
 use std::os::unix::fs::DirBuilderExt;
+/// The state directory when none is given: `$XDG_DATA_HOME/bigman`, else
+/// `~/.local/share/bigman`.
+pub fn default_root() -> PathBuf {
+    std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(".local/share"))
+        .join("bigman")
+}
 impl Store {
     pub fn open(root: Option<PathBuf>) -> Result<Self> {
-        let root = root.unwrap_or_else(|| {
-            std::env::var_os("XDG_DATA_HOME")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| home().join(".local/share"))
-                .join("bigman")
-        });
+        let root = root.unwrap_or_else(default_root);
         if !root.is_absolute() {
             bail!("State directory must be absolute");
         }

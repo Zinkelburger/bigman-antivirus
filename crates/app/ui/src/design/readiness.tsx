@@ -150,6 +150,28 @@ export function readinessItems(r: Readiness): ReadyItem[] {
   return items;
 }
 
+/**
+ * Who starts bigmand at login: an administrator for every account, you, or
+ * nobody; and whose unit files are used.
+ */
+export function loginText(login: Readiness["login"]): string {
+  const own =
+    login.packaged && login.own_units
+      ? " Your own unit files in ~/.config/systemd/user are used instead of the ones the Bigman package installed; Install again replaces them."
+      : "";
+  if (login.daemon === "everyone") {
+    return `Your organization's administrator starts background checks, including the canary and startup monitor if it is on, for every account on this computer when it logs in. Only an administrator can turn that off; Stop background checks stops them until your next login.${own}`;
+  }
+  if (login.daemon === "you") {
+    return `On: background checks, including the canary and startup monitor if it is on, start when you log in${login.update === "off" ? " (canary setup turned that on)" : ""}. They follow your login session; nothing system-wide is enabled.${own}`;
+  }
+  return `Off: background checks start when you first open Bigman after logging in. Installing the services makes them, including the canary and startup monitor if it is on, start when you log in; nothing system-wide is enabled.${login.packaged ? " Bigman turns on the units its package installed." : ""}${own}`;
+}
+
+/** Who downloads malware signatures, and when: one schedule, bigmand's. */
+export const SIGNATURE_SCHEDULE =
+  "Malware signatures are downloaded once a day by bigmand while it runs, when Update malware signatures is on. The services add a daily timer for days bigmand did not run; it follows the same setting and never downloads twice in a day.";
+
 /** How many required items are not done yet. */
 export function readinessLeft(r: Readiness): number {
   return readinessItems(r).filter((i) => i.required && !i.done).length;
@@ -294,23 +316,27 @@ export function ReadyDetail({ item, readiness, brief = false, go }: { item: Read
           )}
         </>
       );
-    case "services":
+    case "services": {
+      const login = readiness.login;
+      const own = login.packaged && login.own_units;
       return (
         <>
-          {p(
-            item.done
-              ? "Installed: bigmand starts when you log in, so checks run before you open this window. Nothing system-wide is enabled."
-              : "Not installed: background checks start when you first open Bigman after logging in. Installing per-user services makes them start at login; nothing system-wide is enabled.",
-          )}
-          {row(
-            item.done ? (
-              <ActionDialog key="remove" action={{ kind: "services", remove: true }} label="Remove…" variant="quiet" />
-            ) : (
-              <ActionDialog key="install" action={{ kind: "services", remove: false }} label="Install services…" />
-            ),
-          )}
+          {p(loginText(login))}
+          {p(SIGNATURE_SCHEDULE)}
+          {login.daemon === "everyone"
+            ? // An administrator's choice for every account: state, not a step.
+              null
+            : row(
+                login.daemon !== "off" && login.update !== "off" ? (
+                  <ActionDialog key="remove" action={{ kind: "services", remove: true }} label="Remove services…" variant="quiet" />
+                ) : (
+                  <ActionDialog key="install" action={{ kind: "services", remove: false }} label="Install services…" />
+                ),
+                own && login.daemon !== "off" ? <ActionDialog key="again" action={{ kind: "services", remove: false }} label="Install again…" variant="quiet" /> : null,
+              )}
         </>
       );
+    }
     case "hook":
       if (!item.done && readiness.receipt_hook_unavailable) {
         // Offered only where it can be made: say why instead of a button that fails.
