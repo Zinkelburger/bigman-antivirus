@@ -325,6 +325,8 @@ if [[ -n $OLD ]]; then
   info "older Bigman turning reader identification on: $(tr '\n' ' ' < /tmp/old-helper.txt | cut -c1-200)"
   check "the older Bigman copied the helper to /usr/local/libexec/bigman" test -x /usr/local/libexec/bigman/bigman-canary-helper
   check "and enabled its own unit in /etc/systemd/system" systemctl -q is-enabled $helper
+  # The upgrade moves it onto the packaged unit as it was: running only if it ran.
+  if systemctl -q is-active $helper; then helper_ran=yes; else helper_ran=no; fi
   # alice installed the background services with the older Bigman's Setup.
   login alice
   as_user alice bigman services --apply > /tmp/old-services.txt 2>&1
@@ -339,6 +341,7 @@ if [[ -n $OLD ]]; then
   check "the older copy of the helper is gone" test ! -e /usr/local/libexec/bigman
   check "the older unit in /etc/systemd/system is gone" test ! -e /etc/systemd/system/$helper
   check "reader identification stayed on, now from the packaged unit" systemctl -q is-enabled $helper
+  check "and the helper runs after the upgrade exactly if it ran before (it did: $helper_ran)" bash -c "if systemctl -q is-active $helper; then now=yes; else now=no; fi; [[ \$now == $helper_ran ]]"
   info "helper after the upgrade: $(systemctl show -p ActiveState,SubState,FragmentPath,ExecMainStatus $helper | tr '\n' ' ')"
   check "alice's bigmand restarted on the new program" wait_for 20 restarted alice "$old_pid" exe
   check "alice's bigmand answers as $new_version" wait_for 20 answers_as alice "$new_version"

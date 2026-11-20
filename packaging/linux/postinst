@@ -16,7 +16,8 @@
 # new program runs. Older Bigman versions set the helper up as a copy in
 # /usr/local/libexec/bigman with a unit in /etc/systemd/system, which would
 # keep running the old copy and hide the packaged unit: that is moved onto the
-# packaged unit, kept on if it was on. Nothing is started that was not running.
+# packaged unit, enabled if it was enabled and running if it was running.
+# Nothing is started that was not running.
 set -e
 case "$1" in
   configure) if [ -z "$2" ]; then first=yes; else first=no; fi ;;
@@ -47,13 +48,17 @@ unit=bigman-canary-helper.service
 old_unit=/etc/systemd/system/$unit
 old_copy=/usr/local/libexec/bigman/bigman-canary-helper
 if [ -f "$old_unit" ] && grep -qx "ExecStart=$old_copy" "$old_unit"; then
-  enabled=no
+  enabled=no running=no
   if systemctl -q is-enabled "$unit" 2> /dev/null; then enabled=yes; fi
+  if systemctl -q is-active "$unit" 2> /dev/null; then running=yes; fi
   systemctl disable --now "$unit" > /dev/null 2>&1 || true
   rm -f "$old_unit" "$old_copy"
   rmdir /usr/local/libexec/bigman 2> /dev/null || true
   systemctl daemon-reload || true
-  if [ "$enabled" = yes ]; then systemctl enable --now "$unit" || true; fi
+  # Each as it was: one that was enabled but stopped is not started, and one
+  # that was started by hand, not enabled, runs again without being enabled.
+  if [ "$enabled" = yes ]; then systemctl enable "$unit" || true; fi
+  if [ "$running" = yes ]; then systemctl start "$unit" || true; fi
 else
   systemctl daemon-reload || true
   systemctl try-restart "$unit" || true
