@@ -122,8 +122,8 @@ pub struct Record {
     pub evidence: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub evidence_truncated: Option<bool>,
-    /// Set when `summary` or `key` was shortened to keep the record under
-    /// `MAX_RECORD` bytes.
+    /// Set when `summary` or `key` was shortened, or `policy_unknown` or
+    /// `policy_invalid` lost entries, to keep the record under `MAX_RECORD` bytes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub truncated: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -725,10 +725,28 @@ impl Record {
         serde_json::to_string(&Envelope { bigman: self }).unwrap_or_default()
     }
 
-    /// A copy short enough to send: evidence is cut further first, then the
-    /// summary, then the key, each on a character boundary and flagged.
+    /// A copy short enough to send. A heartbeat, `started` or policy_changed
+    /// record over the limit got there through the keys of a policy file it
+    /// lists (a file may hold thousands), so `policy_unknown` and
+    /// `policy_invalid` lose entries from the end first, the longer list
+    /// first; `managed`, `policy_sha256`, `policy_error` and `locked` always
+    /// stay. Then evidence is cut further, then the summary, then the key,
+    /// each on a character boundary. Whatever was shortened is flagged.
     pub fn fitted(&self) -> Record {
         let mut r = self.clone();
+        while r.to_line_unchecked().len() > MAX_RECORD {
+            let longest = [&mut r.policy_unknown, &mut r.policy_invalid]
+                .into_iter()
+                .flatten()
+                .max_by_key(|list| list.len())
+                .filter(|list| !list.is_empty());
+            let Some(list) = longest else {
+                break;
+            };
+            // Halved, so a list of thousands is short in a few rounds.
+            list.truncate(list.len() / 2);
+            r.truncated = Some(true);
+        }
         for field in 0..3 {
             loop {
                 let over = r.to_line_unchecked().len().saturating_sub(MAX_RECORD);
@@ -1289,6 +1307,63 @@ mod tests {
                 .sum::<usize>()
                 < MAX_RECORD + 200
         );
+    }
+
+    #[test]
+    fn a_heartbeat_under_a_policy_with_thousands_of_stray_keys_still_fits() {
+        // A policy file within the 64 KiB that is read, nearly all of it keys
+        // this version does not know: each takes more room in a record than
+        // in the file.
+        let mut text = String::from("[export]\njournald = true\n[checks]\n");
+        for n in 0..5_000 {
+            text.push_str(&format!("k{n:04} = 1\n"));
+        }
+        assert!(text.len() < 64 * 1024);
+        let policy = applied(
+            crate::policy::DEFAULT_PATH,
+            true,
+            crate::policy::Read::Text {
+                sha256: "ab".repeat(32),
+                text,
+            },
+        );
+        assert_eq!(policy.policy.unknown.len(), 5_000);
+        let preferences = Preferences::default();
+        let export = ExportSettings::default();
+        let heartbeat = Record::lifecycle(&identity(Some("ab")), Kind::Heartbeat, 1, 1)
+            .with_health(&Health {
+                interval_secs: 300,
+                uptime_secs: 1,
+                policy: &policy,
+                preferences: &preferences,
+                export: &export,
+                sources: &[],
+                last_event_id: None,
+            });
+        assert!(heartbeat.to_line_unchecked().len() > MAX_RECORD);
+        for record in [
+            heartbeat,
+            Record::policy_changed(&identity(Some("ab")), 2, 1, &Applied::default(), &policy),
+        ] {
+            let line = record.to_line();
+            assert!(line.len() <= MAX_RECORD, "{} bytes", line.len());
+            let back = Record::from_line(&line).unwrap();
+            assert_eq!(back.truncated, Some(true), "says the list is not whole");
+            let listed = back.policy_unknown.unwrap();
+            assert!(
+                listed.len() >= 1_250 && listed.len() < 5_000,
+                "{} listed",
+                listed.len()
+            );
+            assert_eq!(listed[0], "checks.k0000");
+            // What a collector alerts on is all still there.
+            assert_eq!(back.managed, Some(true));
+            assert_eq!(back.policy_sha256, Some("ab".repeat(32)));
+            assert!(back.summary.is_some_and(|s| !s.is_empty()));
+            if back.kind == Kind::PolicyChanged {
+                assert_eq!(back.locked.unwrap(), ["export.journald"]);
+            }
+        }
     }
 
     fn applied(path: &str, admin: bool, read: crate::policy::Read) -> Applied {
