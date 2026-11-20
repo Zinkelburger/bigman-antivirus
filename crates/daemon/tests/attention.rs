@@ -206,6 +206,82 @@ fn a_later_run_of_the_same_check_replaces_an_earlier_finding() {
     assert_eq!(attention(&daemon).open, 1);
 }
 
+#[test]
+fn a_complete_run_replaces_the_findings_of_one_that_could_not_finish() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = Daemon::new(store(&dir)).unwrap();
+    let mut source = Queued::default();
+    let entry = |thing: &str, outcome: &str, severity: Severity, at: u64| Observation {
+        source: SourceId::Scan,
+        key: format!("report:File scan:{thing}:{outcome}"),
+        link: Some(Link::Report {
+            id: format!("r{at}"),
+        }),
+        ..finding("", severity, at)
+    };
+    let open = |daemon: &Daemon| -> Vec<String> {
+        daemon
+            .timeline
+            .db
+            .open_items()
+            .unwrap()
+            .into_iter()
+            .map(|e| e.key)
+            .collect()
+    };
+    let mut run = |entries: Vec<Observation>, at: u64| {
+        source.0.lock().unwrap().extend(entries);
+        daemon.timeline.run_source(&mut source, &daemon.store, at);
+    };
+    // A scan that could not finish, with a finding from what it did reach.
+    run(
+        vec![entry("/home/a", "incomplete", Severity::High, 100)],
+        100,
+    );
+    assert_eq!(open(&daemon), ["report:File scan:/home/a:incomplete"]);
+    // Another that could not finish says nothing about it.
+    run(
+        vec![entry("/home/a", "incomplete", Severity::Info, 200)],
+        200,
+    );
+    assert_eq!(attention(&daemon).open, 1);
+    // A clear run of another folder is not about it either.
+    run(vec![entry("/home/b", "clear", Severity::Info, 250)], 250);
+    assert_eq!(attention(&daemon).open, 1);
+    // A complete, clear run of the same folder: the finding no longer applies.
+    run(vec![entry("/home/a", "clear", Severity::Info, 300)], 300);
+    assert_eq!(attention(&daemon), Attention { open: 0, high: 0 });
+    let log = daemon.timeline.db.closings(0, 10).unwrap();
+    assert_eq!(
+        (
+            log[0].key.as_str(),
+            log[0].verb,
+            log[0].by.as_str(),
+            log[0].subject.as_str()
+        ),
+        (
+            "report:File scan:/home/a:incomplete",
+            Verb::NoLongerApplies,
+            "bigmand",
+            "r300"
+        )
+    );
+    // A complete run that still finds it files it under its own outcome, and
+    // the unfinished run's entry does not stay open beside it.
+    run(
+        vec![entry("/home/a", "incomplete", Severity::High, 400)],
+        400,
+    );
+    run(vec![entry("/home/a", "high", Severity::High, 500)], 500);
+    assert_eq!(open(&daemon), ["report:File scan:/home/a:high"]);
+    // An unfinished run never replaces a complete one's finding.
+    run(
+        vec![entry("/home/a", "incomplete", Severity::Info, 600)],
+        600,
+    );
+    assert_eq!(open(&daemon), ["report:File scan:/home/a:high"]);
+}
+
 fn suggestion(id: &str, kept: bool) -> Suggestion {
     Suggestion {
         id: id.into(),

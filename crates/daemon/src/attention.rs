@@ -20,10 +20,16 @@ use bigman_core::{
 };
 use std::collections::HashMap;
 
-/// Outcomes of the same check of the same thing that replace one another: a
-/// later run that does not find what an earlier one did means the earlier one
-/// no longer applies. "incomplete" replaces nothing.
+/// Outcomes of a complete run of a check. A later complete run of the same
+/// check of the same thing that does not find what an earlier one did means
+/// the earlier one no longer applies. A run that could not finish
+/// ("incomplete") replaces nothing: it says nothing about what it did not
+/// reach.
 const OUTCOMES: [&str; 3] = ["clear", "review", "high"];
+/// What a complete run replaces: an earlier run's findings, under whichever
+/// outcome they were filed. An incomplete run files the findings it did reach
+/// under "incomplete", and a later complete run has looked at all of it.
+const REPLACED: [&str; 3] = ["review", "high", "incomplete"];
 
 /// Report kinds whose entries close with a verb of their own.
 const STARTUP: &str = "Persistence changes";
@@ -126,9 +132,9 @@ impl Timeline {
             if !OUTCOMES.contains(&outcome) {
                 continue;
             }
-            let replaced: Vec<(SourceId, String)> = OUTCOMES
+            let replaced: Vec<(SourceId, String)> = REPLACED
                 .iter()
-                .filter(|o| **o != "clear" && **o != outcome)
+                .filter(|o| **o != outcome)
                 .map(|o| (e.source, format!("report:{thing}:{o}")))
                 // Only what came before it, by time: reports saved in the same
                 // second reach the timeline in no reliable order, and a finding is
@@ -692,9 +698,6 @@ pub fn carry_over(daemon: &Daemon) {
         else {
             continue;
         };
-        if outcome == "incomplete" {
-            continue;
-        }
         let later =
             t.db.events(&bigman_core::store::db::EventQuery {
                 since: e.at,
