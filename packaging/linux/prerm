@@ -14,6 +14,10 @@
 # root's account-locking opt-in), and deletes Bigman's receipt-preview hooks
 # that call /usr/bin/bigman: after removal they would point at a missing
 # program, and the package managers stop a transaction when such a hook fails.
+#
+# Hardening: the files an administrator's approved changes wrote
+# (/etc/sysctl.d/90-bigman-*.conf, /etc/systemd/resolved.conf.d/90-bigman-llmnr.conf)
+# are kept, since they are settings in force, and listed with how to undo them.
 set -e
 case "$1" in
   remove | 0) ;;
@@ -53,5 +57,21 @@ for hook in /etc/dnf/libdnf5-plugins/actions.d/bigman-preview.actions \
     rm -f "$hook"
   fi
 done
+# Settings an administrator applied from Bigman's Hardening are that
+# computer's configuration now: they are not deleted, and the Undo that would
+# have removed them goes with the package. Say which are there and how to
+# undo each by hand.
+kept=no
+for file in /etc/sysctl.d/90-bigman-*.conf /etc/systemd/resolved.conf.d/90-bigman-llmnr.conf; do
+  [ -f "$file" ] || continue
+  if [ "$kept" = no ]; then
+    echo "Bigman: settings an administrator applied from Bigman's Hardening are not removed with the package. These files stay, and stay in force:"
+    kept=yes
+  fi
+  echo "  $file"
+done
+if [ "$kept" = yes ]; then
+  echo "To undo one, delete its file. A kernel setting (a file in /etc/sysctl.d) keeps its value until the next restart, or until you run 'sysctl -w KEY=0' with the key the file named. For 90-bigman-llmnr.conf, also run 'systemctl restart systemd-resolved'."
+fi
 if [ -d /run/systemd/system ]; then systemctl daemon-reload || true; fi
 exit 0

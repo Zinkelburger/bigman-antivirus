@@ -405,7 +405,15 @@ case $fam in
   pacman) printf '[Trigger]\nOperation = Install\nType = Package\nTarget = *\n\n[Action]\nWhen = PreTransaction\nExec = /usr/bin/bigman receipt --preview --manager pacman\nAbortOnFail\n' > "$hook" ;;
 esac
 mkdir -p /etc/bigman-canary && echo 1000 > /etc/bigman-canary/lock-uids
+# A setting applied from Hardening, as bigman-admin writes it. It is the
+# administrator's setting in force, so removal keeps it (and names it in what
+# the package manager prints, which is not captured here).
+kept_setting=/etc/sysctl.d/90-bigman-ptrace-scope.conf
+mkdir -p /etc/sysctl.d
+printf '# Written by Bigman. Remove this file to undo.\nkernel.yama.ptrace_scope = 1\n' > "$kept_setting"
 pkg_remove && pass "removed" || fail "removing"
+check "a hardening setting an administrator applied is kept" test -f "$kept_setting"
+rm -f "$kept_setting"
 for f in /usr/bin/bigman /usr/bin/bigmand /usr/bin/bigman-canary-helper /usr/lib/systemd/user/bigmand.service \
   /usr/lib/systemd/user-preset/90-bigman.preset /usr/lib/systemd/system/$helper; do
   check "$f is gone" test ! -e "$f"
