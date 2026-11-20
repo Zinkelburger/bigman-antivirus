@@ -12,6 +12,10 @@ pub fn listener_key(s: &Socket) -> String {
 }
 
 /// A program starting to listen for connections, rated by the listener rules.
+/// One that keeps listening is entered once. One that stops and starts again
+/// while Bigman runs is entered again, which opens its entry again even after
+/// you marked it as reviewed. What is already listening when Bigman starts is
+/// recorded without an entry, so a restart of Bigman reopens nothing.
 pub struct Listeners {
     sockets: Box<dyn ProcessSockets>,
     previous: Option<HashSet<String>>,
@@ -57,17 +61,6 @@ impl Source for Listeners {
             let mut r = Report::new("Listener", &key);
             listener_findings(&mut r, s);
             let worst = r.findings.iter().max_by_key(|f| f.severity);
-            // A program that listens again the way it did when you dealt with it
-            // is not a change; the entry stays closed and the timeline quiet.
-            if let Some(f) = worst.filter(|f| f.severity != Severity::Info) {
-                if ctx
-                    .db
-                    .closed_unchanged(SourceId::Listener, &key, Some(&f.rule), f.severity)
-                    .unwrap_or(false)
-                {
-                    continue;
-                }
-            }
             observations.push(Observation {
                 at: ctx.now,
                 source: SourceId::Listener,

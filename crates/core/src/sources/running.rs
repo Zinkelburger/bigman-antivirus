@@ -16,10 +16,12 @@ const LISTED: &str = "running.listed";
 /// The running system, checked every ten minutes: a process, module or socket
 /// that one view shows and another does not, a program running from memory or
 /// a deleted file, a new holder of a packet socket, a new watcher of a
-/// credential folder. A row is posted once, when it first needs review; rows
-/// you marked as known are posted when they change. Info rows stay in the
-/// Running system view. The list is saved whenever any row changes, the first
-/// check included, so the view never waits for a button press.
+/// credential folder. A row is posted when a check finds it and the check
+/// before did not: once while it stays, and again if it goes away and comes
+/// back, which opens its entry again even after you marked it as reviewed.
+/// Rows you marked as known are posted when they change. Info rows stay in
+/// the Running system view. The list is saved whenever any row changes, the
+/// first check included, so the view never waits for a button press.
 pub struct Running {
     snapshot: Box<dyn FnMut() -> Option<Snapshot> + Send>,
 }
@@ -132,17 +134,13 @@ impl Source for Running {
             SourceId::Scan,
             report.created,
         );
-        // A row that cannot be marked (two views disagree) is dealt with by
-        // marking its entry as reviewed; the same row coming back unchanged after
-        // that is not a change.
+        // `new` holds only rows the last check did not have (that list is
+        // kept in the store, across restarts), so a row that simply stays is
+        // never entered twice, and one that went away and is back is: its
+        // entry opens again, as Mark as reviewed says it will.
         let observations = new
             .into_iter()
             .map(|i| observation(ctx.now, i, &report))
-            .filter(|o| {
-                !ctx.db
-                    .closed_unchanged(o.source, &o.key, o.rule.as_deref(), o.severity)
-                    .unwrap_or(false)
-            })
             .collect();
         let _ = ctx
             .db

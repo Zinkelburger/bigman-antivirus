@@ -252,6 +252,64 @@ fn listeners_rate_new_listeners_and_stay_quiet_about_existing_ones() {
     );
 }
 
+/// Mark as reviewed, as the daemon records it.
+fn mark_reviewed(w: &World, e: &Event) {
+    w.db.close(
+        e.source,
+        &e.key,
+        crate::model::Verb::Looked,
+        "sam",
+        &e.key,
+        e.at + 1,
+    )
+    .unwrap()
+    .expect("it was open");
+    assert!(!w.db.is_open(e.source, &e.key).unwrap());
+}
+
+#[test]
+fn a_reviewed_listener_counts_again_only_after_it_went_away() {
+    let w = world();
+    let fake = Shared::default();
+    let mut source = Listeners::new(Box::new(fake.clone()));
+    fake.set(vec![]);
+    run(&w, &mut source, 100).unwrap();
+    fake.set(vec![listener("dockerd", "0.0.0.0:2375")]);
+    let (events, _) = run(&w, &mut source, 103).unwrap();
+    assert_eq!(events.len(), 1);
+    assert!(w.db.announce(&events[0]).unwrap());
+    mark_reviewed(&w, &events[0]);
+    // It keeps listening: a standing condition is not entered again.
+    for now in [106, 109, 112] {
+        assert!(run(&w, &mut source, now).unwrap().0.is_empty());
+    }
+    assert!(!w.db.is_open(SourceId::Listener, &events[0].key).unwrap());
+    // It stops, and a later check finds it listening again.
+    fake.set(vec![]);
+    assert!(run(&w, &mut source, 115).unwrap().0.is_empty());
+    fake.set(vec![listener("dockerd", "0.0.0.0:2375")]);
+    let (back, _) = run(&w, &mut source, 118).unwrap();
+    assert_eq!(back.len(), 1, "seen again after it went away");
+    assert_eq!(
+        (back[0].key.as_str(), back[0].seen_before),
+        (events[0].key.as_str(), 1)
+    );
+    assert!(
+        w.db.is_open(SourceId::Listener, &back[0].key).unwrap(),
+        "it counts again"
+    );
+    assert!(
+        w.db.announce(&back[0]).unwrap(),
+        "and is announced again, once"
+    );
+    // A new Bigman finding it already listening records it without an entry.
+    mark_reviewed(&w, &back[0]);
+    let mut restarted = Listeners::new(Box::new(fake.clone()));
+    assert!(run(&w, &mut restarted, 200).unwrap().0.is_empty());
+    assert!(run(&w, &mut restarted, 203).unwrap().0.is_empty());
+    assert!(!w.db.is_open(SourceId::Listener, &back[0].key).unwrap());
+}
+
 fn transaction(id: &str, at: u64, names: &[&str], kind: ChangeKind) -> Transaction {
     Transaction {
         id: id.into(),
@@ -791,6 +849,36 @@ fn a_tunnel_from_an_editor_is_reported_once_per_process() {
     let (again, _) = run(&w, &mut source, 106).unwrap();
     assert_eq!(again[0].seen_before, 1);
 
+    // Dealt with, then autossh replaces the process within one check: the
+    // tunnel never went away, so its entry stays closed.
+    mark_reviewed(&w, &again[0]);
+    let restarted = |pid| {
+        process(
+            pid,
+            200,
+            "ssh",
+            "ssh -N -R *:0:localhost:22 svc@203.0.113.10",
+        )
+    };
+    fake.set(vec![restarted(302)]);
+    assert!(run(&w, &mut source, 109).unwrap().0.is_empty());
+    assert!(!w.db.is_open(SourceId::Ssh, &again[0].key).unwrap());
+    // So does one that is already running when Bigman starts.
+    let mut after_restart = Tunnels::new(Box::new(fake.clone()));
+    assert!(run(&w, &mut after_restart, 110).unwrap().0.is_empty());
+    // It goes away for a check and comes back: that counts again.
+    fake.set(vec![]);
+    assert!(run(&w, &mut source, 112).unwrap().0.is_empty());
+    fake.set(vec![restarted(303)]);
+    let (back, _) = run(&w, &mut source, 115).unwrap();
+    assert_eq!(back.len(), 1, "seen again after it went away");
+    assert!(w.db.is_open(SourceId::Ssh, &back[0].key).unwrap());
+    assert!(w.db.announce(&back[0]).unwrap(), "announced again");
+    assert!(
+        run(&w, &mut source, 118).unwrap().0.is_empty(),
+        "and not again while it stays"
+    );
+
     // A plain developer tunnel is Review.
     fake.set(vec![process(
         400,
@@ -1051,6 +1139,47 @@ fn running_rows_to_review_enter_the_timeline_once_and_again_when_a_known_one_cha
     assert!(events[0]
         .evidence
         .contains("Changed: Frames: added IPv4 (0x0800)"));
+}
+
+#[test]
+fn a_reviewed_running_row_counts_again_only_after_it_went_away() {
+    use crate::checks::running;
+    let w = world();
+    let with_capture: running::Snapshot = serde_json::from_value(serde_json::json!({
+        "uid": 1000,
+        "packet_sockets": [{"protocol": 3, "iface": "wlan0", "uid": 1000,
+            "holder": {"pid": 5, "comm": "capture", "exe": "/home/user/bin/capture"}}]
+    }))
+    .unwrap();
+    let without: running::Snapshot =
+        serde_json::from_value(serde_json::json!({"uid": 1000})).unwrap();
+    let next = Shared(Arc::new(Mutex::new(with_capture.clone())));
+    let reader = next.clone();
+    let mut source = Running::reading(move || Some(reader.get()));
+    let now = crate::model::now();
+    let (events, _) = run(&w, &mut source, now).unwrap();
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert!(w.db.announce(&events[0]).unwrap());
+    mark_reviewed(&w, &events[0]);
+    // The row stays, check after check, and through a restart of Bigman.
+    assert!(run(&w, &mut source, now + 600).unwrap().0.is_empty());
+    let reader = next.clone();
+    let mut restarted = Running::reading(move || Some(reader.get()));
+    assert!(run(&w, &mut restarted, now + 1_200).unwrap().0.is_empty());
+    assert!(!w.db.is_open(SourceId::Running, &events[0].key).unwrap());
+    // It is gone at one check and back at a later one.
+    next.set(without);
+    assert!(run(&w, &mut restarted, now + 1_800).unwrap().0.is_empty());
+    next.set(with_capture);
+    let (back, _) = run(&w, &mut restarted, now + 2_400).unwrap();
+    assert_eq!(back.len(), 1, "seen again after it went away");
+    assert_eq!(back[0].key, events[0].key);
+    assert!(
+        w.db.is_open(SourceId::Running, &back[0].key).unwrap(),
+        "it counts again"
+    );
+    assert!(w.db.announce(&back[0]).unwrap(), "announced again");
+    assert!(run(&w, &mut restarted, now + 3_000).unwrap().0.is_empty());
 }
 
 #[test]

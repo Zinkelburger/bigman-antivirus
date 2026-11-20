@@ -844,8 +844,11 @@ impl Db {
     }
 
     /// Whether this item is closed and its newest entry had this rule and
-    /// severity: seeing the same thing again is then not a change, and sources
-    /// that watch a state stay quiet about it.
+    /// severity. A source that cannot tell whether a thing it sees went away
+    /// in between (an SSH tunnel whose process was replaced within one check,
+    /// or that was already there when bigmand started) asks this, and stays
+    /// quiet about what you dealt with. A thing a source saw go away and come
+    /// back is entered without asking, and so opens its item again.
     pub fn closed_unchanged(
         &self,
         source: SourceId,
