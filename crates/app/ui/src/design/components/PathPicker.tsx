@@ -21,7 +21,7 @@ export function PathPicker({ label, value, onChange, onBrowse, placeholder, auto
   const id = useId();
   return (
     <div className="flex flex-col gap-1">
-      <label htmlFor={id} className="text-small font-semibold text-ink-muted">
+      <label id={`${id}-label`} htmlFor={id} className="text-small font-semibold text-ink-muted">
         {label}
       </label>
       <div className="flex gap-2">
@@ -38,7 +38,7 @@ export function PathPicker({ label, value, onChange, onBrowse, placeholder, auto
           className="h-8 min-w-0 flex-1 rounded-control border border-rule-strong bg-surface px-3 font-mono text-small text-ink placeholder:text-ink-muted"
         />
         {onBrowse && (
-          <ActionButton icon={FolderOpen} onClick={onBrowse}>
+          <ActionButton icon={FolderOpen} onClick={onBrowse} aria-describedby={`${id}-label`}>
             Browse…
           </ActionButton>
         )}

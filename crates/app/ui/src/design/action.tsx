@@ -145,6 +145,10 @@ function Host({ current }: { current: OpenAction }) {
   const [undo, setUndo] = useState<Action | null>(null);
   const plan = preview.data ?? null;
   const problem = preview.error?.message ?? null;
+  // The dialog keeps the title it opened with: once the change is made the
+  // daemon describes what is now possible, which would rename it under the result.
+  const [title, setTitle] = useState<string | null>(null);
+  if (plan && title === null) setTitle(plan.title);
   const planView: ReactNode = problem ? (
     <EvidenceBlock text={problem} label="Bigman cannot make this change" />
   ) : plan ? (
@@ -163,7 +167,7 @@ function Host({ current }: { current: OpenAction }) {
         event.preventDefault();
         restoreFocus();
       }}
-      title={plan?.title ?? current.label.replace(/…$/, "")}
+      title={title ?? plan?.title ?? current.label.replace(/…$/, "")}
       // A plan with facts describes a run, not a change to this computer.
       planHeading={plan && plan.facts.length > 0 ? "What happens" : undefined}
       plan={planView}

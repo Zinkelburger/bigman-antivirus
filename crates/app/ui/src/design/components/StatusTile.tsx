@@ -52,7 +52,8 @@ export function StatusTile({ label, state, value, detail, severity, onOpen }: St
     "relative flex min-h-28 w-full min-w-0 flex-col gap-0.5 rounded-panel border border-rule bg-surface py-3.5 pr-7 pl-3.5 text-left";
   if (!onOpen || state === "loading") {
     return (
-      <div className={`${className} ${state === "disconnected" ? "opacity-60" : ""}`} aria-busy={state === "loading"}>
+      // A tile with nothing to report is quiet through its muted value, never through opacity: its label stays readable.
+      <div className={className} aria-busy={state === "loading"}>
         {body}
       </div>
     );

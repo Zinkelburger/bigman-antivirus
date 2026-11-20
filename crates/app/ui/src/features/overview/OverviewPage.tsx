@@ -9,6 +9,8 @@ import {
   ago,
   heldIn,
   IncompleteNotice,
+  itemContext,
+  itemSentence,
   maxSeverity,
   nowSeconds,
   PageHeader,
@@ -65,25 +67,10 @@ function ranked(items: readonly OpenItem[]): OpenItem[] {
   return [...items].sort((a, b) => SEVERITY_RANK[b.event.severity] - SEVERITY_RANK[a.event.severity] || b.event.at - a.event.at || b.event.id - a.event.id);
 }
 
-/** What an entry to review says in a list: what was found, never just which check ran. */
-const sentence = (item: OpenItem) => item.headline ?? item.event.summary;
-
-/**
- * The line under it, when the sentence is the finding: which check found it
- * and where (the entry's own sentence, without its count), and how many more
- * findings that check holds.
- */
-function context(item: OpenItem): string | undefined {
-  if (item.headline === null) return undefined;
-  if (item.event.source === "hardening") return "A setting Bigman suggests changing";
-  const [check] = item.event.summary.split(" · ");
-  return item.more > 0 ? `${check ?? ""} · ${plural(item.more, "more finding")}` : check;
-}
-
 /** An entry to review as a life-list row. */
 function pinnedEntry(item: OpenItem): TimelineEntry {
   const [entry] = fold([eventOccurrence(item.event)]);
-  return { ...(entry as TimelineEntry), id: itemKey(item), summary: sentence(item), detail: context(item), open: true };
+  return { ...(entry as TimelineEntry), id: itemKey(item), summary: itemSentence(item), detail: itemContext(item), open: true };
 }
 
 /**
@@ -323,7 +310,7 @@ export function OverviewPage() {
       else close();
     };
     open({
-      title: sentence(item),
+      title: itemSentence(item),
       content: <EventPanel event={item.event} onDecide={decideAt} />,
       next: toReview.length > 1 ? { label: "Next to review", run: next } : undefined,
     });

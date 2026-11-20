@@ -62,7 +62,8 @@ export function AppShell<T extends string>({ tabs, active, onSelect, statusStrip
                   type="button"
                   aria-current={current ? "page" : undefined}
                   onClick={() => onSelect(tab.id)}
-                  className={`flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-control px-2 text-left text-body transition-colors duration-150 ${current ? "bg-rail-active font-semibold text-rail-ink" : "text-rail-ink-muted hover:bg-rail-active hover:text-rail-ink"}`}
+                  // On the graphite rail the violet ring is too close to the ground; the rail's own ink is not.
+                  className={`flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-control px-2 text-left text-body transition-colors duration-150 focus-visible:outline-rail-ink ${current ? "bg-rail-active font-semibold text-rail-ink" : "text-rail-ink-muted hover:bg-rail-active hover:text-rail-ink"}`}
                 >
                   <Icon aria-hidden size={16} strokeWidth={current ? 2.25 : 1.75} />
                   <span className="flex-1">{tab.label}</span>
@@ -85,8 +86,11 @@ export function AppShell<T extends string>({ tabs, active, onSelect, statusStrip
         <div className="relative min-h-0">
           {/* While the panel is open the page behind it is inert; clicking it closes the panel. */}
           <div className="h-full" onClick={panelOpen ? closePanel : undefined}>
-            <main id="content" tabIndex={-1} inert={panelOpen} className="relative h-full overflow-y-auto outline-none">
-              {children}
+            {/* Scrolling to a focused control leaves room for its ring above the strip. On a wide
+                window a page's content keeps a readable width instead of stretching every row
+                across it; the header's and the tabs' rules still run the full width. */}
+            <main id="content" tabIndex={-1} inert={panelOpen} className="relative h-full scroll-pb-6 overflow-y-auto outline-none">
+              <div className="[&>div]:max-w-[84rem]">{children}</div>
             </main>
           </div>
           <Drilldown />

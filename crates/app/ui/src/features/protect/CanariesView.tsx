@@ -159,7 +159,7 @@ function ResponseChoices({ value, onChange, state, legend = "shown", firstRef }:
     if (chosen) set({ script: chosen });
   };
   return (
-    <fieldset className="m-0 flex max-w-[60ch] min-w-0 flex-col gap-5 border-0 p-0">
+    <fieldset className="m-0 flex max-w-[56ch] min-w-0 flex-col gap-5 border-0 p-0">
       <legend className={legend === "hidden" ? "sr-only" : "mb-1 p-0 text-small font-semibold text-ink-muted"}>When it is touched</legend>
       <p className="m-0 text-small text-ink-muted">
         Always: the access goes in the decoy's log with a notification. Then, in this order, whatever you choose
@@ -437,13 +437,13 @@ export function CanariesView() {
       <h2 id="new-canary" className="m-0 text-body font-semibold text-ink">
         Add a local canary
       </h2>
-      <p className="m-0 max-w-[60ch] text-ink-muted">
+      <p className="m-0 max-w-[56ch] text-ink-muted">
         How it works: Bigman writes the decoy, then asks the Linux kernel to report every read, change, move or
         removal of it (inotify watches its folder). Nothing is blocked; you find out right after. The kernel says
         that the file was touched, not what touched it. Reader identification, under Monitor, adds the process and
         user.
       </p>
-      <p className="m-0 max-w-[60ch] text-ink-muted">
+      <p className="m-0 max-w-[56ch] text-ink-muted">
         No account or network needed. Bigman watches the decoy whenever its background checks run, starts those at
         login, then reads the decoy once to prove detection works. Existing files are never overwritten.
       </p>

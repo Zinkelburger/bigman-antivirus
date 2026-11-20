@@ -11,7 +11,7 @@ describe("Protect startup files", () => {
     expect(await screen.findByRole("heading", { name: "Look through your 8 startup entries, then say whether you recognise them" })).toBeInTheDocument();
     expect(screen.getByText(/Compared .* ago\. Bigman compares them every six hours/)).toBeInTheDocument();
     expect(await screen.findByText(/It does not say anything in it is trustworthy/)).toBeInTheDocument();
-    expect(screen.getByText(/1 entry is rated 1 Review/)).toBeInTheDocument();
+    expect(screen.getByText(/1 entry is rated Review\./)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "I recognise these…" }));
     const dialog = await screen.findByRole("dialog", { name: "You recognise these startup files" });
     await user.click(await within(dialog).findByRole("button", { name: "I recognise these" }));

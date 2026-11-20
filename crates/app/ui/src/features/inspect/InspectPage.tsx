@@ -60,9 +60,9 @@ function MoreInspections({ onRun, busy }: { onRun: (request: More) => void; busy
     <Disclosure summary="More inspections: lockfile changes, YARA-X rules and dependency advisories">
       <div className="flex flex-col gap-6">
         <section aria-labelledby="lockfile-changes" className="flex flex-col gap-3">
-          <h3 id="lockfile-changes" className="m-0 text-body font-semibold text-ink">
+          <h2 id="lockfile-changes" className="m-0 text-body font-semibold text-ink">
             What a lockfile change adds
-          </h3>
+          </h2>
           <p className="m-0 max-w-[56ch] text-small text-ink-muted">
             Compares a lockfile with an older copy, such as the one from before a pull request, and checks only what is
             new or changed: dependencies from outside the registry, missing hashes, new install scripts, and packages
@@ -77,9 +77,9 @@ function MoreInspections({ onRun, busy }: { onRun: (request: More) => void; busy
           </div>
         </section>
         <section aria-labelledby="rules-and-advisories" className="flex flex-col gap-3">
-          <h3 id="rules-and-advisories" className="m-0 text-body font-semibold text-ink">
+          <h2 id="rules-and-advisories" className="m-0 text-body font-semibold text-ink">
             YARA-X rules and dependency advisories
-          </h3>
+          </h2>
           <PathPicker label="File or folder" value={target} onChange={setTarget} onBrowse={() => void choose("directory", "Choose what to scan", setTarget)} />
           <PathPicker label="YARA-X rules file you reviewed" value={rules} onChange={setRules} onBrowse={() => void choose("file", "Choose a YARA-X rules file", setRules)} />
           <p className="m-0 max-w-[56ch] text-small text-ink-muted">

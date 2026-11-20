@@ -67,6 +67,8 @@ export {
   countByPlace,
   DecisionFor,
   detailKey,
+  itemContext,
+  itemSentence,
   MarkReviewed,
   PanelFooter,
   PLACE_LABEL,

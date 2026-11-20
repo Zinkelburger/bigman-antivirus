@@ -27,7 +27,9 @@ export function SegmentedTabs<T extends string>({ label, tabs, active, onSelect 
     }
   };
   return (
-    <div role="tablist" aria-label={label} className="flex gap-1 border-b border-rule px-6">
+    // The rule runs the page's full width; the tabs keep to the content's.
+    <div className="!max-w-none border-b border-rule">
+      <div role="tablist" aria-label={label} className="flex max-w-[84rem] gap-1 px-6">
       {tabs.map((t, i) => {
         const selected = t.id === active;
         return (
@@ -51,6 +53,7 @@ export function SegmentedTabs<T extends string>({ label, tabs, active, onSelect 
           </button>
         );
       })}
+    </div>
     </div>
   );
 }

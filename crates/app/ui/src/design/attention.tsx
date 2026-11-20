@@ -72,6 +72,21 @@ export function detailKey(item: OpenItem): string {
   }
 }
 
+/** What an entry to review says in a list: what was found, never just which check ran. */
+export const itemSentence = (item: OpenItem) => item.headline ?? item.event.summary;
+
+/**
+ * The line under it, when the sentence is the finding: which check found it
+ * and where (the entry's own sentence, without its count), and how many more
+ * findings that check holds.
+ */
+export function itemContext(item: OpenItem): string | undefined {
+  if (item.headline === null) return undefined;
+  if (item.event.source === "hardening") return "A setting Bigman suggests changing";
+  const [check] = item.event.summary.split(" · ");
+  return item.more > 0 ? `${check ?? ""} · ${item.more === 1 ? "1 more finding" : `${String(item.more)} more findings`}` : check;
+}
+
 /** Whether two entries belong to the same item: the same source and key. */
 export const sameItem = (a: Pick<Event, "source" | "key">, b: Pick<Event, "source" | "key">) => a.source === b.source && a.key === b.key;
 

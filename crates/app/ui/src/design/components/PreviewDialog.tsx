@@ -1,6 +1,6 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import { X } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ActionButton } from "./ActionButton";
 import { EvidenceBlock } from "./EvidenceBlock";
 
@@ -58,6 +58,13 @@ export function PreviewDialog({
 }: PreviewDialogProps) {
   const [phase, setPhase] = useState<Phase>({ step: "plan" });
   const [acknowledged, setAcknowledged] = useState(false);
+  // What had focus when the dialog was asked for, noted before the dialog takes it.
+  const opener = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (open && document.activeElement instanceof HTMLElement && !document.activeElement.closest("[role=dialog][aria-modal=true]")) {
+      opener.current = document.activeElement;
+    }
+  }, [open]);
   const run = async (action: () => Promise<ReactNode>) => {
     setPhase({ step: "running" });
     try {
@@ -85,7 +92,17 @@ export function PreviewDialog({
             e.preventDefault();
             (e.currentTarget as HTMLElement).querySelector<HTMLElement>("[data-dialog-title]")?.focus();
           }}
-          onCloseAutoFocus={onCloseAutoFocus}
+          // Focus goes back to whatever opened the dialog, unless the caller places it itself.
+          onCloseAutoFocus={
+            onCloseAutoFocus ??
+            ((e) => {
+              const from = opener.current;
+              if (from?.isConnected) {
+                e.preventDefault();
+                from.focus();
+              }
+            })
+          }
           className="fixed top-1/2 left-1/2 z-50 flex max-h-[85vh] w-[min(640px,calc(100vw-48px))] -translate-x-1/2 -translate-y-1/2 flex-col rounded-panel border border-rule bg-surface shadow-panel"
         >
           <div className="flex items-center justify-between gap-4 border-b border-rule px-5 py-3">
@@ -100,7 +117,7 @@ export function PreviewDialog({
               <X aria-hidden size={16} />
             </Dialog.Close>
           </div>
-          <Dialog.Description className="sr-only">{description}</Dialog.Description>
+          <Dialog.Description className="sr-only">{phase.step === "plan" || phase.step === "running" ? description : "What happened."}</Dialog.Description>
           {/* Children keep their height and the body scrolls: a long plan never squashes the exact command out of view. */}
           <div className="relative flex min-h-0 flex-col gap-4 overflow-y-auto px-5 py-4 text-body [&>*]:shrink-0">
             {phase.step === "result" ? (

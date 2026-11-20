@@ -5,6 +5,7 @@
 // the Overview tile say how many are left and link to Setup. None of it is a
 // finding about the computer, so none of it is ever given a severity.
 import { useQueryClient } from "@tanstack/react-query";
+import { useId } from "react";
 import { useCheck, useHistory, usePolicy, useReadiness, type Readiness, type Report, type ScheduledCheck, type SourceStatus } from "@/ipc";
 import { ActionDialog } from "./action";
 import { ActionButton } from "./components/ActionButton";
@@ -54,6 +55,7 @@ export function ScheduleLine({
   const copy = SCHEDULE[name] ?? { ran: "Checked", every: "" };
   const last = Math.max(check?.last ?? 0, ranAt ?? 0) || null;
   const now = nowSeconds();
+  const id = useId();
   const text = check?.off
     ? `${last ? `${copy.ran} ${ago(last, now)}. ` : ""}It no longer runs on its own: ${SWITCH_OF[name] ?? "this check"} is off in Setup › Settings.`
     : last
@@ -61,9 +63,12 @@ export function ScheduleLine({
       : `Not run yet. ${copy.every.replace(/\.$/, "")}, the first time within ten minutes of starting.`;
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-      <span className="text-small text-ink-muted">{text}</span>
+      <span id={id} className="text-small text-ink-muted">
+        {text}
+      </span>
       {onCheck && (
-        <ActionButton variant="quiet" busy={busy} onClick={onCheck}>
+        // Several checks on one view each have this button; its sentence says which.
+        <ActionButton variant="quiet" busy={busy} onClick={onCheck} aria-describedby={id}>
           Check now
         </ActionButton>
       )}

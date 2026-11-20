@@ -6,6 +6,7 @@ import {
   ActionDialog,
   ago,
   CoverageList,
+  Disclosure,
   hardeningSummary,
   EvidenceBlock,
   IncompleteNotice,
@@ -52,12 +53,7 @@ function Prose({ title, children }: { title: string; children: ReactNode }) {
 /** A collapsed group whose summary is a heading, so the outline stays whole when it opens. */
 function Collapsed({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <details className="rounded-panel border border-rule bg-surface p-4">
-      <summary className="cursor-pointer text-ink">
-        <h2 className="m-0 inline text-body font-semibold">{title}</h2>
-      </summary>
-      <div className="mt-3">{children}</div>
-    </details>
+    <Disclosure summary={<h2 className="m-0 inline text-body font-semibold">{title}</h2>}>{children}</Disclosure>
   );
 }
 
@@ -133,11 +129,13 @@ function SuggestionRow({ suggestion: s }: { suggestion: Suggestion }) {
       <span className="pt-0.5">
         <SeverityBadge severity={s.severity} />
       </span>
-      <span className="flex min-w-0 max-w-[72ch] flex-col gap-0.5">
+      <span className="flex min-w-0 max-w-[56ch] flex-col gap-0.5">
         <h3 id={titleId} className="m-0 text-body font-semibold text-ink">
           {s.title}
         </h3>
-        <span className="line-clamp-2 text-small text-ink-muted">{s.summary}</span>
+        <span className="line-clamp-2 text-small text-ink-muted" title={s.summary}>
+          {s.summary}
+        </span>
         {s.fix.kind === "blocked" && <span className="text-small text-ink">Not now: {s.fix.reason}</span>}
         <NeedsPassword suggestion={s} />
       </span>
@@ -172,7 +170,7 @@ export function HardeningView() {
       <div className="flex flex-col gap-1">
         {line ? <h2 className="m-0 text-body font-semibold text-ink">{line}</h2> : <StatusLine ranAt={data.report.created} now={now} />}
         <ScheduleLine name="hardening" ranAt={data.report.created} busy={review.isFetching} onCheck={() => void review.refetch()} />
-        <p className="m-0 max-w-[64ch] text-small text-ink-muted">
+        <p className="m-0 max-w-[56ch] text-small text-ink-muted">
           Settings you could change to close a way in. Each one says what it costs, and nothing changes until you confirm a
           preview of the exact commands.
         </p>

@@ -68,7 +68,7 @@ describe("Entries to review", () => {
     await user.click(within(screen.getByRole("listbox", { name: /^Entries to review/ })).getByRole("option", { name: /8 more entries to review/ }));
     expect(useShell.getState()).toMatchObject({ tab: "activity", openOnly: true });
     // Its panel is the suggestion's own, decision included, without leaving the list.
-    await user.click(await within(await screen.findByRole("listbox", { name: "Activity" })).findByRole("option", { name: /The SSH server is on/ }));
+    await user.click(await within(await screen.findByRole("listbox", { name: "Activity" })).findByRole("option", { name: /Turn off the SSH server/ }));
     const panel = await screen.findByRole("dialog", { name: "Turn off the SSH server" });
     await user.click(within(panel).getByRole("button", { name: "Leave as it is…" }));
     const dialog = await screen.findByRole("dialog", { name: "Leave as it is: Turn off the SSH server" });

@@ -8,9 +8,10 @@ import {
   FilterChips,
   fold,
   IncompleteNotice,
+  itemContext,
+  itemSentence,
   nowSeconds,
   PageHeader,
-  sameItem,
   SearchField,
   SegmentedTabs,
   SendingNote,
@@ -71,18 +72,17 @@ function Entries() {
   const now = nowSeconds();
 
   const byId = useMemo(() => new Map<string, Event>((events.data ?? []).map((e) => [String(e.id), e])), [events.data]);
-  // A row is to review while its item is open; the row folds every entry of that item.
-  const openKeys = useMemo(
-    () => new Set((openItems.data ?? []).map((i) => `${i.event.source}\0${i.event.key}`)),
-    [openItems.data],
-  );
+  // A row is to review while its item is open; the row folds every entry of that
+  // item, and says what was found, as Overview's list does.
+  const openByKey = useMemo(() => new Map((openItems.data ?? []).map((i) => [`${i.event.source}\0${i.event.key}`, i])), [openItems.data]);
   const folded = useMemo(
     () =>
       fold((events.data ?? []).map(eventOccurrence)).map((e) => {
         const event = byId.get(e.id);
-        return { ...e, open: event !== undefined && openKeys.has(`${event.source}\0${event.key}`) };
+        const item = event && openByKey.get(`${event.source}\0${event.key}`);
+        return item ? { ...e, open: true, summary: itemSentence(item), detail: itemContext(item) } : { ...e, open: false };
       }),
-    [events.data, byId, openKeys],
+    [events.data, byId, openByKey],
   );
   const openCount = folded.filter((e) => e.open).length;
   // Counts are of rows on screen, not of raw events.
@@ -131,18 +131,21 @@ function Entries() {
             </EmptyState>
           ) : (
             <>
+              {/* Two rows: what to show and how it is rated, then where it came from. */}
               <div className="grid grid-cols-[max-content_minmax(0,1fr)] items-center gap-x-3 gap-y-2">
                 <span aria-hidden className="text-small font-semibold text-ink-muted">Show</span>
-                <FilterChips
-                  label="Show only entries to review"
-                  options={TO_REVIEW.map((o) => ({ ...o, count: openCount }))}
-                  selected={new Set(openOnly ? ["open"] : [])}
-                  onChange={(next) => setOpenOnly(next.has("open"))}
-                />
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                  <FilterChips
+                    label="Show only entries to review"
+                    options={TO_REVIEW.map((o) => ({ ...o, count: openCount }))}
+                    selected={new Set(openOnly ? ["open"] : [])}
+                    onChange={(next) => setOpenOnly(next.has("open"))}
+                  />
+                  <span aria-hidden className="h-5 w-px bg-rule" />
+                  <FilterChips label="Filter by severity" options={SEVERITIES} selected={severities} onChange={setSeverities} />
+                </div>
                 <span aria-hidden className="text-small font-semibold text-ink-muted">Source</span>
                 <FilterChips label="Filter by source" options={sourceOptions} selected={sources} onChange={setSources} />
-                <span aria-hidden className="text-small font-semibold text-ink-muted">Severity</span>
-                <FilterChips label="Filter by severity" options={SEVERITIES} selected={severities} onChange={setSeverities} />
               </div>
               <Timeline
                 label="Activity"
@@ -152,9 +155,7 @@ function Entries() {
                 onOpen={(entry) => {
                   const event = byId.get(entry.id);
                   if (!event) return;
-                  // An entry to review is titled by what was found, as Overview titles it.
-                  const item = openItems.data?.find((i) => sameItem(i.event, event));
-                  open({ title: item?.headline ?? entry.summary, content: <EventPanel event={event} onDecide={openProtect} /> });
+                  open({ title: entry.summary, content: <EventPanel event={event} onDecide={openProtect} /> });
                 }}
                 empty={
                   filtering ? (

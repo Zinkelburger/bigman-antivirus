@@ -26,10 +26,12 @@ function BaselineAdvice({ report }: { report: Report }) {
       </p>
     );
   }
-  const rated = [high ? `${String(high)} High` : "", review ? `${String(review)} Review` : ""].filter(Boolean).join(" and ");
+  // "1 entry is rated Review", "3 entries are rated: 1 High and 2 Review".
+  const rated = high + review === 1 ? (high ? "High" : "Review") : `: ${[high ? `${String(high)} High` : "", review ? `${String(review)} Review` : ""].filter(Boolean).join(" and ")}`;
   return (
     <p className="m-0 max-w-[56ch] text-ink">
-      {plural(high + review, "entry")} {high + review === 1 ? "is" : "are"} rated {rated}. Read {high + review === 1 ? "it" : "them"}{" "}
+      {plural(high + review, "entry")} {high + review === 1 ? "is rated " : "are rated"}
+      {rated}. Read {high + review === 1 ? "it" : "them"}{" "}
       above before you say you recognise the list. If one is unfamiliar, search its name, or ask whoever set up this computer.
     </p>
   );

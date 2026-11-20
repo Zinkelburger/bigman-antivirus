@@ -8,7 +8,8 @@ export function PathText({ path, className = "" }: { path: string; className?: s
   const name = cut >= 0 ? path.slice(cut + 1) : path;
   return (
     <span title={path} className={`flex min-w-0 font-mono ${className}`}>
-      <span className="min-w-0 truncate">{folder}</span>
+      {/* Never narrower than "/h…": a folder cut to nothing would read as a different path. */}
+      {folder && <span className="min-w-[4ch] truncate">{folder}</span>}
       <span className="max-w-full shrink-0 truncate">{name}</span>
     </span>
   );

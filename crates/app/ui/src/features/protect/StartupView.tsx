@@ -77,7 +77,7 @@ export function StartupView() {
       ) : (
         <StatusLine ranAt={latest.created} now={now} />
       )}
-      <p className="m-0 max-w-[60ch] text-ink-muted">
+      <p className="m-0 max-w-[56ch] text-ink-muted">
         {first
           ? `Bigman recorded these files on its own. Look through them for anything you do not recognise, such as a program started from your home folder, Downloads or /tmp, or an SSH key you did not add. Recognising them is your decision: later comparisons then list only what changes.`
           : `You said you recognise them on ${formatDate(baseline)}. Bigman compares the files with that list and lists only what changed.`}
@@ -90,7 +90,8 @@ export function StartupView() {
       {report ? (
         // The full list, its findings first, and the "I recognise these…" that decides it.
         (heading !== null || report.errors.length > 0) && (
-          <section aria-label="Startup files" className="rounded-panel border border-rule bg-surface p-4">
+          // The list has its own frame; the section around it has none, so nothing is boxed twice.
+          <section aria-label="The comparison">
             <ReportPanel report={report} now={now} inline subjectShown />
           </section>
         )
@@ -99,7 +100,7 @@ export function StartupView() {
       ) : (
         <Skeleton shape="rows" count={5} />
       )}
-      <div className="max-w-[60ch] text-small text-ink-muted">
+      <div className="max-w-[56ch] text-small text-ink-muted">
         <Disclosure panel={false} summary="What Bigman compares">
           <p className="m-0">Files that start programs or decide how you log in: {WHAT}</p>
           {report && heading === null && <CoverageList coverage={report.coverage} errors={report.errors} />}

@@ -2,12 +2,13 @@
 // finding's evidence (level three), plus the report's life-list entry.
 // Composed only from design components.
 import type { ColumnDef } from "@tanstack/react-table";
-import { BellRing, FileSearch, FolderSearch, ListChecks, ScanSearch, Stethoscope, type LucideIcon } from "lucide-react";
+import { BellRing, ChevronRight, FileSearch, FolderSearch, ListChecks, ScanSearch, Stethoscope, type LucideIcon } from "lucide-react";
 import { useRules, type Finding, type Report } from "@/ipc";
 import { CoverageList } from "./components/CoverageList";
 import { DataTable } from "./components/DataTable";
 import { EvidenceBlock } from "./components/EvidenceBlock";
 import { KeyValue } from "./components/KeyValue";
+import { PathText } from "./components/PathText";
 import { maxSeverity, SEVERITY_RANK, SeverityBadge } from "./components/SeverityBadge";
 import { ReportFollowUp } from "./report-actions";
 import { useDrilldown } from "./drilldown";
@@ -215,6 +216,89 @@ const columns: ColumnDef<IndexedFinding>[] = [
   },
 ];
 
+/** One startup file from a comparison: where it is, what kind it is, and which package it belongs to. */
+interface StartupEntry {
+  finding: IndexedFinding;
+  path: string;
+  kind: string;
+  owner: string;
+}
+
+/**
+ * A startup comparison's findings as files. The daemon writes each one's
+ * evidence as the path, its kind, then who owns it; when a finding is not in
+ * that shape the table is used instead, so nothing is guessed.
+ */
+function startupEntries(findings: IndexedFinding[]): StartupEntry[] | null {
+  const entries = findings.map((finding) => {
+    const [path = "", kind = "", owner = ""] = finding.evidence.split("\n");
+    return { finding, path, kind: kind.split(", ")[0] ?? kind, owner };
+  });
+  return entries.every((e) => e.finding.rule.startsWith("persistence.") && /^[/~]/.test(e.path) && e.kind !== "") ? entries : null;
+}
+
+const fromPackage = (e: StartupEntry) => e.owner.startsWith("Owned by ");
+
+/**
+ * The startup files, by kind, each one a path you can recognise with the
+ * package it came from. Kinds with a rated entry come first, then kinds with a
+ * file no package owns, and both are open: those are the ones only you can
+ * vouch for. Kinds that are all a package's own files stay folded.
+ */
+function StartupEntries({ entries, onOpen }: { entries: StartupEntry[]; onOpen: (f: Finding) => void }) {
+  const kinds = new Map<string, StartupEntry[]>();
+  for (const e of entries) kinds.set(e.kind, [...(kinds.get(e.kind) ?? []), e]);
+  const rank = (list: StartupEntry[]) => {
+    const worst = maxSeverity(list.map((e) => e.finding.severity));
+    return worst && worst !== "info" ? 2 + SEVERITY_RANK[worst] : list.some((e) => !fromPackage(e)) ? 1 : 0;
+  };
+  const groups = [...kinds].sort((a, b) => rank(b[1]) - rank(a[1]) || a[0].localeCompare(b[0]));
+  return (
+    <div aria-label="Startup files" role="group" className="flex flex-col rounded-panel border border-rule bg-surface">
+      {groups.map(([kind, list]) => {
+        const worst = maxSeverity(list.map((e) => e.finding.severity));
+        const own = list.filter((e) => !fromPackage(e)).length;
+        return (
+          <details key={kind} open={rank(list) > 0} className="group border-b border-rule last:border-b-0">
+            <summary className="flex min-h-10 cursor-pointer list-none items-center gap-2 px-4 py-2 hover:bg-ground [&::-webkit-details-marker]:hidden">
+              <ChevronRight aria-hidden size={14} className="shrink-0 text-ink-muted transition-transform group-open:rotate-90 motion-reduce:transition-none" />
+              <span className="font-semibold text-ink first-letter:uppercase">{kind}</span>
+              <span className="text-small text-ink-muted">
+                {String(list.length)}
+                {own === 0 ? ", all from packages" : own === list.length ? ", none from a package" : `, ${String(own)} not from a package`}
+              </span>
+              {worst && worst !== "info" && (
+                <span className="ml-auto">
+                  <SeverityBadge severity={worst} />
+                </span>
+              )}
+            </summary>
+            <ul className="m-0 flex list-none flex-col p-0 pb-1">
+              {[...list]
+                .sort((a, b) => SEVERITY_RANK[b.finding.severity] - SEVERITY_RANK[a.finding.severity] || Number(fromPackage(a)) - Number(fromPackage(b)) || a.path.localeCompare(b.path))
+                .map((e) => (
+                  <li key={e.finding.index}>
+                    <button
+                      type="button"
+                      onClick={() => onOpen(e.finding)}
+                      className="flex w-full cursor-pointer flex-col gap-0.5 border-0 bg-transparent py-1.5 pr-4 pl-10 text-left hover:bg-ground"
+                    >
+                      <PathText path={e.path} className="text-small text-ink" />
+                      <span className="text-small text-ink-muted">
+                        {e.finding.severity !== "info" && <span className="font-semibold text-ink">{e.finding.summary}. </span>}
+                        {e.owner}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+            </ul>
+          </details>
+        );
+      })}
+    </div>
+  );
+}
+
 /** The registry's explanation of a finding's rule, so every finding says what it means. */
 export function AboutRule({ id }: { id: string }) {
   const rule = useRules().data?.find((r) => r.id === id);
@@ -336,6 +420,7 @@ export function ReportPanel({
     .filter((f) => f.severity !== "info")
     .sort((a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity])[0];
   const identity = packageIdentity(report);
+  const startup = report.kind === "Persistence changes" && findings.length > 0 ? startupEntries(findings) : null;
   const openFinding = (f: Finding) => push({ title: f.summary, content: <FindingEvidence finding={f} report={report} /> });
   return (
     <div className="flex flex-col gap-4">
@@ -355,7 +440,9 @@ export function ReportPanel({
           Local read detection verified: a real read produced a fresh receipt from the monitor.
         </p>
       )}
-      {findings.length > 0 ? (
+      {startup ? (
+        <StartupEntries entries={startup} onOpen={openFinding} />
+      ) : findings.length > 0 ? (
         <DataTable
           label={status === "Findings to review" ? "Findings" : "Notes"}
           columns={columns}

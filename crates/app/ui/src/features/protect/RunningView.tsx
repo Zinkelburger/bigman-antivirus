@@ -281,7 +281,7 @@ const HOW = [
 
 function How({ muted }: { muted: boolean }) {
   return (
-    <div className={`flex max-w-[64ch] flex-col gap-2 ${muted ? "text-small text-ink-muted" : "text-ink"}`}>
+    <div className={`flex max-w-[56ch] flex-col gap-2 ${muted ? "text-small text-ink-muted" : "text-ink"}`}>
       {HOW.map((p) => (
         <p key={p} className="m-0">
           {p}
