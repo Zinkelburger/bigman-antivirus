@@ -203,8 +203,8 @@ elif cmd == 'helper-idle':
     s = helper_connect()
     start = time.monotonic()
     s.settimeout(30)
-    gone = s.recv(1) == b''
-    print('closed after %.1f s' % (time.monotonic() - start) if gone else 'still open')
+    got = s.recv(4096)
+    print('closed after %.1f s' % (time.monotonic() - start) if got == b'' else 'it said: %r' % got)
 PY
 chmod 0644 /srv/client.py
 ask() { as_user "$1" python3 /srv/client.py ask "$2"; }
@@ -737,6 +737,7 @@ info "alice watches a decoy on tmpfs, root reads it: $(tr '\n' ' ' <<< "$event")
 sleep 1
 limit5=$(as_user alice python3 /srv/client.py helper-hold 4)
 check "a fifth connection from one account is refused" grep -q 'Too many connections' <<< "$limit5"
+sleep 1
 idle=$(as_user alice python3 /srv/client.py helper-idle)
 info "a connection that sends nothing: $idle"
 check "is closed after about five seconds" grep -Eq 'closed after [4-7]\.' <<< "$idle"
