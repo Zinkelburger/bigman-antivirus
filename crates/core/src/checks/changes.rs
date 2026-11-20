@@ -916,7 +916,8 @@ pub fn compare(
             }
         }
         r.coverage.push(
-            "Nothing is marked as known yet. Look through this list before you mark it as known.".into(),
+            "Nothing is marked as known yet. Look through this list before you mark it as known."
+                .into(),
         );
         return;
     };

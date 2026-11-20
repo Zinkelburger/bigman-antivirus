@@ -128,6 +128,10 @@ class MockDaemon {
     // The daemon's schedule has compared the startup files: a first list to mark,
     // or, on a machine already set up, the comparison with the list marked before.
     if (scenario === "calm" || scenario === "incomplete") this.baseline = NOW - 20 * 86_400;
+    // The schedule's startup list, entered as the daemon enters it (an entry to review when it rates one).
+    if (scenario !== "empty") {
+      this.reports = [startupReport(scenario, "3f6c2a1e-0000-4000-8000-600000000001", NOW - 25 * 60), ...this.reports].sort((a, b) => b.created - a.created);
+    }
     // A calm machine has its daily security-updates check on record.
     if (scenario === "calm") {
       this.reports = [...this.reports, securityUpdates("calm", "3f6c2a1e-0000-4000-8000-500000000001", NOW - 3 * 3_600)].sort((a, b) => b.created - a.created);
@@ -140,9 +144,7 @@ class MockDaemon {
       this.log.push({ id: 1, at: NOW - 2 * 86_400, source: beam.source, key: beam.key, verb: "looked", reopen: false, by: "sam", subject: beam.key, through: beam.id });
     }
     // The schedule has also checked the running system and the AI skills once.
-    // (Its startup list enters no entry here, so the fixture counts stay put.)
     if (scenario !== "empty") {
-      this.reports = [startupReport(scenario, "3f6c2a1e-0000-4000-8000-600000000001", NOW - 25 * 60), ...this.reports].sort((a, b) => b.created - a.created);
       const running = runningReport(this.runningRows, "3f6c2a1e-0000-4000-8000-600000000002", NOW - 4 * 60, scenario);
       this.runningItems.set(running.id, this.runningRows);
       const skills = skillsReport(this.skills, "3f6c2a1e-0000-4000-8000-600000000003", NOW - 60);

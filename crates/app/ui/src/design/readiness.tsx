@@ -234,7 +234,7 @@ export function ReadyDetail({ item, readiness, brief = false, go }: { item: Read
           <>
             {p("These are the files that start programs or decide how you log in. Bigman lists them within ten minutes of starting; then you look through the list and mark it as known.")}
             {row(
-              <ActionButton key="compare" variant="quiet" busy={compare.isPending} onClick={() => compare.mutate({ type: "changes" })}>
+              <ActionButton key="compare" busy={compare.isPending} onClick={() => compare.mutate({ type: "changes" })}>
                 List them now
               </ActionButton>,
             )}

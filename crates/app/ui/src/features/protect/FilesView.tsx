@@ -121,7 +121,6 @@ function LastScan({ last, now }: { last: Report | undefined; now: number }) {
           )}
         </div>
       </div>
-      {last && flagged > 0 && <FlaggedFiles report={last.id} />}
     </section>
   );
 }
@@ -146,7 +145,11 @@ export function FilesView() {
   const held = (quarantine.data ?? []).filter((q) => !q.restored).length;
   return (
     <div className="flex flex-col gap-6">
-      <LastScan last={scans[0]} now={now} />
+      <div className="flex flex-col gap-3">
+        <LastScan last={scans[0]} now={now} />
+        {/* Beside the result, not nested in it: each flagged file is its own panel with its decision. */}
+        {scans[0] && <FlaggedFiles report={scans[0].id} />}
+      </div>
 
       <section aria-labelledby="in-quarantine" className="flex flex-col gap-2">
         <h2 id="in-quarantine" className="m-0 text-body font-semibold text-ink">

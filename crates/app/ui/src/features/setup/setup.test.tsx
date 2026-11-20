@@ -134,6 +134,7 @@ describe("Setup when an organization manages Bigman", () => {
   it("says first that Bigman is managed, what is fixed, what is sent and where, who to ask, and that it runs as you", async () => {
     renderWithDaemon(<SetupPage />, "managed");
     const panel = (await screen.findByRole("heading", { name: "Managed by your organization" })).closest("li");
+    // The details sit in a disclosure under the statement: present, one click away.
     if (!panel) throw new Error("managed panel missing");
     expect(panel.parentElement?.firstElementChild).toBe(panel);
     const text = panel.textContent;
@@ -146,7 +147,8 @@ describe("Setup when an organization manages Bigman", () => {
     expect(text).toMatch(/Whole files and Bigman's reports are not sent\./);
     expect(text).toMatch(/Your organization fixes sending to the system journal and whether evidence is included\./);
     expect(text).toMatch(/checks\.watch_everything \(not something this version of Bigman knows\)/);
-    expect(text).toMatch(/Bigman still runs as you\. .*you can stop it under Bigman's readiness; your organization then sees a last record saying it stopped/);
+    expect(text).toMatch(/Bigman still runs as you, and you can stop it; your organization then sees that it stopped\./);
+    expect(text).toMatch(/You can stop it under Bigman's readiness; your organization then sees a last record saying it stopped/);
     expect(text).toMatch(/Who to ask about these settings: IT Security · security@example\.com · https:\/\/intranet\.example\/security\./);
     expect(text).toMatch(/The settings come from \/etc\/bigman\/policy\.toml/);
   });

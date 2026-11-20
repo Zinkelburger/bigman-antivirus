@@ -1,4 +1,5 @@
 import type { ColumnDef } from "@tanstack/react-table";
+import { useState } from "react";
 import {
   ActionButton,
   DataTable,
@@ -72,7 +73,7 @@ const openColumns = (now: number): ColumnDef<OpenItem>[] => [
     header: "When",
     accessorFn: (i) => i.event.at,
     cell: ({ row }) => ago(row.original.event.at, now),
-    meta: { width: "8rem" },
+    meta: { width: "9.5rem" },
   },
   {
     id: "seen",
@@ -121,7 +122,7 @@ function ResultLine({
           </h2>
           <DataTable
             label="Entries to review"
-            columns={openColumns(now)}
+            columns={openColumns(now).filter((c) => c.id !== "seen" || items.some((i) => i.event.seen_before > 0))}
             data={items}
             getRowId={(i) => `${i.event.source}\0${i.event.key}`}
             onOpen={onOpen}
@@ -157,7 +158,7 @@ function useFlaggedFiles(scan: Report | null): number | null {
 const DAY = 86_400;
 
 function updatesTile(r: Report | undefined, now: number) {
-  if (!r) return { state: "empty" as const, value: "Not checked", detail: "Bigman checks daily while background checks run. Open to check now.", severity: null };
+  if (!r) return { state: "empty" as const, value: "Not checked yet", detail: "Bigman checks once a day, the first time about ten minutes after it starts.", severity: null };
   const age = now - r.created;
   const exploited = r.findings.filter((f) => f.rule === "advisory.exploited").length;
   const restart = r.findings.some((f) => f.rule === "advisory.reboot-required");
@@ -182,56 +183,95 @@ function updatesTile(r: Report | undefined, now: number) {
   };
 }
 
-/** The steps a person still has to take, as one short guided sequence. Gone once Bigman is ready. */
-function GettingStarted({ onOpenSetup }: { onOpenSetup: () => void }) {
+/**
+ * What is left before Bigman is fully working, counted as Setup, the tile and
+ * the status strip count it, split by who finishes each item: numbered steps
+ * for the person, then what Bigman finishes on its own and, on a managed
+ * laptop, what is left to whoever looks after the computer. While entries to
+ * review lead the page it folds to one line.
+ */
+function GettingStarted({ onOpenSetup, folded }: { onOpenSetup: () => void; folded: boolean }) {
   const readiness = useReadiness().data;
   const policy = usePolicy().data;
   const openProtect = useShell((s) => s.openProtect);
+  const [shown, setShown] = useState(false);
   if (!readiness) return null;
-  const items = readinessItems(readiness);
-  const open = items.filter((i) => i.required && !i.done && i.step);
-  // On a managed laptop, installing tools and joining groups are the
-  // organization's to decide: Setup shows them as they are, with their action,
-  // but they are not set as the employee's to-dos. Marking the startup files as
-  // known stays theirs: only the person at the keyboard recognises them.
-  const steps = policy?.managed ? open.filter((i) => i.id === "baseline") : open;
-  const forOrg = open.length - steps.length;
-  if (steps.length === 0) return null;
-  const done = items.filter((i) => i.required && i.done).length;
-  const required = items.filter((i) => i.required).length;
+  const left = readinessItems(readiness).filter((i) => i.required && !i.done);
+  if (left.length === 0) return null;
+  const managed = policy?.managed ?? false;
+  // Installing tools and joining groups are an organization's on a managed laptop;
+  // only the person at the keyboard can say they recognise their startup files.
+  const theirs = (i: (typeof left)[number]) => i.step && (!managed || i.id === "baseline");
+  const steps = left.filter(theirs);
+  const forOrg = left.filter((i) => i.step && !theirs(i));
+  const itself = left.filter((i) => !i.step);
   const locked = Object.keys(policy?.locks ?? {}).filter((k) => k.startsWith("checks."));
+  const title = `${left.length === 1 ? "One thing" : `${String(left.length)} things`} left before Bigman is fully working`;
+  const parts = [
+    steps.length ? `${steps.length === 1 ? "one is" : `${String(steps.length)} are`} for you` : null,
+    itself.length ? `${itself.length === 1 ? "one" : String(itself.length)} Bigman finishes on its own` : null,
+    forOrg.length ? `${forOrg.length === 1 ? "one is" : `${String(forOrg.length)} are`} for whoever looks after this computer` : null,
+  ].filter((x): x is string => x !== null);
+  if (folded && !shown) {
+    return (
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-panel border border-rule bg-surface px-4 py-2">
+        <span className="text-body text-ink">
+          <span className="font-semibold">{title}</span>
+          <span className="text-ink-muted">: {parts.join(", ")}.</span>
+        </span>
+        <ActionButton variant="quiet" onClick={() => setShown(true)}>
+          Show the steps
+        </ActionButton>
+      </div>
+    );
+  }
   return (
     <section aria-labelledby="getting-started" className="flex flex-col gap-4 rounded-panel border border-rule bg-surface p-4">
       <div className="flex flex-col gap-1">
         <h2 id="getting-started" className="m-0 text-body font-semibold text-ink">
-          {steps.length === 1 ? "One step left to finish setting up Bigman" : `${String(steps.length)} steps left to finish setting up Bigman`}
+          {title}
         </h2>
         <p className="m-0 max-w-[60ch] text-ink-muted">
+          {parts.length ? `Of these, ${parts.join(", ")}. ` : ""}
           While it runs, Bigman checks new downloads and project folders, compares your startup files, and downloads security data and
           malware signatures once a day, all on its own.{" "}
-          {policy?.managed
+          {managed
             ? `Your organization manages it on this computer${locked.length ? " and set which of these run" : ""}; Setup says what it set and what it receives.`
-            : "Setup turns any of these off."}{" "}
-          {String(done)} of {String(required)} things Bigman needs are ready
-          {forOrg > 0 ? `; ${forOrg === 1 ? "one more is" : `${String(forOrg)} more are`} for whoever looks after this computer, and Setup lists ${forOrg === 1 ? "it" : "them"}` : ""}.
+            : "Setup turns any of these off."}
         </p>
       </div>
-      <ol className="m-0 flex list-none flex-col gap-4 p-0">
-        {steps.map((step, i) => (
-          <li key={step.id} className="grid grid-cols-[1.75rem_minmax(0,1fr)] gap-x-2">
-            <span aria-hidden className="mt-0.5 flex size-6 items-center justify-center rounded-full border border-rule-strong text-small font-semibold text-ink">
-              {i + 1}
-            </span>
-            <div className="flex min-w-0 flex-col gap-2">
-              <h3 className="m-0 text-body font-semibold text-ink">
-                <span className="sr-only">Step {i + 1}: </span>
-                {step.todo}
-              </h3>
-              <ReadyDetail item={step} readiness={readiness} brief go={{ openProtect: (view) => openProtect(view) }} />
-            </div>
-          </li>
-        ))}
-      </ol>
+      {steps.length > 0 && (
+        <ol className="m-0 flex list-none flex-col gap-4 p-0">
+          {steps.map((step, i) => (
+            <li key={step.id} className="grid grid-cols-[1.75rem_minmax(0,1fr)] gap-x-2">
+              <span aria-hidden className="mt-0.5 flex size-6 items-center justify-center rounded-full border border-rule-strong text-small font-semibold text-ink">
+                {i + 1}
+              </span>
+              <div className="flex min-w-0 flex-col gap-2">
+                <h3 className="m-0 text-body font-semibold text-ink">
+                  <span className="sr-only">Step {i + 1}: </span>
+                  {step.todo}
+                </h3>
+                <ReadyDetail item={step} readiness={readiness} brief go={{ openProtect: (view) => openProtect(view) }} />
+              </div>
+            </li>
+          ))}
+        </ol>
+      )}
+      {[...itself, ...forOrg].length > 0 && (
+        <ul className="m-0 flex list-none flex-col gap-1 p-0 text-small text-ink-muted">
+          {itself.map((i) => (
+            <li key={i.id}>
+              Bigman finishes on its own: {i.title.charAt(0).toLowerCase() + i.title.slice(1)}.
+            </li>
+          ))}
+          {forOrg.map((i) => (
+            <li key={i.id}>
+              For whoever looks after this computer: {i.title.charAt(0).toLowerCase() + i.title.slice(1)}. Setup has the details.
+            </li>
+          ))}
+        </ul>
+      )}
       <div>
         <ActionButton variant="quiet" onClick={onOpenSetup}>
           Everything Bigman needs, in Setup
@@ -339,7 +379,7 @@ export function OverviewPage() {
         )}
         {data && openItems.data && <ResultLine items={openItems.data} status={data} now={now} onOpen={openItem} />}
         {/* Entries to review lead; what is left to set up follows them. */}
-        {!disconnected && <GettingStarted onOpenSetup={openSetup} />}
+        {!disconnected && <GettingStarted onOpenSetup={openSetup} folded={(openItems.data?.length ?? 0) > 0} />}
         {openItems.isError && !disconnected && (
           <IncompleteNotice title="Entries to review could not be listed" errors={[openItems.error.message]} />
         )}

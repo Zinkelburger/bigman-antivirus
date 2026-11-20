@@ -317,7 +317,8 @@ export function RunningView() {
   const info = list.length - review - known;
   const incomplete = full !== undefined && reportStatus(full) === "Incomplete";
   // One of the three results leads; the counts follow it.
-  const result = review ? `${String(review)} to review` : incomplete ? "Incomplete" : null;
+  // Rows, not entries: the tab counts entries to review, which a row enters once.
+  const result = review ? `${String(review)} rated Review or High, not marked as known` : incomplete ? "Incomplete" : null;
   const summary = [result, info ? `${String(info)} listed for information` : null, known ? `${String(known)} marked as known` : null]
     .filter(Boolean)
     .join(" · ");

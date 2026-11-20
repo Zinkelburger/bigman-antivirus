@@ -267,7 +267,7 @@ describe("Protect Running system", () => {
     expect(screen.getByText(/asks your system three questions in two different ways/)).toBeInTheDocument();
     expect(screen.getByText(/^Checked .* ago\. Bigman checks every ten minutes\.$/)).toBeInTheDocument();
     await user.click(await screen.findByRole("button", { name: "Check now" }));
-    const heading = await screen.findByRole("heading", { name: "4 to review · 2 listed for information · 1 marked as known" });
+    const heading = await screen.findByRole("heading", { name: "4 rated Review or High, not marked as known · 2 listed for information · 1 marked as known" });
     expect(heading).toHaveFocus();
     const grid = screen.getByRole("grid", { name: "Running system" });
     const rows = within(grid).getAllByRole("row").slice(1);
@@ -296,7 +296,7 @@ describe("Protect Running system", () => {
     await user.click(within(dialog).getByRole("button", { name: "Close dialog" }));
     // The panel follows the mark without losing its place, and focus stays in it.
     const taken = await within(panel).findByRole("button", { name: "Take back the mark…" });
-    expect(await screen.findByRole("heading", { name: "3 to review · 2 listed for information · 2 marked as known" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "3 rated Review or High, not marked as known · 2 listed for information · 2 marked as known" })).toBeInTheDocument();
     expect(taken).toHaveFocus();
   });
 
@@ -425,7 +425,7 @@ describe("Protect groups and decisions", () => {
     expect(await within(tabs).findByRole("tab", { name: "Running, 2 to review" })).toHaveAttribute("aria-selected", "true");
     expect(within(tabs).getAllByRole("tab").map((t) => t.textContent)).toEqual([
       "Running2",
-      "Startup files",
+      "Startup files1",
       "AI skills1",
       "Files1",
       "Hardening3",

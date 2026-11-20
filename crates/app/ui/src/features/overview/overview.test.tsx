@@ -1,4 +1,4 @@
-import { screen, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
 import { useShell } from "@/shell/store";
 import { renderWithDaemon } from "@/test-utils";
@@ -23,7 +23,9 @@ describe("Overview guided steps", () => {
 
   it("lists only the steps a person still has to take, and says what runs on its own", async () => {
     const { user } = renderWithDaemon(<OverviewPage />, "empty");
-    expect(await screen.findByRole("heading", { name: "3 steps left to finish setting up Bigman" })).toBeInTheDocument();
+    // One count, as the tile and the status strip count: four things, three of them yours.
+    expect(await screen.findByRole("heading", { name: "4 things left before Bigman is fully working" })).toBeInTheDocument();
+    expect(screen.getByText(/Of these, 3 are for you, one Bigman finishes on its own\./)).toBeInTheDocument();
     expect(screen.getByText(/compares your startup files, and downloads security data and malware signatures once a day/)).toBeInTheDocument();
     const steps = screen.getAllByRole("listitem").map((li) => li.textContent);
     expect(steps.some((t) => t.includes("Install ClamAV"))).toBe(true);
@@ -37,18 +39,22 @@ describe("Overview guided steps", () => {
     await user.click(await within(dialog).findByRole("button", { name: "Install" }));
     await within(dialog).findByText(/Installed clamav/);
     await user.click(within(dialog).getByRole("button", { name: "Close dialog" }));
-    expect(await screen.findByRole("heading", { name: "2 steps left to finish setting up Bigman" })).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Install ClamAV…" })).not.toBeInTheDocument());
+    expect(screen.getByRole("heading", { name: /things left before Bigman is fully working/ })).toBeInTheDocument();
   });
 
   it("is gone on a computer that is set up, and the tile says Ready", async () => {
     renderWithDaemon(<OverviewPage />, "calm");
     expect(await screen.findByRole("button", { name: /^Readiness.*Ready/ })).toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: /to finish setting up Bigman/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: /before Bigman is fully working/ })).not.toBeInTheDocument();
   });
 
-  it("says Bigman is managed, and still asks for what only the person can decide", async () => {
-    renderWithDaemon(<OverviewPage />, "managed");
+  it("says Bigman is managed, folds under the entries to review, and asks only for what the person can decide", async () => {
+    const { user } = renderWithDaemon(<OverviewPage />, "managed");
+    expect(await screen.findByText(/one is for you, one is for whoever looks after this computer/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Show the steps" }));
     expect(await screen.findByText(/Your organization manages it on this computer and set which of these run/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Join systemd-journal…" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Look through the list" })).toBeInTheDocument();
     expect(screen.queryByRole("switch")).not.toBeInTheDocument();
   });
@@ -56,6 +62,6 @@ describe("Overview guided steps", () => {
   it("is not shown while background checks are down, so it never claims they run", async () => {
     renderWithDaemon(<OverviewPage />, "disconnected");
     expect(await screen.findByText("Background checks are not running")).toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: /to finish setting up Bigman/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: /before Bigman is fully working/ })).not.toBeInTheDocument();
   });
 });

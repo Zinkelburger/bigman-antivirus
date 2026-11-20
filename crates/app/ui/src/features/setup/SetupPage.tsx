@@ -256,9 +256,55 @@ function Managed() {
       : `${org} manages Bigman on this computer. It decides ${plural(fixed, "setting")}, shown below as set by your organization, and ${
           settings === undefined ? "may receive records from it" : sending ? `receives ${SENT[settings.min_severity]} and a heartbeat ${every(settings.heartbeat_secs)}` : "receives nothing from it"
         }. Everything else is yours to decide.`;
+  const ask =
+    contact.length > 0 ? (
+      <>
+        Who to ask about these settings: <span className="break-all">{contact.join(" · ")}</span>.
+      </>
+    ) : (
+      "The file names no one to ask; ask whoever looks after this computer."
+    );
+  // The statement and who to ask are always in view; the details are one click away.
+  if (statement) {
+    return (
+      <li className="flex flex-col gap-2 border-b border-rule py-4">
+        <h2 className="m-0 text-title font-semibold text-ink">{title}</h2>
+        <p className="m-0 max-w-[56ch] font-semibold text-ink">{statement}</p>
+        <p className="m-0 max-w-[56ch] text-ink-muted">
+          {ask} Bigman still runs as you, and you can stop it{sending ? "; your organization then sees that it stopped" : ""}.
+        </p>
+        <div className="max-w-[56ch]">
+          <Disclosure panel={false} summary={<span className="text-ink">What your organization sets, and exactly what it receives</span>}>
+            <div className="flex flex-col gap-2">
+              <p className="m-0 text-ink-muted">{checks ?? "It does not fix which checks run on their own."}</p>
+              {notes && <p className="m-0 text-ink-muted">{notes}</p>}
+              {settings && (
+                <p className="m-0 text-ink-muted">
+                  {sending
+                    ? `What is sent: ${SENT[settings.min_severity]}${settings.evidence === "none" ? ", without its evidence," : ", with its evidence (the lines of scripts and files Bigman flagged, up to 8 KiB each),"} and a heartbeat ${every(settings.heartbeat_secs)} are written to ${places} on this computer, where your organization's log collector can pick them up. Records can contain file paths, program names, network addresses and package names. The heartbeat says that Bigman is running, which checks are on and which settings file is in force. Whole files and Bigman's reports are not sent.`
+                    : "What is sent: nothing. Sending records is off, so your organization receives nothing from Bigman on this computer."}
+                  {fixedExport.length > 0 ? ` Your organization fixes ${joined(fixedExport.map((k) => EXPORT_LOCKS[k] ?? k))}.` : ""}
+                </p>
+              )}
+              {(p.unknown.length > 0 || p.invalid.length > 0) && (
+                <p className="m-0 text-ink-muted">
+                  Some lines of the file are not used, so those settings stay yours:{" "}
+                  {[...p.unknown.map((k) => `${k} (not something this version of Bigman knows)`), ...p.invalid.map((i) => `${i.key} (${i.message})`)].join("; ")}.
+                </p>
+              )}
+              <p className="m-0 text-ink-muted">
+                Bigman reads only what your account can read. You can stop it under Bigman&apos;s readiness
+                {sending ? "; your organization then sees a last record saying it stopped, or heartbeats that stop arriving." : "."} The settings
+                come from {p.path}, which only an administrator of this computer can change.
+              </p>
+            </div>
+          </Disclosure>
+        </div>
+      </li>
+    );
+  }
   return (
     <Item title={title} done={null}>
-      {statement && <p className="m-0 max-w-[56ch] font-semibold text-ink">{statement}</p>}
       {tried && (
         <p className="m-0 max-w-[56ch] text-ink">
           bigmand reads a test policy file, <span className="break-all font-mono">{p.path}</span>, instead of /etc/bigman/policy.toml,
@@ -319,7 +365,7 @@ function StopChecks({ services }: { services: boolean }) {
   return (
     <>
       <div>
-        <ActionButton onClick={() => setOpen(true)}>
+        <ActionButton variant="quiet" onClick={() => setOpen(true)}>
           Stop background checks…
         </ActionButton>
       </div>

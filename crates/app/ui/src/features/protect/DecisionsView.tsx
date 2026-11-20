@@ -37,7 +37,7 @@ function Reopen({ decision }: { decision: PastDecision }) {
     }
   };
   return (
-    <ActionButton variant="quiet" busy={reviewed.isPending} onClick={takeBack}>
+    <ActionButton busy={reviewed.isPending} onClick={takeBack}>
       Take back
     </ActionButton>
   );
@@ -71,7 +71,6 @@ function Row({ decision: d }: { decision: PastDecision }) {
           <ActionDialog
             action={d.undo}
             label={d.undo.kind === "undo_hardening" ? "Undo…" : "Take back…"}
-            variant="quiet"
           />
         )}
         {d.reopenable && <Reopen decision={d} />}
