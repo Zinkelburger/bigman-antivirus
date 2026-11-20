@@ -201,11 +201,44 @@ pub fn record_matches(
     }
 }
 
+/// Where the time of Bigman's last successful signature download is kept.
+const LAST_UPDATE: &str = "signatures.updated";
+/// Signatures are downloaded at most once a day, whoever asks on a schedule.
+pub const UPDATE_EVERY: u64 = 86_400;
+
+/// When signatures were last brought up to date: Bigman's last successful
+/// download, or the signature files' own date, whichever is newer.
+pub fn last_update(store: &Store) -> Option<u64> {
+    let ours = fs::read_to_string(store.root.join(LAST_UPDATE))
+        .ok()
+        .and_then(|t| t.trim().parse::<u64>().ok());
+    let files = crate::checks::doctor::signatures(store).map(|s| s.updated);
+    ours.max(files)
+}
+
+/// The scheduled download, for bigmand's daily check and the packaged timer
+/// alike: nothing when signatures were brought up to date less than a day ago
+/// (checked under the update lock, so two schedulers asking at once download
+/// once). Whether signature updates are allowed at all (the
+/// update_signatures preference, or a policy locking it) is the caller's to
+/// decide first.
+pub fn update_if_due(store: &Store, stop: &Cancel) -> Result<Option<Report>> {
+    let _lock = store.lock("update.lock")?;
+    if last_update(store).is_some_and(|t| crate::model::now().saturating_sub(t) < UPDATE_EVERY) {
+        return Ok(None);
+    }
+    update_locked(store, stop).map(Some)
+}
+
 pub fn update(store: &Store, stop: &Cancel) -> Result<Report> {
+    let _lock = store.lock("update.lock")?;
+    update_locked(store, stop)
+}
+
+fn update_locked(store: &Store, stop: &Cancel) -> Result<Report> {
     let mut r = Report::new("Signature update", "Private ClamAV definitions");
     let db = store.root.join("signatures");
     private_dir(&db)?;
-    let _lock = store.lock("update.lock")?;
     let config = tempfile::NamedTempFile::new_in(&store.root)?;
     fs::write(
         config.path(),
@@ -223,6 +256,11 @@ pub fn update(store: &Store, stop: &Cancel) -> Result<Report> {
     if !o.ok() {
         r.errors
             .push(format!("Definition update failed: {:?}", o.code));
+    } else {
+        let _ = fs::write(
+            store.root.join(LAST_UPDATE),
+            crate::model::now().to_string(),
+        );
     }
     r.details = format!("{}\n{}", o.stdout, o.stderr);
     r.coverage.push(
@@ -323,6 +361,19 @@ pub fn scan(store: &Store, path: &Path, stop: &Cancel) -> Result<Report> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scheduled_download_waits_a_day_after_the_last_one() {
+        let d = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(d.path().join("state"))).unwrap();
+        // Brought up to date an hour ago: nothing runs (freshclam is never reached).
+        let hour_ago = crate::model::now() - 3_600;
+        fs::write(store.root.join(LAST_UPDATE), hour_ago.to_string()).unwrap();
+        assert!(last_update(&store) >= Some(hour_ago));
+        assert!(update_if_due(&store, &crate::runner::cancel())
+            .unwrap()
+            .is_none());
+    }
     #[test]
     fn quarantine_requires_matching_hash_and_restore_never_overwrites() {
         let d = tempfile::tempdir().unwrap();

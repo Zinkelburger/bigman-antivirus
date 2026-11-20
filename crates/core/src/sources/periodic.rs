@@ -8,7 +8,7 @@
 //! dealt with.
 use super::{gap, Collected, Ctx, Gap, Source};
 use crate::{
-    checks::{changes, channels, doctor, scan, setup},
+    checks::{changes, channels, scan, setup},
     model::{Report, SkipReason, SourceId},
     runner::{self, Cancel},
     store::{db::EventQuery, Store},
@@ -147,12 +147,9 @@ impl Periodic {
                 if !runner::available("freshclam") {
                     return None;
                 }
-                let fresh = doctor::signatures(ctx.store)
-                    .is_some_and(|s| ctx.now.saturating_sub(s.updated) < DAY);
-                if fresh {
-                    return None;
-                }
-                let updated = scan::update(ctx.store, stop);
+                // The same rule as the packaged timer's run (bigman update
+                // --scheduled): at most one download a day, whoever asks first.
+                let updated = scan::update_if_due(ctx.store, stop).transpose()?;
                 if updated.as_ref().is_ok_and(|r| r.errors.is_empty()) {
                     first_scan(ctx, stop);
                 }

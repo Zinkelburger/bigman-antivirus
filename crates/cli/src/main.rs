@@ -78,7 +78,14 @@ enum Commands {
     Pdf {
         path: PathBuf,
     },
-    Update,
+    /// Download ClamAV signatures into Bigman's private folder now.
+    Update {
+        /// As the daily timer runs it: only when signature updates are on
+        /// (Setup, or the organization's policy) and none ran in the last day,
+        /// so bigmand's own daily download and the timer never both download.
+        #[arg(long)]
+        scheduled: bool,
+    },
     Sandbox {
         report: String,
         #[arg(long)]
@@ -663,7 +670,8 @@ fn run() -> Result<()> {
             Some(result?)
         }
         Some(Commands::Pdf { path }) => Some(pdf::scan_pdf(&store, &path, &stop)?),
-        Some(Commands::Update) => Some(scan::update(&store, &stop)?),
+        Some(Commands::Update { scheduled: false }) => Some(scan::update(&store, &stop)?),
+        Some(Commands::Update { scheduled: true }) => scheduled_update(&store, &stop)?,
         Some(Commands::Sandbox {
             report,
             approve_sha256,
@@ -1266,6 +1274,43 @@ fn daemon_stop() -> Result<()> {
     }
     println!("bigmand stopped. The desktop app starts it again whenever it is open, and so does your next login if the background services are installed.");
     Ok(())
+}
+
+/// The packaged timer's run: bigmand owns the signature schedule, and this
+/// only fills in a day it did not, under the same rules (update_signatures,
+/// a policy locking it, once a day at most).
+fn scheduled_update(
+    store: &Store,
+    stop: &bigman_core::runner::Cancel,
+) -> Result<Option<bigman_core::model::Report>> {
+    use bigman_core::{policy, sources::Preferences};
+    // In effect: bigmand's answer when it runs; otherwise the stored choice
+    // under the policy file as it is now.
+    let allowed = match daemon_request(ipc::Request::Preferences) {
+        Ok(ipc::Response::Preferences(p)) => p.update_signatures,
+        _ => {
+            let db = bigman_core::store::db::Db::open(&store.path("bigman.db")?)?;
+            policy::overlay(
+                bigman_core::export::CHECKS,
+                &Preferences::stored(&db),
+                policy::Source::admin().read().locks(),
+            )
+            .update_signatures
+        }
+    };
+    if !allowed {
+        println!("Signature updates are off (Setup › Checks that run on their own, or your organization's policy); nothing was downloaded.");
+        return Ok(None);
+    }
+    if !bigman_core::runner::available("freshclam") {
+        println!("ClamAV is not installed; nothing was downloaded.");
+        return Ok(None);
+    }
+    let report = scan::update_if_due(store, stop)?;
+    if report.is_none() {
+        println!("Signatures were brought up to date less than a day ago; nothing was downloaded.");
+    }
+    Ok(report)
 }
 
 fn daemon_request(request: ipc::Request) -> Result<ipc::Response> {

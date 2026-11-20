@@ -275,9 +275,43 @@ with tempfile.TemporaryDirectory(prefix='bigman-policy-', dir=runtime) as work:
         failed = bigman('--json', 'policy', 'check', str(broken), '--skip-ownership', check=False)
         assert failed.returncode == 2 and json.loads(failed.stdout)['error'] == 'invalid', failed.stdout
 
+        # One owner of the signature schedule: the packaged timer's run (bigman
+        # update --scheduled) follows checks.update_signatures, even when a
+        # policy locks it, and never downloads twice in a day. freshclam is a
+        # stand-in that records its runs and writes a database file.
+        calls = root / 'freshclam.calls'
+        freshclam = tools / 'freshclam'
+        freshclam.write_text(f"""#!{sys.executable}
+import pathlib, sys
+open({str(calls)!r}, 'a').write(' '.join(sys.argv[1:]) + '\\n')
+d = pathlib.Path(sys.argv[sys.argv.index('--datadir') + 1])
+(d / 'daily.cvd').write_bytes(b'stand-in')
+""")
+        freshclam.chmod(0o700)
+        runs = lambda: len(calls.read_text().splitlines()) if calls.exists() else 0
+        write_policy('[checks]\nupdate_signatures = false\n')
+        wait_for('the lock on signature updates', lambda: prefs()['update_signatures'] is False)
+        off = bigman('update', '--scheduled')
+        assert 'Signature updates are off' in off.stdout and runs() == 0, (off.stdout, runs())
+        policy.unlink()
+        wait_for('the lock to go', lambda: prefs()['update_signatures'] is True)
+        bigman('update', '--scheduled', check=False)
+        assert runs() == 1, runs()
+        again = bigman('update', '--scheduled')
+        assert 'less than a day ago' in again.stdout and runs() == 1, (again.stdout, runs())
+        # Turned off by the user, with bigmand stopped: the stored choice still decides.
+        ask({'type': 'set_preferences', 'preferences': dict(prefs(), update_signatures=False)})
         os.killpg(daemon.pid, signal.SIGTERM)
         assert daemon.wait(timeout=30) == 0
-        print('PASS: tried policy never managed and named, locked changes refused whole (socket and CLI), unlocked applied, edit picked up live, untrusted/invalid/symlink/unreadable shown in status, record and heartbeat, unknown and invalid keys listed, removal restores your choice, change while stopped recorded at start, policy check')
+        (state / 'signatures.updated').unlink()
+        (state / 'signatures' / 'daily.cvd').unlink()
+        stopped_off = bigman('update', '--scheduled')
+        assert 'Signature updates are off' in stopped_off.stdout and runs() == 1, (stopped_off.stdout, runs())
+        start()
+
+        os.killpg(daemon.pid, signal.SIGTERM)
+        assert daemon.wait(timeout=30) == 0
+        print('PASS: signature updates have one schedule: the timer run follows the preference and the policy lock and downloads at most once a day; tried policy never managed and named, locked changes refused whole (socket and CLI), unlocked applied, edit picked up live, untrusted/invalid/symlink/unreadable shown in status, record and heartbeat, unknown and invalid keys listed, removal restores your choice, change while stopped recorded at start, policy check')
     finally:
         if daemon is not None and daemon.poll() is None:
             os.killpg(daemon.pid, signal.SIGTERM)

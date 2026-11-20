@@ -1,5 +1,8 @@
 # Bigman's private ClamAV signature download, started daily by
-# bigman-update.timer. Installed disabled, like bigmand.service.
+# bigman-update.timer. Installed disabled, like bigmand.service. bigmand owns
+# the signature schedule: this run downloads only when signature updates are
+# on (Setup, or a policy's checks.update_signatures) and nothing was
+# downloaded in the last day, so the two never both download.
 [Unit]
 Description=Bigman ClamAV signature update
 Documentation=https://github.com/Zinkelburger/bigman-antivirus/blob/main/docs/organizations.md
@@ -8,7 +11,7 @@ ConditionFileIsExecutable=/usr/bin/freshclam
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/bigman update
+ExecStart=/usr/bin/bigman update --scheduled
 NoNewPrivileges=yes
 UMask=0077
 LimitCORE=0

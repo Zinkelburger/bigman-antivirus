@@ -233,7 +233,9 @@ fn units_for(
         quote(&exe.to_string_lossy())?,
         quote(&state.to_string_lossy())?
     );
-    let update = format!("[Unit]\nDescription=Bigman private signature update\nConditionFileIsExecutable={}\n[Service]\nType=oneshot\nExecStart={base} update\nNoNewPrivileges=true\nUMask=0077\n", condition_path(&exe.to_string_lossy())?);
+    // bigmand owns the signature schedule; the timer's run only fills in a day
+    // it did not, under the same setting (bigman update --scheduled).
+    let update = format!("[Unit]\nDescription=Bigman private signature update\nConditionFileIsExecutable={}\n[Service]\nType=oneshot\nExecStart={base} update --scheduled\nNoNewPrivileges=true\nUMask=0077\n", condition_path(&exe.to_string_lossy())?);
     let daemon = format!(
         "[Unit]\nDescription=Bigman collector daemon\nConditionFileIsExecutable={}\n[Service]\nType=simple\nExecStart={} --state {}\nRestart=on-failure\nRestartSec=10\nUMask=0077\nLimitCORE=0\n[Install]\nWantedBy=default.target\n",
         condition_path(&daemon_exe.to_string_lossy())?,
@@ -272,6 +274,10 @@ fn earlier_units_for(
         (
             UPDATE_UNIT.into(),
             format!("[Unit]\nDescription=Bigman private signature update\n[Service]\nType=oneshot\nExecStart={base} update\nNoNewPrivileges=true\nUMask=0077\n"),
+        ),
+        (
+            UPDATE_UNIT.into(),
+            format!("[Unit]\nDescription=Bigman private signature update\nConditionFileIsExecutable={}\n[Service]\nType=oneshot\nExecStart={base} update\nNoNewPrivileges=true\nUMask=0077\n", condition_path(&exe.to_string_lossy())?),
         ),
     ])
 }
@@ -594,7 +600,7 @@ pub fn services(store: &Store, apply: bool, remove: bool, stop: &Cancel) -> Resu
     let mut done = if remove {
         "User services removed.".to_string()
     } else {
-        format!("The collector daemon, with the canary and startup monitor inside it, and the daily signature update are enabled{}. They follow your user session; no system-wide service or lingering was enabled. A daemon the app already started keeps running until you log out, and the service takes over from the next login.", if packaged { ", from the units the Bigman package installed" } else { "" })
+        format!("The collector daemon, with the canary and startup monitor inside it, and the daily signature timer (which downloads only on a day bigmand did not) are enabled{}. They follow your user session; no system-wide service or lingering was enabled. A daemon the app already started keeps running until you log out, and the service takes over from the next login.", if packaged { ", from the units the Bigman package installed" } else { "" })
     };
     if !kept.is_empty() {
         done.push_str(&format!(

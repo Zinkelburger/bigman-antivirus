@@ -1,5 +1,5 @@
 # Starts bigman-update.service once a day. Installed disabled: the account
-# turns it on with Setup > Background services, or an administrator for every
+# turns it on with Setup (Bigman starts when you log in), or an administrator for every
 # account with  systemctl --global enable bigman-update.timer
 [Unit]
 Description=Daily Bigman definitions update

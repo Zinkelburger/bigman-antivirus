@@ -1,6 +1,6 @@
 # bigmand, Bigman's background checks, for the account that logs in. The
 # package installs this unit disabled: installing it starts nothing at login.
-# It starts at login once the account turns on Setup > Background services, or
+# It starts at login once the account turns on Setup (Bigman starts when you log in), or
 # once an administrator turns it on for every account:
 #   systemctl --global enable bigmand.service
 # A unit of the same name in ~/.config/systemd/user, which Setup writes for a
