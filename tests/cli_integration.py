@@ -15,6 +15,9 @@ import time
 import hardening_fakes
 
 binary = Path(sys.argv[1]).resolve()
+# The hardening part makes administrator changes through a stand-in pkexec,
+# which only a debug build uses: refuse any other before running anything.
+hardening_fakes.require_stand_ins(binary)
 with tempfile.TemporaryDirectory(prefix='bigman-integration-') as work:
     root = Path(work)
     home = root / 'home'

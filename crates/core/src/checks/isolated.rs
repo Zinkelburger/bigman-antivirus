@@ -224,6 +224,11 @@ pub(crate) fn settle(result: Result<Report>, store: &Store, target: &str) -> Res
 /// The child's side: `args` are what follows `CHILD_ARG`. Returns the exit status.
 pub fn child_main(args: impl Iterator<Item = String>) -> i32 {
     let args: Vec<String> = args.collect();
+    // Not an inspection: a test suite asking, before it starts, whether this
+    // program honours stand-ins for pkexec and the programs root runs.
+    if args == [crate::privileged::STAND_INS_PROBE] {
+        return crate::privileged::answer_stand_ins_probe();
+    }
     let result = (|| -> Result<String> {
         let [job, state_flag, state, dashes, target] = args.as_slice() else {
             bail!("usage: {CHILD_ARG} any|project --state DIR -- TARGET");

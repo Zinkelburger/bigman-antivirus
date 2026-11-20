@@ -41,6 +41,17 @@ use std::{
 /// [`bigman_admin::system::STAND_INS`].
 pub const STAND_INS: &str = bigman_admin::system::STAND_INS;
 
+/// The word the test suites ask each program with before they start; see
+/// [`bigman_admin::system::STAND_INS_PROBE`].
+pub const STAND_INS_PROBE: &str = bigman_admin::system::STAND_INS_PROBE;
+
+/// This process's answer to [`STAND_INS_PROBE`], as its exit status: 0 when it
+/// takes pkexec and the programs root runs from the stand-in folder, 1 when it
+/// would run the system's own.
+pub fn answer_stand_ins_probe() -> i32 {
+    bigman_admin::system::answer_stand_ins_probe(stand_ins_from_env().as_deref())
+}
+
 /// Ok when nobody but root could have replaced `path`; otherwise why not.
 pub fn root_only(path: &Path) -> Result<()> {
     bigman_canary_helper::trust::root_only(path).map_err(anyhow::Error::msg)

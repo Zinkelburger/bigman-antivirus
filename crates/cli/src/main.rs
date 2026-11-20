@@ -1968,6 +1968,12 @@ fn preview_stage(fields: &[String]) -> Result<()> {
 /// The receipt hook's exit code: 0 continues the transaction, and only an
 /// Abort chosen in Bigman gives 1. Anything that goes wrong continues.
 fn receipt_hook(stage: Option<&[String]>, preview: bool, manager: Option<&str>) -> i32 {
+    // Not a package manager: a test suite asking, before it starts, whether
+    // this program honours stand-ins for pkexec and the programs root runs.
+    // No hook file names this manager, and as root the answer is always no.
+    if manager == Some(bigman_core::privileged::STAND_INS_PROBE) && stage.is_none() && !preview {
+        return bigman_core::privileged::answer_stand_ins_probe();
+    }
     if let Some(stage) = stage {
         if let Err(e) = preview_stage(stage) {
             eprintln!("Bigman: this package is left out of the receipt preview ({e:#}); the transaction continues.");

@@ -67,6 +67,42 @@ fn the_program_explains_every_operation_as_the_library_does() {
     }
 }
 
+/// What the Python suites ask before they start: a program that would run the
+/// real pkexec must say so, and one that uses stand-ins must name the folder.
+#[test]
+fn the_program_says_whether_it_uses_stand_ins() {
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let ask = |stand_ins: Option<&str>| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_bigman-admin"));
+        c.arg("--test-stand-ins")
+            .env_remove("BIGMAN_TEST_STAND_INS");
+        if let Some(dir) = stand_ins {
+            c.env("BIGMAN_TEST_STAND_INS", dir);
+        }
+        let o = c.output().unwrap();
+        (
+            o.status.code(),
+            String::from_utf8_lossy(&o.stdout).trim().to_string(),
+        )
+    };
+    // The tests build this program without --release, so it honours the folder.
+    assert!(cfg!(debug_assertions));
+    assert_eq!(
+        ask(Some("/nonexistent/stand-ins")),
+        (Some(0), "/nonexistent/stand-ins".to_string())
+    );
+    assert_eq!(ask(None), (Some(1), String::new()));
+    // With anything after it, it is not the question, and nothing answers 0.
+    let o = Command::new(env!("CARGO_BIN_EXE_bigman-admin"))
+        .args(["--test-stand-ins", "x"])
+        .env("BIGMAN_TEST_STAND_INS", "/nonexistent/stand-ins")
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(1));
+}
+
 #[test]
 fn unknown_operations_and_bad_digests_are_refused_with_a_report() {
     for args in [

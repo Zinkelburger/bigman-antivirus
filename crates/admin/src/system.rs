@@ -27,6 +27,32 @@ pub fn stand_ins_from_env() -> Option<PathBuf> {
     std::env::var_os(STAND_INS).map(PathBuf::from)
 }
 
+/// The word a test suite asks each Bigman program with, before it starts,
+/// whether that program honours [`STAND_INS`]: `bigman-admin --test-stand-ins`,
+/// `bigmand --inspect-child test-stand-ins` and
+/// `bigman receipt --manager test-stand-ins`. A suite that makes administrator
+/// changes with stand-ins would reach the real pkexec with a program that does
+/// not (a release build), so it must not start with one.
+pub const STAND_INS_PROBE: &str = "test-stand-ins";
+
+/// The answer to [`STAND_INS_PROBE`], as an exit status: 0, with the folder on
+/// standard output, when this process takes its programs from `stand_ins`; 1
+/// when it runs the system's own. Reads and changes nothing.
+pub fn answer_stand_ins_probe(stand_ins: Option<&Path>) -> i32 {
+    match stand_ins {
+        Some(dir) => {
+            println!("{}", dir.display());
+            0
+        }
+        None => {
+            eprintln!(
+                "This program runs the system's own programs: it does not honour {STAND_INS} (only a debug build does, never as root, and only when the variable is set)."
+            );
+            1
+        }
+    }
+}
+
 /// The system's own copy of `name`, by full path, when root alone could have
 /// put it there; or, with a stand-in folder, the stand-in from it and nowhere else.
 pub fn system_program(name: &str, stand_ins: Option<&Path>) -> Result<PathBuf, String> {
