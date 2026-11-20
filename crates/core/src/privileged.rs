@@ -531,7 +531,10 @@ mod tests {
             "1025-65535/tcp".into(),
         ])
         .unwrap();
-        let mut report = bigman_admin::explain(&op, &bigman_admin::system::RealSystem::for_you());
+        // Built here, not explained on this computer: an explanation reads
+        // firewalld, and a test must never reach the real system's services.
+        let mut report = Report::refused(op.argv(), Some(&op), "");
+        report.error = None;
         report.steps = vec![
             Step::Run(vec![
                 "/usr/bin/firewall-cmd".into(),

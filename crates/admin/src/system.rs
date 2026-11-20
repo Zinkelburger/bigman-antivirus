@@ -251,22 +251,72 @@ impl System for RealSystem {
     }
 
     fn zones(&self) -> Result<Vec<String>, String> {
-        let fc = self.program("firewall-cmd")?;
-        Ok(output(&fc, &["--permanent", "--get-zones"])?
-            .split_whitespace()
-            .map(String::from)
+        let names = self.firewalld_config(
+            "/org/fedoraproject/FirewallD1/config",
+            "",
+            "getZoneNames",
+            &[],
+        )?;
+        Ok(names
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|z| z.as_str().map(String::from))
             .collect())
     }
 
     fn zone_ports(&self, zone: &str) -> Result<Vec<String>, String> {
-        let fc = self.program("firewall-cmd")?;
-        Ok(output(
-            &fc,
-            &["--permanent", &format!("--zone={zone}"), "--list-ports"],
-        )?
-        .split_whitespace()
-        .map(String::from)
-        .collect())
+        let path = self.firewalld_config(
+            "/org/fedoraproject/FirewallD1/config",
+            "",
+            "getZoneByName",
+            &["s", zone],
+        )?;
+        let path = path
+            .as_str()
+            .ok_or_else(|| format!("firewalld did not name the zone {zone}"))?
+            .to_string();
+        let ports = self.firewalld_config(&path, ".zone", "getPorts", &[])?;
+        Ok(ports
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|p| Some(format!("{}/{}", p[0].as_str()?, p[1].as_str()?)))
+            .collect())
+    }
+}
+
+impl RealSystem {
+    /// One read of firewalld's saved settings over D-Bus, the first value it
+    /// returns. Never interactive: run as the person (an explanation, a
+    /// preview), `firewall-cmd --permanent` asks polkit and can put a password
+    /// dialog on the desktop just to read, while a refused read here is only an
+    /// error. As root it reads the same settings the same way, so the steps an
+    /// explanation works out are the steps the run works out.
+    fn firewalld_config(
+        &self,
+        object: &str,
+        iface: &str,
+        method: &str,
+        args: &[&str],
+    ) -> Result<serde_json::Value, String> {
+        let busctl = self.program("busctl")?;
+        let iface = format!("org.fedoraproject.FirewallD1.config{iface}");
+        let mut argv = vec![
+            "--system",
+            "--allow-interactive-authorization=no",
+            "--json=short",
+            "call",
+            "org.fedoraproject.FirewallD1",
+            object,
+            iface.as_str(),
+            method,
+        ];
+        argv.extend(args);
+        let text = output(&busctl, &argv)?;
+        let mut v: serde_json::Value = serde_json::from_str(&text)
+            .map_err(|e| format!("firewalld's answer to {method} could not be read: {e}"))?;
+        Ok(v["data"][0].take())
     }
 }
 
@@ -319,6 +369,23 @@ mod tests {
         assert!(!u["sshd.socket"].installed());
         assert!(
             plain_name("ana.b-c_1") && !plain_name("-x") && !plain_name("a b") && !plain_name("")
+        );
+    }
+
+    /// An explanation runs as the person, in their desktop session: a read
+    /// that asks polkit (firewall-cmd --permanent does, for firewalld's saved
+    /// settings) would put a password dialog on the screen just to preview.
+    #[test]
+    fn reads_never_ask_for_authorization() {
+        let code = include_str!("system.rs");
+        let code = &code[..code.find("#[cfg(test)]").unwrap()];
+        assert!(
+            !code.contains("program(\"firewall-cmd\")"),
+            "firewall-cmd is a step, never a read"
+        );
+        assert_eq!(
+            code.matches("program(\"busctl\")").count(),
+            code.matches("--allow-interactive-authorization=no").count()
         );
     }
 
