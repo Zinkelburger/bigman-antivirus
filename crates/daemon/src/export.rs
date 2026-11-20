@@ -836,6 +836,67 @@ mod tests {
     }
 
     #[test]
+    fn a_paced_backlog_keeps_stopped_last_and_finishes_after_the_next_start() {
+        let d = tempfile::tempdir().unwrap();
+        let db = Db::open(&d.path().join("bigman.db")).unwrap();
+        let exporter = Exporter::new(&db).unwrap();
+        let settings = ExportSettings::default();
+        for key in ["a", "b", "c", "d", "e"] {
+            record(&db, key, Severity::Info);
+        }
+        let queue = |make: &dyn Fn(u64) -> Record| {
+            db.queue_export(100, |n| make(n as u64).to_line()).unwrap();
+        };
+        queue(&|n| Record::stopped(&exporter.identity, n, 100, "signal"));
+        let mut cursor = Cursor {
+            target: "t".into(),
+            events: 0,
+            records: 0,
+        };
+        // The stop's last pass, with room for only three under the pace:
+        // stopped waits behind the entries before it, and nothing is dropped.
+        let mut sink = Paced {
+            room: 3,
+            got: vec![],
+        };
+        let far = Instant::now() + Duration::from_secs(3);
+        exporter
+            .deliver(&db, &mut sink, &mut cursor, &settings, far, &mut |_| {})
+            .unwrap();
+        assert_eq!(sink.got, ["a", "b", "c"]);
+        // The next start queues started after them; the rest go first, in order.
+        queue(&|n| {
+            let mut r = Record::lifecycle(&exporter.identity, Kind::Started, n, 200);
+            r.summary = Some("Bigman started".into());
+            r
+        });
+        sink.room = 100;
+        exporter
+            .deliver(&db, &mut sink, &mut cursor, &settings, far, &mut |_| {})
+            .unwrap();
+        assert_eq!(
+            sink.got,
+            [
+                "a",
+                "b",
+                "c",
+                "d",
+                "e",
+                "Bigman stopped (signal)",
+                "Bigman started"
+            ]
+        );
+        // With room, stopped goes out last in the same pass.
+        record(&db, "f", Severity::Info);
+        queue(&|n| Record::stopped(&exporter.identity, n, 300, "request"));
+        sink.room = 2;
+        exporter
+            .deliver(&db, &mut sink, &mut cursor, &settings, far, &mut |_| {})
+            .unwrap();
+        assert_eq!(sink.got[7..], ["f", "Bigman stopped (request)"]);
+    }
+
+    #[test]
     fn entries_and_queued_records_leave_in_the_order_they_happened() {
         let d = tempfile::tempdir().unwrap();
         let db = Db::open(&d.path().join("bigman.db")).unwrap();
