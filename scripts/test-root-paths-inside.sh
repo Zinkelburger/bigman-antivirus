@@ -12,6 +12,13 @@ pass() { echo "PASS: $*"; }
 fail() { echo "FAIL: $*"; failures=$((failures + 1)); }
 info() { echo "INFO: $*"; }
 step() { echo; echo "== $*"; }
+# Files named bigman anywhere a package or install.sh could put one, except
+# /run/systemd/propagate/UNIT: systemd's own runtime folder for a sandboxed
+# unit, which systemd 249 (Ubuntu 22.04) keeps after the unit stops until boot.
+leftovers() {
+  find /etc /usr /opt /run -path /run/user -prune -o -name '*bigman*' -print 2> /dev/null |
+    grep -v -e '^/run/user' -e '^/run/systemd/propagate/' -e 'bigman-test-dummy' | sort
+}
 check() {
   local what=$1
   shift
@@ -779,6 +786,9 @@ check "the entry point turned it on" grep -Eq '"outcome": ?"done"' <<< "$report"
 check "the packaged unit is on" systemctl -q is-active $helper
 info "unit: $(systemctl show -p ActiveState,SubState,MainPID,FragmentPath $helper | tr '\n' ' ')"
 info "its log: $(journalctl -q -o cat -u $helper | tail -3 | tr '\n' ' ')"
+# The unit is Type=simple: active as soon as the program starts, a moment before
+# its socket exists.
+wait_for 10 test -S /run/bigman-canary/helper.sock
 check "the socket is there, mode 0666, in a root folder of mode 0755" test "$(stat -c '%a %U' /run/bigman-canary/helper.sock) $(stat -c '%a %U' /run/bigman-canary)" = "666 root 755 root"
 touch /home/alice/decoy && chown alice /home/alice/decoy
 touch /home/bob/secret && chown bob /home/bob/secret && chmod 0600 /home/bob/secret
@@ -857,7 +867,7 @@ systemctl --global disable bigmand.service > /dev/null 2>&1
 unknown=$(journalctl -q -o cat | grep -E 'bigman[^ ]*\.(service|timer).*(Unknown key|Unknown section|Invalid|Failed to parse)' | sort -u)
 info "what systemd said about Bigman's units: ${unknown:-nothing}"
 check "systemd understood every line of every Bigman unit" test -z "$unknown"
-left=$(find /etc /usr /opt /run -path /run/user -prune -o -name '*bigman*' -print 2> /dev/null | grep -v -e '^/run/user' -e 'bigman-test-dummy' | sort)
+left=$(leftovers)
 info "files named bigman left: ${left:-none}"
 check "no unit, link, hook, preset or program left" test -z "$left"
 check "no bigmand running" bash -c '! pgrep -x bigmand > /dev/null'
@@ -871,7 +881,7 @@ check "it installed /usr/libexec/bigman/bigman-admin, root:root 755" test "$(sta
 check "and the polkit policy the entry point prints" bash -c 'cmp -s <(/usr/libexec/bigman/bigman-admin --policy) /usr/share/polkit-1/actions/org.bigman.admin.policy'
 "$tar_dir/bigman-$new_version/install.sh" --uninstall /usr/local > /tmp/tarball.txt 2>&1 && pass "sudo ./install.sh --uninstall /usr/local" || fail "--uninstall: $(cat /tmp/tarball.txt)"
 rm -rf "$tar_dir"
-left=$(find /etc /usr /opt /run -path /run/user -prune -o -name '*bigman*' -print 2> /dev/null | grep -v -e '^/run/user' -e 'bigman-test-dummy' | sort)
+left=$(leftovers)
 info "files named bigman left: ${left:-none}"
 check "--uninstall left no program, entry point or policy" test -z "$left"
 
