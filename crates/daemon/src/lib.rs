@@ -101,7 +101,13 @@ fn policy_widened_export(
     detail.push(format!("Now: Bigman writes {now_sent}"));
     if let Some(f) = &fixed {
         let settings: Vec<String> = policy::keys()
-            .filter_map(|key| f.settings.get(key).map(|value| format!("{key} = {value}")))
+            .filter_map(|key| {
+                f.settings.get(key).map(|value| match value {
+                    // As the policy file writes "no file".
+                    serde_json::Value::Null => format!("{key} = false"),
+                    value => format!("{key} = {value}"),
+                })
+            })
             .collect();
         detail.push(format!(
             "Fixed by {path}{}: {}",
