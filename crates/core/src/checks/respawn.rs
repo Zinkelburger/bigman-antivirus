@@ -88,8 +88,8 @@ const UNIT_ENV: &[&str] = &[
     "MEMORY_PRESSURE_WRITE",
 ];
 
-/// Bigman's own programs.
-const BIGMAN: &[&str] = &["bigman", "bigmand", "bigman-app", "bigman-native-host"];
+/// Bigman's own programs. The browser's native host is `bigman` itself.
+const BIGMAN: &[&str] = &["bigman", "bigmand", "bigman-app"];
 
 /// Interpreters: the program is the script, so a match needs the same command line.
 fn interpreter(exe: &str) -> bool {
