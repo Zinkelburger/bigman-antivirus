@@ -1529,21 +1529,35 @@ pub fn apply(store: &Store, id: &str, stop: &Cancel) -> Result<String> {
         }
         // What root found and replaced, when it says and Bigman can undo it;
         // otherwise what the review saw.
-        Work::Admin(op) => crate::privileged::run(op, stop)?
-            .before
-            .and_then(|b| reported_before(&s.id, b))
-            .unwrap_or(before),
+        Work::Admin(op) => match crate::privileged::run(op, stop) {
+            Ok(report) => report
+                .before
+                .and_then(|b| reported_before(&s.id, b))
+                .unwrap_or(before),
+            Err(e) => {
+                // A step failed after others had run: part of the change is
+                // in place. It gets its record like a finished one, saying so,
+                // so its Undo is offered and can put back the steps that ran.
+                let Some(partial) = e
+                    .downcast_ref::<crate::privileged::Incomplete>()
+                    .filter(|p| p.ran > 0)
+                else {
+                    return Err(e);
+                };
+                let before = partial
+                    .before
+                    .clone()
+                    .and_then(|b| reported_before(&s.id, b))
+                    .unwrap_or(before);
+                remember(store, &s, before, Some((partial.ran, partial.steps)))?;
+                bail!(
+                    "{e}\nBigman kept a record of this change, marked as not completed: its Undo (bigman harden {} --undo) puts back the steps that ran.",
+                    s.id
+                );
+            }
+        },
     };
-    let mut done = records(store);
-    done.retain(|a| a.id != s.id);
-    done.push(Record {
-        id: s.id.clone(),
-        title: s.title.clone(),
-        at: now(),
-        before: Some(before),
-        revert: None,
-    });
-    store.write(APPLIED, &done)?;
+    remember(store, &s, before, None)?;
     let after = review(store, stop)?;
     Ok(if after.suggestions.iter().any(|x| x.id == s.id) {
         format!("{}: the commands finished, but Bigman still sees the old setting. Some changes apply from your next login; check again then.", s.title)
@@ -1553,6 +1567,33 @@ pub fn apply(store: &Store, id: &str, stop: &Cancel) -> Result<String> {
             s.title
         )
     })
+}
+
+/// Records a change Bigman made to `s` and what it replaced, in place of any
+/// earlier record of the same change. `partial` is how many of its steps ran,
+/// of how many, when a step failed part-way: the record's title then says so
+/// wherever the change and its Undo are listed.
+fn remember(
+    store: &Store,
+    s: &Suggestion,
+    before: Before,
+    partial: Option<(usize, usize)>,
+) -> Result<()> {
+    let mut done = records(store);
+    done.retain(|a| a.id != s.id);
+    done.push(Record {
+        id: s.id.clone(),
+        title: match partial {
+            Some((ran, steps)) => {
+                format!("{} (not completed: {ran} of {steps} steps ran)", s.title)
+            }
+            None => s.title.clone(),
+        },
+        at: now(),
+        before: Some(before),
+        revert: None,
+    });
+    store.write(APPLIED, &done)
 }
 
 const UNREADABLE: &str = "Bigman cannot tell from its record what this change replaced, so it cannot undo it. Put the setting back yourself.";
@@ -2191,5 +2232,31 @@ mod tests {
         keep(&store, "harden.sshd", false).unwrap();
         assert!(kept(&store).is_empty());
         assert!(undo_plan(&store, "harden.sshd").is_err());
+    }
+
+    #[test]
+    fn a_change_that_stopped_part_way_still_has_its_record_and_its_undo() {
+        let d = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(d.path().join("state"))).unwrap();
+        let (s, _, _) = assess(&sshd_on(), &BTreeSet::new());
+        let ssh = s.iter().find(|s| s.id == "harden.sshd").unwrap();
+        let (_, before) = ssh.change.clone().unwrap();
+        // One of two steps ran as root before the other failed.
+        remember(&store, ssh, before.clone(), Some((1, 2))).unwrap();
+        let listed = applied(&store);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(
+            listed[0].title,
+            format!("{} (not completed: 1 of 2 steps ran)", ssh.title)
+        );
+        // Its undo is the one a finished change would have.
+        let (a, work) = undo_plan(&store, "harden.sshd").unwrap();
+        assert_eq!(shown(&work), "service-on.sshd --enable sshd.service");
+        assert!(a.title.contains("not completed"));
+        // Made again and finished, the one record no longer says so.
+        remember(&store, ssh, before, None).unwrap();
+        let listed = applied(&store);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].title, ssh.title);
     }
 }
