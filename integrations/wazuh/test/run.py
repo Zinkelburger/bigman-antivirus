@@ -31,9 +31,17 @@ Usage:
   integrations/wazuh/test/run.py                      # the pack's samples
   integrations/wazuh/test/run.py --records out.jsonl  # e.g. real exporter output
 
-With --records, the expected alert for each record comes from classify.py,
-which mirrors the rules; with the default samples, from expected.json (written
-by hand), and classify.py must agree with it.
+The samples are built at each run by make_samples.py from the repository's
+tests/golden/export-sample.jsonl. Their expected alerts are in expected.json
+(written by hand), and classify.py, which mirrors the rules, must agree with
+it. With --records, the expected alert for each record comes from classify.py.
+After the agent checks, the optional manager/bigman_site_policy.xml is checked
+with wazuh-logtest, as shipped and set to one policy hash.
+
+It can run under setpriv --no-new-privs, which keeps anything it starts
+from gaining privileges. Podman's setuid helpers are then unusable too, so
+Podman must already have its rootless user namespace (run any rootless
+container once without setpriv, e.g. podman run --rm alpine true).
 
 Needs: podman (rootless is fine), python3, network access the first time to
 pull docker.io/wazuh/wazuh-manager and wazuh-agent (about 1.9 GB) and to build
@@ -58,7 +66,8 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 PACK = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
-from classify import classify  # noqa: E402
+from classify import SITE_ANY, classify  # noqa: E402
+import make_samples  # noqa: E402
 
 DEFAULT_VERSION = "4.14.10"
 ALICE, BOB, CAROL = ("alice", 1000), ("bob", 1001), ("carol", 1002)
@@ -115,10 +124,14 @@ def sh_quote(s):
 
 
 def load_records(path):
-    lines, records, ids = [], [], set()
     with open(path, encoding="utf-8") as f:
-        for n, line in enumerate(f, 1):
-            line = line.rstrip("\n")
+        return parse_records([line.rstrip("\n") for line in f], path)
+
+
+def parse_records(raw, path):
+    lines, records, ids = [], [], set()
+    if True:
+        for n, line in enumerate(raw, 1):
             if not line.strip():
                 continue
             try:
@@ -134,6 +147,16 @@ def load_records(path):
     if not records:
         raise Failure("%s holds no records" % path)
     return lines, records
+
+
+def make_samples_policy_hash(records):
+    """The deployed-policy hash the site-policy check uses for a records file:
+    the first policy_sha256 in it, or one that matches nothing."""
+    for rec in records:
+        sha = rec["bigman"].get("policy_sha256")
+        if isinstance(sha, str):
+            return sha
+    return "0" * 64
 
 
 def variant(record, suffix, user=None):
@@ -409,29 +432,46 @@ def main(argv):
     args = ap.parse_args(argv)
 
     started = time.monotonic()
-    records_path = args.records or os.path.join(HERE, "samples.jsonl")
-    lines, records = load_records(records_path)
+    if args.records:
+        records_path = args.records
+        lines, records = load_records(records_path)
+    else:
+        records_path = "the samples make_samples.py builds from " + os.path.relpath(make_samples.GOLDEN)
+        lines, records = parse_records(make_samples.build(), "samples")
     expected_path = args.expected or (None if args.records else os.path.join(HERE, "expected.json"))
 
-    # What should happen to each record.
-    expect = {}
+    # What should happen to each record: with the base rules (expect), and with
+    # bigman_site_policy.xml installed, first as shipped (expect_any) and then
+    # set to one deployed policy hash (expect_site).
+    expect, expect_any, expect_site = {}, {}, {}
     mismatched = []
     hand = {}
+    site_hash = make_samples_policy_hash(records)
     if expected_path:
         with open(expected_path) as f:
-            hand = {k: v for k, v in json.load(f).items() if not k.startswith("_")}
+            loaded = json.load(f)
+        hand = {k: v for k, v in loaded.items() if not k.startswith("_")}
+        site_hash = loaded.get("_site_policy_sha256", site_hash)
     for rec in records:
         rid = rec["bigman"]["id"]
         computed = classify(rec)
+        computed_site = classify(rec, [site_hash])
         if expected_path:
             if rid not in hand:
                 raise Failure("%s has no expectation for %s" % (expected_path, rid))
             want = (hand[rid]["rule"], hand[rid]["level"])
+            site = hand[rid].get("site", hand[rid])
+            want_site = (site["rule"], site["level"])
             if computed != want:
                 mismatched.append("%s: expected.json says %s, classify.py says %s" % (rid, want, computed))
+            if computed_site != want_site:
+                mismatched.append("%s with the site policy file: expected.json says %s, classify.py says %s"
+                                  % (rid, want_site, computed_site))
         else:
-            want = computed
+            want, want_site = computed, computed_site
         expect[rid] = want
+        expect_site[rid] = want_site
+        expect_any[rid] = classify(rec, SITE_ANY)
     if mismatched:
         raise Failure("classify.py disagrees with %s:\n  %s" % (expected_path, "\n  ".join(mismatched)))
     log("%d records from %s" % (len(records), records_path))
@@ -451,7 +491,8 @@ def main(argv):
     # A heartbeat in the exporter's shape, so the heartbeat check sees alice reporting.
     check_heartbeat = {"bigman": {"schema": "bigman.event/1", "kind": "heartbeat",
                                   "id": "bigman-wazuh-test:heartbeat-for-check", "at": "2026-11-19T14:00:00Z",
-                                  "host": "bigman-test-laptop", "user": "alice", "uid": 1000, "version": "0.2.0",
+                                  "host": "bigman-test-laptop", "user": "alice", "uid": 1000,
+                                  "version": str(first_event["bigman"].get("version", "")),
                                   "store_id": "0000000000000000", "summary": "Bigman is running",
                                   "interval_secs": 300, "uptime_secs": 60, "managed": False,
                                   "checks": {"check_updates": True}, "export": {"journald": True, "file": True,
@@ -635,6 +676,42 @@ def main(argv):
         for key, g in got.items():
             if key not in compared and key not in never:
                 failures.append("unexpected alert for %s via %s: %s" % (key[1], key[0], g))
+
+        # The optional site policy file, with wazuh-logtest (it reads the rule
+        # files afresh for each run, so the live manager is not restarted):
+        # as shipped it must change nothing but add 117326; set to one hash
+        # it must also flag other policies (117327).
+        short = [(l, r) for l, r in zip(lines, records) if len(l.encode()) <= LOGTEST_MAX]
+        site_src = os.path.join(PACK, "manager", "bigman_site_policy.xml")
+        with open(site_src) as f:
+            site_text = f.read()
+        shipped = '<var name="BIGMAN_POLICY_SHA256">[0-9a-f]{64}</var>'
+        if shipped not in site_text:
+            raise Failure("bigman_site_policy.xml no longer has the variable line this test sets")
+        for label, text, want in (("as shipped", site_text, expect_any),
+                                  ("set to %s..." % site_hash[:12], site_text.replace(
+                                      shipped, '<var name="BIGMAN_POLICY_SHA256">%s</var>' % site_hash), expect_site)):
+            path = os.path.join(lab.tmp, "bigman_site_policy.xml")
+            with open(path, "w") as f:
+                f.write(text)
+            run(["podman", "cp", path, lab.manager + ":/var/ossec/etc/rules/bigman_site_policy.xml"])
+            pexec(lab.manager, "chown wazuh:wazuh /var/ossec/etc/rules/bigman_site_policy.xml && "
+                  "chmod 0660 /var/ossec/etc/rules/bigman_site_policy.xml")
+            test = run(["podman", "exec", lab.manager, "/var/ossec/bin/wazuh-analysisd", "-t"], check=False)
+            if test.returncode != 0 or re.search(r"ERROR|WARNING|CRITICAL", test.stdout + test.stderr):
+                failures.append("wazuh-analysisd -t rejected bigman_site_policy.xml (%s):\n%s"
+                                % (label, test.stdout + test.stderr))
+                continue
+            got = lab.logtest([l for l, _ in short])
+            changed = 0
+            for (_, rec), g in zip(short, got):
+                rid = rec["bigman"]["id"]
+                if g != want[rid]:
+                    failures.append("site policy file %s, %s: got %s, expected %s" % (label, rid, g, want[rid]))
+                if want[rid] != expect[rid]:
+                    changed += 1
+            print("site policy file %s: %d records checked with wazuh-logtest, %d of them get a site rule"
+                  % (label, len(short), changed))
 
         warnings = lab.manager_warnings()
         for w in warnings:

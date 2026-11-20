@@ -30,6 +30,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import make_samples  # noqa: E402
 import run  # noqa: E402
 from run import Failure, Lab, PACK, WORK, dumps, log, pexec, wait_for  # noqa: E402
 
@@ -132,7 +133,7 @@ def main(argv):
     ap.add_argument("--wazuh-version", default=run.DEFAULT_VERSION)
     args = ap.parse_args(argv)
     started = time.monotonic()
-    with open(os.path.join(HERE, "golden-export-sample.jsonl"), encoding="utf-8") as f:
+    with open(make_samples.GOLDEN, encoding="utf-8") as f:
         base = next(r for r in map(json.loads, f) if r["bigman"]["kind"] == "event")
     lab = MergeLab(args.wazuh_version, args.keep)
     failures, results = [], {}

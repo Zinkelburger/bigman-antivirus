@@ -16,12 +16,13 @@ Tested with Wazuh 4.14.10, manager and agent, both from the official container i
 | File | Goes to | Purpose |
 |---|---|---|
 | `manager/bigman_decoders.xml` | manager: `/var/ossec/etc/decoders/` | Decodes records that arrive through journald |
-| `manager/bigman_rules.xml` | manager: `/var/ossec/etc/rules/` | Rules 117300-117385 |
+| `manager/bigman_rules.xml` | manager: `/var/ossec/etc/rules/` | Rules 117300-117395 |
+| `manager/bigman_site_policy.xml` | manager: `/var/ossec/etc/rules/`, optional | Rules 117326-117327 for an organization that deploys a policy file; you set the policy's hash in it |
 | `agent/bigman-journald.xml` | agent: `ossec.conf` | Collects the journald sink (recommended) |
 | `agent/bigman-file.xml` | agent: `ossec.conf` | Collects the file sink (fallback) |
 | `agent/bigman-heartbeat-check` | agent: `/usr/local/libexec/bigman-wazuh/` | Reports users whose Bigman stopped reporting |
 | `agent/bigman-heartbeat-check.xml` | agent: `ossec.conf` | Runs that script every 10 minutes |
-| `test/` | nowhere | The proof: `run.py`, `journald_merge.py`, the exporter's golden records, samples built from them, expected alerts |
+| `test/` | nowhere | The proof: `run.py`, `journald_merge.py`, samples built from Bigman's golden records, expected alerts |
 
 ## Which sink to use
 
@@ -49,6 +50,8 @@ install -o wazuh -g wazuh -m 0660 bigman_rules.xml    /var/ossec/etc/rules/
 systemctl restart wazuh-manager
 ```
 
+If you deploy a Bigman policy file to every laptop, also install `bigman_site_policy.xml` and set the policy's SHA-256 in it (see "Policy" below); it is yours to keep, and a pack upgrade does not replace it.
+
 The decoder is only used for the journald path, but install both: the rules expect it. The default `log_alert_level` is 3, which is the lowest level the pack uses, so nothing else needs changing.
 
 To check by hand, feed one record to `wazuh-logtest` on the manager. A record as the file path delivers it:
@@ -65,7 +68,7 @@ shows rule 117331, level 12, MITRE T1098.004. Put `Nov 19 14:02:11 laptop bigman
 The pack uses 117300-117399, inside the range Wazuh leaves for local rules (100000-120000). Wazuh 4.14.10 ships no rules in that range apart from the example 100001 in `local_rules.xml`. If any ID in 117300-117399 is already used in your installation (`grep -rn 'id="1173' /var/ossec/etc/rules`), renumber the whole pack with one substitution before installing, for example to 118400-118499:
 
 ```sh
-sed -i 's/\b1173\([0-9][0-9]\)\b/1184\1/g' bigman_rules.xml
+sed -i 's/\b1173\([0-9][0-9]\)\b/1184\1/g' bigman_rules.xml bigman_site_policy.xml
 ```
 
 A collision is easy to miss: Wazuh 4.14 keeps only the first rule it loads with a given ID, skips the other with the warning `(7612): Rule ID '117331' is duplicated`, and starts anyway. `wazuh-analysisd -t` prints that warning but still exits 0, so read its output after installing: it should print one INFO line about the rule tree and nothing else.
@@ -79,7 +82,19 @@ A collision is easy to miss: Wazuh 4.14 keeps only the first rule it loads with 
    bigman export test        # one record marked as a test; on the manager it is rule 117385
    ```
 
-   `bigman export set --evidence none --apply` leaves the verbatim evidence out of every record if it is too sensitive to centralize; the rules work the same without it. Bigman's `docs/export.md` describes every field. A root-owned policy file that turns the export on and locks it is being added to Bigman; until then each user turns it on, and can turn it off (which the pack reports, see rules 117364 and 117382).
+   `bigman export set --evidence none --apply` leaves the verbatim evidence out of every record if it is too sensitive to centralize; the rules work the same without it. Bigman's `docs/export.md` describes every field.
+
+   To turn the export on for everyone and keep it on, deploy a policy file, `/etc/bigman/policy.toml`, owned by root and not writable by group or others (Bigman's `docs/organizations.md` describes every key):
+
+   ```toml
+   [export]
+   journald = true
+   min_severity = "info"
+   evidence = "full"
+   heartbeat_secs = 300
+   ```
+
+   A locked setting cannot be changed from the laptop's Setup or command line. The user can still stop Bigman (see Limits).
 
 2. **Wazuh agent.** Append `agent/bigman-journald.xml` to `/var/ossec/etc/ossec.conf` (a file can hold several `<ossec_config>` blocks), or paste its `<localfile>` element into a centralized `agent.conf` group. For the file sink use `agent/bigman-file.xml` instead. Restart the agent.
 
@@ -158,7 +173,8 @@ Most Bigman rules have no tag on purpose: package install scripts, project autor
 | 117362 | 3 | `stopped` | Bigman stopped normally, on request or on a signal. Every logout and shutdown sends one, hence the low level; a daemon stopped while its user stays logged in shows up as rule 117371 |
 | 117367 | 5 | `stopped` | Bigman stopped because part of it failed (`reason` is `error`) |
 | 117363 | 3 | `settings_changed` | A setting changed without reducing what is checked or sent (`lowered` is false): something turned on, `min_severity` lowered, a file path set |
-| 117364 | 7 | `settings_changed` | A setting changed so that this computer reports less (`lowered` is true): a check or notification category or an export sink turned off, `min_severity` raised, evidence set to `none`, heartbeats made less frequent. ATT&CK T1562.001 |
+| 117364 | 7 | `settings_changed` | A setting changed so that this computer reports less (`lowered` is true), by the user (`by` is `user`): a check or notification category or an export sink turned off, `min_severity` raised, evidence set to `none`, heartbeats made less frequent. ATT&CK T1562.001 |
+| 117368 | 3 | `settings_changed` | The same, but by the policy file (`by` is `policy`): the administrator's own change. The `policy_changed` record just before it says what changed in the file |
 
 `data.bigman.setting` names the setting (`checks.watch_projects`, `export.min_severity`, ...), `from` and `to` its values, and `summary` says it in a sentence.
 
@@ -180,6 +196,46 @@ A failing sink's `source_changed` record goes out through the other sink at once
 |---|---|---|
 | 117385 | 3 | A record from `bigman export test`, sent to check that records arrive. Not a finding |
 
+### Closed and reopened items
+
+An item is a Review or High finding in Bigman's Activity (one source and key) that nobody has dealt with. Bigman sends `item_closed` each time one is dealt with and `item_reopened` when that is taken back. The record carries the item's `rule` and `severity` when known, the decision in `verb`, and who decided in `by`. It has no `level` of its own: a closing is not a finding.
+
+| Rule | Level | Meaning |
+|---|---|---|
+| 117392 | 8 | The user closed a High item, for example marked it as known (`mark_known`), approved it, accepted it as the baseline, left it as it is, or marked it as reviewed (`looked`: they read it, which is not a judgement that it is harmless) |
+| 117391 | 5 | The user closed a Review item, or one whose severity the record does not give |
+| 117393 | 3 | The user closed an item by doing what Bigman suggested: applied the hardening change (`harden`) or quarantined the flagged files (`quarantine`), whatever its severity |
+| 117390 | 3 | Bigman closed the item itself (`by` is `bigmand`): a later check no longer finds what it was about (`no_longer_applies`), or it was decided before items were tracked (`seen`, `carried_over`) |
+| 117395 | 3 | A closing was taken back; the item is open again |
+
+The descriptions say what the person did, from Bigman's own summary ("Closed by alice, marked as known: ..."), and nothing about why.
+
+There is no rule for many closings in a short time. Wazuh could count them per agent (frequency rules count events from the same agent unless `global_frequency` is set), but closings reach the manager in bursts that say nothing about how fast anyone acted: decisions made with the `bigman` command or while bigmand was not running are recorded together at its next start, a sink that was down sends its backlog at once, and the alert time is the arrival time. Each closing by the user already makes its own alert.
+
+### Policy
+
+Bigman reads the administrator's policy file, `/etc/bigman/policy.toml`, and reports what it found in every `started`, heartbeat and `policy_changed` record: `managed` (a policy is in force), `policy_sha256` (its hash), and when something is wrong `policy_error`, `policy_unknown`, `policy_invalid` or `policy_path`.
+
+| Rule | Level | Record | Meaning |
+|---|---|---|---|
+| 117320 | 3 | `policy_changed` | The policy file appeared, changed, disappeared, or became usable again. `data.bigman.locked` lists the settings it locks now; `from` and `to` are the hashes before and after |
+| 117321 | 5 | `policy_changed` | The policy now locks less than before (`lowered`), including the file going away or becoming unusable. Expected when you changed the file; otherwise someone with root on the laptop did |
+| 117322 | 8 | `started`, `policy_changed` | A policy file is there but not in force: `policy_error` is `untrusted` (it or a folder above it is not owned by root, or is writable by group or others), `symlink`, `unreadable` or `invalid` (not TOML) |
+| 117323 | 8 | `started`, `policy_changed` | Bigman reads another policy file (`policy_path`), as it does when started to try a file; it then never counts as managed |
+| 117324 | 5 | `started`, `policy_changed` | Some values in the policy were refused (`policy_invalid`); those settings stay the user's choice |
+| 117325 | 5 | `started`, `policy_changed` | The policy has keys this Bigman version does not know (`policy_unknown`), ignored |
+
+With `bigman_site_policy.xml` installed:
+
+| Rule | Level | Record | Meaning |
+|---|---|---|---|
+| 117326 | 8 | `started`, `policy_changed` | No policy is in force (`managed` is false) on a laptop that should have one |
+| 117327 | 8 | `started`, `policy_changed` | A policy is in force, but its hash is not the one you deployed |
+
+To set it up, replace the value of `BIGMAN_POLICY_SHA256` in that file with your policy's hash (`sha256sum /etc/bigman/policy.toml`, lowercase); during a rollout, list the old and new hashes separated by `|`. As shipped, the value accepts any hash, so 117327 stays silent until you set it, while 117326 works as soon as the file is installed. Keep the file's name sorting after `bigman_rules.xml`: Wazuh loads rule files in name order and this one extends rules in that file. Do not add `$(...)` field references to it: in a file that defines a variable, Wazuh treats every dollar sign as a variable and refuses the whole file when the name is unknown (`wazuh-analysisd -t` reports it).
+
+**Why these states come from `started` and `policy_changed`, not heartbeats.** Heartbeats carry the same fields, but they come every five minutes, and a rule on them would repeat its alert for as long as the state lasts. `started` is written at every start of bigmand (normally each login) and `policy_changed` whenever the policy's state changes, including a file that becomes unusable while Bigman runs, so a laptop in one of these states is reported once a session and at once when it changes. The heartbeat check (rule 117371) covers a Bigman that is not running at all. Several of these rules can apply to one record; Wazuh keeps the highest level, and among equal levels the rule loaded first (117322 and 117323 come before 117326).
+
 ### Records the pack cannot place
 
 | Rule | Level | Meaning |
@@ -189,7 +245,7 @@ A failing sink's `source_changed` record goes out through the other sink at once
 | 117310 | 3 | An event whose `level` or `first_seen` is missing or invalid |
 | 117366 | 3 | A record kind this pack does not know (new kinds may be added within schema 1) |
 
-These keep malformed or newer records visible instead of dropping them. Bigman's policy file work will add a `policy_changed` kind and a `policy_error` field, and fill in `policy_sha256`; until this pack gains rules for them, a `policy_changed` record arrives as rule 117366 (the samples include one), and the new fields are in the alert's data without a rule of their own.
+These keep malformed or newer records visible instead of dropping them; a kind added to Bigman later arrives as 117366 until the pack gains a rule for it.
 
 ### Heartbeat check
 
@@ -197,6 +253,19 @@ These keep malformed or newer records visible instead of dropping them. Bigman's
 |---|---|---|
 | 117371 | 9 | A user is logged in but their Bigman has not reported for more than `max_age_secs` (default 960) seconds of the computer being awake |
 | 117372 | 5 | The check could not read the journal or the user's export file (with the file sink, the export path is not a regular file the user owns) |
+
+## What to expect on day one
+
+This is what the rules make of a normal day, worked out from the rules and Bigman's documented behaviour; no laptop's real volume was measured (the test sends synthetic records), so count your own pilot laptops before rollout.
+
+- **Each login and logout.** `started` gives one level 3 alert (117361), or level 5 (117365) when the previous session did not end with a normal stop, as after holding the power button. `stopped` gives one level 3 alert (117362).
+- **While Bigman runs.** Heartbeats make no alert. The heartbeat check makes none while Bigman reports.
+- **Activity.** Every Activity entry is a record. Info entries (a program's first network connection, a new file in Downloads, a new project folder) are level 3 each (117311, 117312); how many a laptop has depends on its use. `min_severity = "review"` in the policy stops sending them. A finding nobody deals with is sent again each time Bigman sees it, as "seen before": level 5 for Review, level 10 for High. A first sighting is level 8 (Review) or 12 (High); 12 is Wazuh's default threshold for email, so out of the box only new High findings send mail.
+- **Rollout of a policy.** One `policy_changed` (level 3, 117320) and one `settings_changed` for each setting whose value moved, by the policy (level 3, 117363 or 117368).
+- **People dealing with findings.** Each closing by the user is level 5, or 8 for a High item; fixes (hardening, quarantine) and Bigman's own closings are level 3.
+- **Sources.** A source that cannot read sends `source_changed` only when its status flips, not at every start, so a laptop where one source never works (in the golden sample, denials without permission) shows it in each `started` alert's `data.bigman.sources` but makes no 117381.
+
+On a quiet laptop nothing reaches level 7 or more except: a new Review or any High finding, a user turning monitoring down (117364), a source or sink that stops working (117381), a user closing a High item (117392), the policy problems 117322, 117323, 117326 and 117327, and the heartbeat check's 117371. Those are the ones to route to people; level 3 to 5 alerts are for searching and dashboards.
 
 ## Heartbeats
 
@@ -260,14 +329,18 @@ At the default interval that is 288 alerts a day per logged-in user.
 9. removes the containers and network it created, by exact name.
 
 ```sh
-integrations/wazuh/test/run.py                          # the pack's samples
-integrations/wazuh/test/run.py --records events.jsonl   # any other records, e.g. Bigman's real output
-integrations/wazuh/test/run.py --records integrations/wazuh/test/golden-export-sample.jsonl
-integrations/wazuh/test/run.py --keep                   # leave the containers up to look around
-integrations/wazuh/test/journald_merge.py               # the journald merge question above
+setpriv --no-new-privs integrations/wazuh/test/run.py                          # the pack's samples
+setpriv --no-new-privs integrations/wazuh/test/run.py --records events.jsonl   # any other records
+setpriv --no-new-privs integrations/wazuh/test/run.py --records tests/golden/export-sample.jsonl
+setpriv --no-new-privs integrations/wazuh/test/run.py --keep                   # leave the containers up
+setpriv --no-new-privs integrations/wazuh/test/journald_merge.py               # the journald merge question
 ```
 
-`test/golden-export-sample.jsonl` is a copy of Bigman's `tests/golden/export-sample.jsonl`, the records `bigman export sample` prints: one of each kind, exactly as bigmand writes them. `test/samples.jsonl` starts with those eight records unchanged; `test/make_samples.py` adds edge cases, each a golden record with only what the case needs changed: every severity, first seen and repeat, an event without a rule, every ATT&CK-tagged family tried at least once, truncated and omitted evidence, a record of exactly 60,000 bytes, each `stopped` reason, `started` after clean and unclean stops, `settings_changed` with boolean, string, number and missing values, each `source_changed` state, and records the pack must keep visible although it cannot place them (a `policy_changed` kind, schema 2, an event without `first_seen`). When Bigman's golden file changes, copy it over and run `make_samples.py`, then update `expected.json`. `test/expected.json` gives the expected rule and level for each. With `--records`, the expectation comes from `test/classify.py`, which encodes the same mapping as the rules independently; with the samples, `run.py` also checks that `classify.py` agrees with `expected.json`.
+The samples come from Bigman's own `tests/golden/export-sample.jsonl`, the records `bigman export sample` prints: one of each kind, exactly as bigmand writes them. The pack keeps no copy. `test/make_samples.py` builds the samples at each run: the golden records unchanged, then edge cases, each a golden record with only what the case needs changed: every severity, first seen and repeat, an event without a rule, every ATT&CK-tagged family at least once, truncated and omitted evidence, a record of exactly 60,000 bytes, each `stopped` reason, `started` after clean and unclean stops and in each policy state, a heartbeat in a policy error state, `settings_changed` with boolean, string, number and missing values and by user and by policy, each `source_changed` state, `policy_changed` going away, unusable, read from a test path, with refused values and with another policy, `item_closed` by the user on High and Review items, with a fix, without a known severity, and by Bigman, `item_reopened`, and records the pack must keep visible although it cannot place them (an unknown kind, schema 2, an event without `first_seen`). `make_samples.py OUT.jsonl` writes them out to look at. `test/expected.json` gives the expected rule and level for each, and for the records the site policy file changes, the result with it. With `--records`, the expectation comes from `test/classify.py`, which encodes the same mapping as the rules independently; with the samples, `run.py` also checks that `classify.py` agrees with `expected.json`. When Bigman's golden file gains a kind or a field, add cases to `make_samples.py` and their results to `expected.json`; `run.py` refuses to run while a sample has no expectation.
+
+After the agent checks, `run.py` installs `bigman_site_policy.xml` on the test manager, once as shipped and once set to the golden policy's hash, and checks every record with `wazuh-logtest` (which reads the rule files afresh, so the live manager is not restarted). The site rules were not run through a live agent.
+
+The test can run under `setpriv --no-new-privs`, as above, so nothing it starts can gain privileges. Podman's setuid helpers are then unusable too, so Podman must already have its rootless user namespace: run any rootless container once without it, for example `podman run --rm alpine true`.
 
 The test agent container gets `CAP_SYS_PTRACE`: without it the container's journald cannot read `/proc/<pid>/exe` of the sending process and leaves `_EXE` out, so the agent's filter drops everything. On a real computer journald runs as root and needs nothing.
 

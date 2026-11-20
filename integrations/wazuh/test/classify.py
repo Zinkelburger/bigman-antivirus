@@ -39,7 +39,12 @@ SEVERITY = {
     ("3", "true"): (117316, 12),
 }
 
-KNOWN_KINDS = {"event", "heartbeat", "started", "stopped", "settings_changed", "source_changed", "test"}
+KNOWN_KINDS = {"event", "heartbeat", "started", "stopped", "settings_changed", "source_changed", "test",
+               "item_closed", "item_reopened", "policy_changed"}
+
+# Not installed (None), installed with the shipped value ("any"), or installed
+# with a list of deployed policy hashes: manager/bigman_site_policy.xml.
+SITE_ANY = "any"
 
 
 def wazuh_value(value):
@@ -57,8 +62,49 @@ def wazuh_value(value):
     return None  # objects and arrays are not compared by these rules
 
 
-def classify(record):
-    """(rule id, Wazuh level) for a parsed record, or None if no pack rule matches."""
+def present(b, name):
+    """A field condition "." or "\\w" on bigman.<name>: present and non-empty text,
+    or a non-empty array (Wazuh gives a rule an array as its printed JSON)."""
+    if name not in b:
+        return False
+    value = b[name]
+    if isinstance(value, list):
+        return len(value) > 0
+    v = wazuh_value(value)
+    return v is not None and v != ""
+
+
+def first_child(parent, children):
+    """Wazuh tries a rule's children from the highest level down, in load order
+    among equal levels, and keeps the first that matches; with none, the parent."""
+    for rule, level, matches in sorted(children, key=lambda c: -c[1]):
+        if matches:
+            return (rule, level)
+    return parent
+
+
+def policy_state(b, site):
+    """Children shared by started and policy_changed, in load order."""
+    out = [
+        (117322, 8, present(b, "policy_error")),
+        (117323, 8, present(b, "policy_path")),
+        (117324, 5, present(b, "policy_invalid")),
+        (117325, 5, present(b, "policy_unknown")),
+    ]
+    if site is not None:
+        sha = b.get("policy_sha256") if isinstance(b.get("policy_sha256"), str) else None
+        allowed = (lambda h: re.fullmatch(r"[0-9a-f]{64}", h) is not None) if site == SITE_ANY \
+            else (lambda h: h in site)
+        out += [
+            (117326, 8, wazuh_value(b.get("managed")) == "false" if "managed" in b else False),
+            (117327, 8, sha is not None and not allowed(sha)),
+        ]
+    return out
+
+
+def classify(record, site=None):
+    """(rule id, Wazuh level) for a parsed record, or None if no pack rule matches.
+    site: whether bigman_site_policy.xml is installed, see SITE_ANY."""
     b = record.get("bigman") if isinstance(record, dict) else None
     if not isinstance(b, dict):
         return None
@@ -79,15 +125,27 @@ def classify(record):
         return (117385, 3)
     if kind == "started":
         previous = b.get("previous")
-        if isinstance(previous, dict) and "clean" in previous and wazuh_value(previous["clean"]) == "false":
-            return (117365, 5)
-        return (117361, 3)
+        unclean = isinstance(previous, dict) and "clean" in previous and wazuh_value(previous["clean"]) == "false"
+        return first_child((117361, 3), [(117365, 5, unclean)] + policy_state(b, site))
+    if kind == "policy_changed":
+        return first_child((117320, 3), [(117321, 5, get("lowered") == "true")] + policy_state(b, site))
+    if kind == "item_reopened":
+        return (117395, 3)
+    if kind == "item_closed":
+        if get("by") != "user":
+            return (117390, 3)
+        verb = get("verb")
+        if verb in ("harden", "quarantine"):
+            return (117393, 3)
+        if verb is not None and get("severity") == "high":
+            return (117392, 8)
+        return (117391, 5)
     if kind == "stopped":
         return (117367, 5) if get("reason") == "error" else (117362, 3)
     if kind == "settings_changed":
         lowered = get("lowered")
         if lowered == "true":
-            return (117364, 7)
+            return (117368, 3) if get("by") == "policy" else (117364, 7)
         if lowered == "false":
             return (117363, 3)
         return (117303, 3)
