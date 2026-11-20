@@ -1937,9 +1937,11 @@ fn daemon_live(command: DaemonCommands, json: bool) -> Result<()> {
     }
 }
 
-/// Where dnf's incoming packages are staged: root-only, or `BIGMAN_PREVIEW_DIR` in tests.
+/// Where dnf's incoming packages are staged: root-only, or `BIGMAN_PREVIEW_DIR`
+/// in tests. As root the variable is not read (`preview::test_override`).
 fn stage_dir() -> std::path::PathBuf {
-    std::env::var_os("BIGMAN_PREVIEW_DIR").map_or_else(|| "/run/bigman-preview".into(), Into::into)
+    bigman_core::checks::preview::test_override("BIGMAN_PREVIEW_DIR")
+        .map_or_else(|| "/run/bigman-preview".into(), Into::into)
 }
 
 /// dnf stages incoming packages per transaction, keyed by the dnf process.
@@ -1968,6 +1970,12 @@ fn preview_stage(fields: &[String]) -> Result<()> {
 /// The receipt hook's exit code: 0 continues the transaction, and only an
 /// Abort chosen in Bigman gives 1. Anything that goes wrong continues.
 fn receipt_hook(stage: Option<&[String]>, preview: bool, manager: Option<&str>) -> i32 {
+    // Not a package manager: a test suite asking, before it starts, whether
+    // this program honours stand-ins for pkexec and the programs root runs.
+    // No hook file names this manager, and as root the answer is always no.
+    if manager == Some(bigman_core::privileged::STAND_INS_PROBE) && stage.is_none() && !preview {
+        return bigman_core::privileged::answer_stand_ins_probe();
+    }
     if let Some(stage) = stage {
         if let Err(e) = preview_stage(stage) {
             eprintln!("Bigman: this package is left out of the receipt preview ({e:#}); the transaction continues.");
@@ -2011,7 +2019,9 @@ fn incoming(
     use bigman_core::platform::{ChangeKind, PackageChange};
     use std::io::Read;
     let stop = runner::cancel();
+    // As root, the system's own copy of each program by full path, never PATH's.
     let ran = |program: &str, args: &[&str]| {
+        let program = bigman_core::checks::preview::tool(program).ok()?;
         runner::run(std::process::Command::new(program).args(args), 30, &stop).ok()
     };
     Ok(match manager {
@@ -2117,7 +2127,8 @@ fn receipt_preview_inner(manager: bigman_core::checks::preview::Manager) -> Resu
     let Some(uid) = hooks::asking_uid() else {
         return Ok(true);
     };
-    let socket = match std::env::var_os("BIGMAN_SOCKET") {
+    // As root the daemon asked is that account's own, whatever BIGMAN_SOCKET says.
+    let socket = match bigman_core::checks::preview::test_override("BIGMAN_SOCKET") {
         Some(socket) => socket.into(),
         None => hooks::daemon_socket(std::path::Path::new("/run/user"), uid)?,
     };

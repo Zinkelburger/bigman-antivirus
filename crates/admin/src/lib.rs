@@ -1,8 +1,13 @@
 //! bigman-admin: Bigman's administrator entry point.
 //!
-//! Every change Bigman makes as root goes through this one root-owned program,
-//! installed by the Bigman packages at [`PACKAGED_PATH`], with a closed set of
-//! named operations ([`ops::Op`]). Each operation is its own polkit action
+//! Every change to the computer that Bigman asks an administrator to approve
+//! goes through this one root-owned program, installed by the Bigman packages
+//! at [`PACKAGED_PATH`], with a closed set of named operations ([`ops::Op`]).
+//! (Not everything of Bigman's that runs as root does: the canary helper is a
+//! root service of its own that runs usermod, the package manager runs
+//! `bigman receipt` as root from the hook this program installs, and starting
+//! a system service again is authorized by systemd under its own polkit
+//! action.) Each operation is its own polkit action
 //! (`org.bigman.admin.<name>`, [`policy`]), so the password dialog shows a
 //! sentence that says what will change, and an organization can allow or
 //! forbid one operation with a polkit rule.

@@ -165,6 +165,29 @@ pub fn lock_uids(text: &str) -> Vec<u32> {
         .collect()
 }
 
+/// Whether the unit at [`UNIT_PATH`], which takes the place of the packaged
+/// one, is there, and if so whether Bigman may delete it: only the unit an
+/// older Bigman wrote for its copy of the helper, told by its `ExecStart`
+/// line as `packaging/linux/postinst` tells it. Anything else there is an
+/// administrator's: a unit of their own, or a mask (a link to /dev/null) that
+/// keeps the helper off. Err is the sentence that says why Bigman stops.
+fn own_helper_unit(sys: &dyn System, turning: &str) -> Result<bool, String> {
+    let path = Path::new(UNIT_PATH);
+    if !sys.exists(path) {
+        return Ok(false);
+    }
+    let legacy = format!("ExecStart={LEGACY_BINARY}");
+    if sys
+        .read(path)
+        .is_some_and(|text| text.lines().any(|l| l == legacy))
+    {
+        return Ok(true);
+    }
+    Err(format!(
+        "{UNIT_PATH} is not a file Bigman wrote: it is an administrator's own unit, or a mask that keeps the service off. It takes the place of the packaged unit, and Bigman does not change or delete it, so reader identification was not turned {turning}. To let Bigman manage the service, an administrator removes that file first."
+    ))
+}
+
 /// The steps for `op` on the system `sys` sees, or why it does not apply.
 pub fn plan(op: &Op, sys: &dyn System) -> Result<Plan, String> {
     let mut steps = vec![];
@@ -380,7 +403,7 @@ pub fn plan(op: &Op, sys: &dyn System) -> Result<Plan, String> {
                     format!("Reader identification runs the packaged helper, and it is not usable: {why}.")
                 })?;
             }
-            let override_unit = sys.exists(Path::new(UNIT_PATH));
+            let override_unit = own_helper_unit(sys, "on")?;
             if override_unit {
                 steps.push(Step::Remove(UNIT_PATH.into()));
                 steps.push(run(sys, "systemctl", &["daemon-reload"])?);
@@ -391,7 +414,7 @@ pub fn plan(op: &Op, sys: &dyn System) -> Result<Plan, String> {
             }
         }
         Op::HelperOff => {
-            let written = sys.exists(Path::new(UNIT_PATH));
+            let written = own_helper_unit(sys, "off")?;
             if written || sys.exists(Path::new(PACKAGED_UNIT)) {
                 steps.push(run(sys, "systemctl", &["disable", "--now", UNIT_NAME])?);
             }
@@ -561,6 +584,9 @@ pub mod tests {
         pub not_root_only: BTreeSet<String>,
         pub zones: BTreeMap<String, Vec<String>>,
         pub asked: RefCell<Vec<String>>,
+        /// Paths in `files` that are there but are not regular files to read:
+        /// a link to /dev/null, a folder.
+        pub not_files: BTreeSet<String>,
     }
 
     impl Fake {
@@ -602,7 +628,11 @@ pub mod tests {
                 || self.files.keys().any(|k| k.starts_with(&format!("{p}/")))
         }
         fn read(&self, path: &Path) -> Option<String> {
-            self.files.get(path.to_string_lossy().as_ref()).cloned()
+            let p = path.to_string_lossy();
+            if self.not_files.contains(p.as_ref()) {
+                return None;
+            }
+            self.files.get(p.as_ref()).cloned()
         }
         fn program(&self, name: &str) -> Result<PathBuf, String> {
             if self.missing_programs.contains(name) {
@@ -698,7 +728,7 @@ pub mod tests {
         .file("/etc/sysctl.d/x", "")
         .file(LLMNR_DROPIN, LLMNR_CONTENT)
         .file(hook::path(hook::Manager::Dnf), "x")
-        .file(UNIT_PATH, "x")
+        .file(UNIT_PATH, &older_unit())
         .file(LOCK_ALLOWED, "55\n");
         for s in SERVICES {
             sys = sys.unit(s.units[0], "enabled", "active");
@@ -852,6 +882,67 @@ pub mod tests {
         assert!(plan(&Op::HelperOff, &Fake::default())
             .unwrap_err()
             .contains("Nothing to change"));
+    }
+
+    /// The unit an older Bigman wrote for its copy of the helper.
+    fn older_unit() -> String {
+        format!("[Unit]\nDescription=Bigman canary reader identification\n\n[Service]\nExecStart={LEGACY_BINARY}\nRuntimeDirectory=bigman-canary\n\n[Install]\nWantedBy=multi-user.target\n")
+    }
+
+    #[test]
+    fn an_administrators_unit_or_mask_stops_helper_on_and_off() {
+        let packaged = || {
+            Fake::default()
+                .file(PACKAGED_UNIT, "")
+                .file(PACKAGED_BINARY, "")
+        };
+        // The unit an older version wrote is moved out of the packaged one's way.
+        let older = packaged()
+            .file(UNIT_PATH, &older_unit())
+            .file(LEGACY_BINARY, "");
+        assert_eq!(
+            shown(&Op::HelperOn, &older),
+            format!(
+                "rm -f -- {UNIT_PATH}\n/usr/bin/systemctl daemon-reload\n/usr/bin/systemctl enable --now {UNIT_NAME}\n/usr/bin/systemctl restart {UNIT_NAME}"
+            )
+        );
+        assert_eq!(
+            shown(&Op::HelperOff, &older),
+            format!(
+                "/usr/bin/systemctl disable --now {UNIT_NAME}\nrm -f -- {UNIT_PATH}\nrm -f -- {LEGACY_BINARY}\nrmdir --ignore-fail-on-non-empty -- /usr/local/libexec/bigman\n/usr/bin/systemctl daemon-reload"
+            )
+        );
+        // An administrator's own unit, a unit that only mentions the older
+        // copy, and a mask (a link to /dev/null: there, but nothing to read)
+        // are theirs: neither operation deletes the file, or does anything.
+        let own = packaged().file(
+            UNIT_PATH,
+            "[Service]\nExecStart=/usr/bin/bigman-canary-helper --verbose\n",
+        );
+        let mentions = packaged().file(
+            UNIT_PATH,
+            &format!(
+                "[Service]\n# was ExecStart={LEGACY_BINARY}\nExecStart=/opt/x {LEGACY_BINARY}\n"
+            ),
+        );
+        let mut mask = packaged().file(UNIT_PATH, "");
+        mask.not_files.insert(UNIT_PATH.into());
+        for sys in [&own, &mentions, &mask] {
+            for (op, turned) in [(Op::HelperOn, "on"), (Op::HelperOff, "off")] {
+                let why = plan(&op, sys).unwrap_err();
+                assert!(why.contains("is not a file Bigman wrote"), "{why}");
+                assert!(why.contains(&format!("was not turned {turned}")), "{why}");
+                assert!(why.starts_with(UNIT_PATH), "{why}");
+            }
+        }
+        // Turning it off still clears what Bigman set up when no such file is there.
+        let opted = packaged().file(LOCK_ALLOWED, "1000\n");
+        assert_eq!(
+            shown(&Op::HelperOff, &opted),
+            format!(
+                "/usr/bin/systemctl disable --now {UNIT_NAME}\nrm -f -- {LOCK_ALLOWED}\nrmdir --ignore-fail-on-non-empty -- /etc/bigman-canary"
+            )
+        );
     }
 
     #[test]

@@ -6,6 +6,15 @@
 # Picks the .deb (apt), the .rpm (dnf) or the PKGBUILD (pacman, built with makepkg
 # from the local tarball) by which package manager the container has.
 set -euo pipefail
+# So it refuses to run anywhere else, before anything: it installs and removes
+# packages as root and writes a hook into the package manager's configuration.
+# Podman marks a container with /run/.containerenv, Docker (the release
+# workflow's job containers) with /.dockerenv, and systemd as PID 1 in one
+# writes /run/systemd/container.
+if [[ ! -e /run/.containerenv && ! -e /.dockerenv && ! -e /run/systemd/container ]]; then
+  echo 'REFUSED: scripts/test-packages.sh installs and removes packages, so it runs only inside a container (see the comment at its top). Nothing was run.' >&2
+  exit 2
+fi
 dist="$(cd -- "${1:-dist}" && pwd)"
 fixture="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../tests/golden/inputs" && pwd)/installer.sh"
 version="$(sed -n 's/^pkgver=//p' "$dist/PKGBUILD")"

@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
 # Installs Bigman from this release tarball: bigman (CLI), bigmand (background
-# service), bigman-app (desktop app) and bigman-canary-helper (only used if you
-# turn on reader identification for canaries), with an application-menu entry.
+# service), bigman-app (desktop app) and bigman-canary-helper, with an
+# application-menu entry.
 #   ./install.sh                 under ~/.local, for you only
 #   sudo ./install.sh /usr/local for every user
 #   ./install.sh --uninstall [PREFIX]
+# bigman-canary-helper is the root service behind reader identification for
+# canaries. Bigman turns that on only from its .deb, .rpm or Arch package,
+# which installs the helper and its unit as system files; the copy this script
+# installs is never run as root, under any prefix (the Arch package is built
+# from this tarball, which is why it is here).
 # As root it also installs the administrator entry point and its polkit policy
 # at the fixed paths the policy names, whatever the prefix (unless a package
 # already put them there). Installs nothing else and starts nothing. Needs WebKitGTK 4.1 (webkit2gtk-4.1 on
@@ -27,13 +32,23 @@ from_package() {
 }
 if $uninstall; then
   if [[ $(id -u) == 0 ]]; then
-    # What Bigman set up as root for this prefix: the reader-identification unit
-    # and receipt-preview hooks that call these programs.
+    # What Bigman set up as root: a reader-identification helper of its own and
+    # receipt-preview hooks that call this prefix's programs. Released versions
+    # before the packages shipped the helper copied it to
+    # /usr/local/libexec/bigman, whatever the prefix, with a unit of their own
+    # naming that copy (packaging/linux/postinst moves the same one onto the
+    # packaged unit). That root service would keep running the old copy after
+    # this uninstall, so it is turned off and deleted with what it used. A
+    # unit that runs anything else, or a mask, is left alone.
     unit=/etc/systemd/system/bigman-canary-helper.service
-    if [[ -f $unit ]] && grep -qxF "ExecStart=$prefix/bin/bigman-canary-helper" "$unit"; then
+    old_copy=/usr/local/libexec/bigman/bigman-canary-helper
+    if [[ -f $unit && ! -L $unit ]] && { grep -qxF "ExecStart=$old_copy" "$unit" ||
+      grep -qxF "ExecStart=$prefix/bin/bigman-canary-helper" "$unit"; }; then
       systemctl disable --now bigman-canary-helper.service >/dev/null 2>&1 || true
-      rm -f "$unit"
+      rm -f "$unit" "$old_copy" /etc/bigman-canary/lock-uids
+      rmdir /usr/local/libexec/bigman /etc/bigman-canary 2> /dev/null || true
       systemctl daemon-reload || true
+      echo "Turned off and removed the reader-identification helper an earlier Bigman set up as root."
     fi
     for hook in /etc/dnf/libdnf5-plugins/actions.d/bigman-preview.actions /etc/apt/apt.conf.d/80bigman-preview \
       /etc/pacman.d/hooks/bigman-preview.hook; do
@@ -44,6 +59,21 @@ if $uninstall; then
       if [[ -f $file ]] && ! from_package "$file"; then rm -f "$file"; fi
     done
     rmdir /usr/libexec/bigman 2> /dev/null || true
+    # Settings an administrator applied from Bigman's Hardening are the
+    # computer's configuration now: they are not deleted. Say which are there
+    # and how to undo each by hand (packaging/linux/prerm says the same).
+    kept=no
+    for file in /etc/sysctl.d/90-bigman-*.conf /etc/systemd/resolved.conf.d/90-bigman-llmnr.conf; do
+      [[ -f $file ]] || continue
+      if [[ $kept == no ]]; then
+        echo "Settings an administrator applied from Bigman's Hardening are not removed. These files stay, and stay in force:"
+        kept=yes
+      fi
+      echo "  $file"
+    done
+    if [[ $kept == yes ]]; then
+      echo "To undo one, delete its file. A kernel setting (a file in /etc/sysctl.d) keeps its value until the next restart, or until you run 'sysctl -w KEY=0' with the key the file named. For 90-bigman-llmnr.conf, also run 'systemctl restart systemd-resolved'."
+    fi
   fi
   rm -f "$prefix/bin/bigman" "$prefix/bin/bigmand" "$prefix/bin/bigman-app" "$prefix/bin/bigman-canary-helper" \
     "$prefix/share/applications/bigman-app.desktop"
@@ -54,7 +84,7 @@ fi
 for bin in bigman bigmand bigman-app bigman-canary-helper; do
   install -Dm755 "$here/bin/$bin" "$prefix/bin/$bin"
 done
-# The administrator entry point every root change goes through, at the path its
+# The administrator entry point that changes approved by an administrator go through, at the path its
 # polkit policy names. Without it (a personal install), a change of one command
 # runs through pkexec and polkit's generic dialog, and one of several steps is
 # shown as commands to run with sudo.

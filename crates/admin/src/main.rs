@@ -7,7 +7,7 @@
 use bigman_admin::{
     exec::Exec,
     explain, ops, perform, policy,
-    system::{stand_ins_from_env, RealSystem},
+    system::{self, stand_ins_from_env, RealSystem},
     valid_digest, Report,
 };
 
@@ -54,6 +54,12 @@ fn main() {
                 println!("{}\t{}\t{}", a.name, a.id(), a.message);
             }
             return;
+        }
+        // Asked by the test suites before they start (see STAND_INS_PROBE).
+        Some(flag)
+            if args.len() == 1 && flag.strip_prefix("--") == Some(system::STAND_INS_PROBE) =>
+        {
+            std::process::exit(system::answer_stand_ins_probe(stand_ins.as_deref()));
         }
         Some("--explain") => {
             let rest = args[1..].to_vec();

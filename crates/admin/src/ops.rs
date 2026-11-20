@@ -81,6 +81,8 @@ pub struct Knob {
     pub value: &'static str,
     /// What setting it changes, after "so" / "which".
     pub set: &'static str,
+    /// What the value 0 means, the same way. Not "again": root sets it to 0
+    /// and cannot know what it was before Bigman set it.
     pub reset: &'static str,
 }
 
@@ -91,7 +93,7 @@ pub const KNOBS: &[Knob] = &[
         file: "/etc/sysctl.d/90-bigman-ptrace-scope.conf",
         value: "1",
         set: "so programs can no longer read the memory of programs they did not start",
-        reset: "so programs can again read the memory of every other program running as the same account",
+        reset: "so programs can read the memory of every other program running as the same account",
     },
     Knob {
         short: "kptr-restrict",
@@ -99,7 +101,7 @@ pub const KNOBS: &[Knob] = &[
         file: "/etc/sysctl.d/90-bigman-kptr-restrict.conf",
         value: "1",
         set: "which hides kernel memory addresses from programs",
-        reset: "which shows kernel memory addresses to every program again",
+        reset: "which shows kernel memory addresses to every program",
     },
     Knob {
         short: "dmesg-restrict",
@@ -107,7 +109,7 @@ pub const KNOBS: &[Knob] = &[
         file: "/etc/sysctl.d/90-bigman-dmesg-restrict.conf",
         value: "1",
         set: "so only administrators can read the kernel log",
-        reset: "so every program can read the kernel log again",
+        reset: "so every program can read the kernel log",
     },
 ];
 
@@ -336,7 +338,23 @@ impl Op {
     }
 
     /// The operation named by `argv` (the name, then its values), or why not.
+    ///
+    /// The name must be the operation's own, to the letter. pkexec picks the
+    /// polkit action by comparing the first argument with each action's
+    /// `exec.argv1`, so any other spelling that still named an operation
+    /// ("helper-on." with a trailing period) would run it under pkexec's
+    /// generic action, past an organization's rule on the operation's own.
     pub fn parse(argv: &[String]) -> Result<Op, String> {
+        let op = Self::parse_loosely(argv)?;
+        match argv.first() {
+            Some(name) if *name == op.name() => Ok(op),
+            Some(name) => Err(format!("{name} is not an operation of {PACKAGED_PATH}")),
+            None => Err("No operation was named".into()),
+        }
+    }
+
+    /// [`Op::parse`] before the name is held to its exact spelling.
+    fn parse_loosely(argv: &[String]) -> Result<Op, String> {
         let Some((name, rest)) = argv.split_first() else {
             return Err("No operation was named".into());
         };
@@ -488,6 +506,13 @@ fn units_text(s: &Service) -> String {
 
 /// Every action, in a fixed order: the policy file, the documentation and the
 /// tests all come from this list.
+///
+/// A message says what the operation will do, all of it, and nothing root
+/// cannot check. The operations Bigman offers as an Undo are run by whoever
+/// asks, on whatever the system is now, so their messages do not say "as it
+/// was before Bigman changed it": they name the change. Where what happens
+/// depends on the values (which units, which zone and ranges), the message
+/// ends with `$(command_line)`, which polkit replaces with them.
 pub fn actions() -> Vec<Action> {
     let mut out = vec![];
     let mut add = |name: String, description: String, message: String| {
@@ -510,9 +535,9 @@ pub fn actions() -> Vec<Action> {
         );
         add(
             format!("service-on.{}", s.key),
-            format!("Turn {} back on", s.name),
+            format!("Turn on {}", s.name),
             format!(
-                "Bigman asks to turn {} ({}) back on, as it was before Bigman turned it off. It accepts connections from other computers again.",
+                "Bigman asks to turn on {} ({}). It then accepts connections from other computers. Which of its units are started now (--start) and which are also started at every boot (--enable) is in this command: $(command_line)",
                 s.name,
                 units_text(s)
             ),
@@ -528,7 +553,7 @@ pub fn actions() -> Vec<Action> {
         add(
             format!("firewall-off.{n}"),
             format!("Turn off the {n} firewall"),
-            format!("Bigman asks to turn off the {n} firewall, as it was before Bigman turned it on. Every program that listens for connections becomes reachable from other computers."),
+            format!("Bigman asks to turn off the {n} firewall and keep it from starting at boot. Every program that listens for connections becomes reachable from other computers."),
         );
     }
     add(
@@ -538,8 +563,8 @@ pub fn actions() -> Vec<Action> {
     );
     add(
         "zone-reopen".into(),
-        "Open wide port ranges in a firewalld zone again".into(),
-        "Bigman asks to open port ranges above 1024 in a firewalld zone again, as they were before Bigman closed them. Programs listening on those ports become reachable from other computers. Zone and ranges, in this command: $(command_line)".into(),
+        "Open wide port ranges in a firewalld zone".into(),
+        "Bigman asks to open port ranges of 1000 or more ports above 1024 in a firewalld zone. Programs listening on those ports become reachable from other computers. Zone and ranges, in this command: $(command_line)".into(),
     );
     for k in KNOBS {
         add(
@@ -552,10 +577,10 @@ pub fn actions() -> Vec<Action> {
         );
         add(
             format!("sysctl-reset.{}", k.short),
-            format!("Set {} back to 0", k.key),
+            format!("Set {} to 0", k.key),
             format!(
-                "Bigman asks to set the kernel setting {} back to 0 and delete the file Bigman wrote for it, {}.",
-                k.key, k.reset
+                "Bigman asks to set the kernel setting {} to 0 and delete {}, the file that sets it to {} at every boot, {}.",
+                k.key, k.file, k.value, k.reset
             ),
         );
     }
@@ -566,8 +591,8 @@ pub fn actions() -> Vec<Action> {
     );
     add(
         "llmnr-on".into(),
-        "Ask the local network for computer names again".into(),
-        "Bigman asks to let systemd-resolved ask the local network for computer names again (LLMNR), as it did before Bigman turned this off, and to restart systemd-resolved.".into(),
+        "Let systemd-resolved ask the local network for computer names".into(),
+        "Bigman asks to delete /etc/systemd/resolved.conf.d/90-bigman-llmnr.conf, the file that keeps systemd-resolved from asking the local network for computer names (LLMNR), and to restart systemd-resolved. It then asks the local network unless another setting on this computer turns that off.".into(),
     );
     add(
         "docker-leave".into(),
@@ -576,8 +601,8 @@ pub fn actions() -> Vec<Action> {
     );
     add(
         "docker-join".into(),
-        "Join the docker group again".into(),
-        "Bigman asks to add the account that asked back to the docker group, as it was before Bigman removed it. Members of docker can get full administrator rights without a password.".into(),
+        "Join the docker group".into(),
+        "Bigman asks to add the account that asked to the docker group. Members of docker can get full administrator rights without a password.".into(),
     );
     add(
         "journal-join".into(),
@@ -602,7 +627,7 @@ pub fn actions() -> Vec<Action> {
     add(
         "hook-install".into(),
         "Add Bigman's package-manager hook".into(),
-        "Bigman asks to add a hook that makes the package manager run /usr/bin/bigman as root before each install or upgrade, to show the packages to the person logged in first.".into(),
+        "Bigman asks to add a hook that makes the package manager run /usr/bin/bigman as root before each install or upgrade, to show the packages to the person logged in first. Where the package manager is dnf and its actions plugin is missing, Bigman first installs that plugin (the package libdnf5-plugin-actions) from this computer's configured package repositories.".into(),
     );
     add(
         "hook-remove".into(),
@@ -675,6 +700,16 @@ mod tests {
             assert_eq!(op.message(), a.message);
             assert_eq!(Op::parse(&op.argv()).unwrap(), op, "{}", a.name);
             assert!(!a.message.contains("$(") || a.message.contains("$(command_line)"));
+            // A message names the change. It does not say how things were
+            // before Bigman changed them, which root cannot check: an undo
+            // runs for whoever asks, on the system as it is now.
+            for claim in ["as it was", "as they were", "as it did", "before bigman"] {
+                assert!(
+                    !a.message.to_lowercase().contains(claim),
+                    "{claim} in {}",
+                    a.message
+                );
+            }
             // The product's copy rules: no alarm words, no reassurance words.
             let lower = a.message.to_lowercase();
             for word in [
@@ -686,8 +721,8 @@ mod tests {
             // The app's vocabulary: Mark as known, Leave as it is and Mark as
             // reviewed are decisions about what Bigman found, taken back with
             // Take back; a password dialog is always a change to the computer,
-            // whose reverse is "back on, as it was" (Undo in the app), so none
-            // of the decision words belong in one.
+            // whose reverse is another change (Undo in the app), so none of
+            // the decision words belong in one.
             for text in [&a.message, &a.description] {
                 let lower = text.to_lowercase();
                 for phrase in [
@@ -708,6 +743,17 @@ mod tests {
             all.len(),
             SERVICES.len() * 2 + 4 + 2 + KNOBS.len() * 2 + 2 + 4 + TOOLS.len() + 5
         );
+        // Everything an operation may do is in its message: adding the hook
+        // can install a package first, and which units are turned on, and
+        // how, is only in the values.
+        assert!(message("hook-install")
+            .unwrap()
+            .contains("libdnf5-plugin-actions"));
+        for s in SERVICES {
+            assert!(message(&format!("service-on.{}", s.key))
+                .unwrap()
+                .ends_with("$(command_line)"));
+        }
     }
 
     #[test]
@@ -751,8 +797,36 @@ mod tests {
             &["--explain"],
             &["/bin/sh"],
             &["helper-on", "--enable", "x"],
+            // Another spelling of a real name matches no action's argv1, so
+            // pkexec would run it under its generic action.
+            &["zone-close.", "public", "1025-65535/tcp"],
+            &["zone-reopen.", "public", "1025-65535/tcp"],
+            &["llmnr-off."],
+            &["llmnr-on."],
+            &["docker-leave."],
+            &["docker-join."],
+            &["journal-join."],
+            &["journal-leave."],
+            &["hook-install."],
+            &["hook-remove."],
+            &["helper-on."],
+            &["helper-off."],
+            &["lock-allow."],
+            &["service-off.sshd."],
+            &["Helper-on"],
+            &["helper-on "],
         ] {
             assert!(Op::parse(&argv(bad)).is_err(), "{bad:?}");
+        }
+        // Every operation without a target, with a period after its name: the
+        // same refusal an unknown name gets, and never the operation.
+        for a in actions().iter().filter(|a| !a.name.contains('.')) {
+            let mut dotted = vec![format!("{}.", a.name)];
+            if a.name.starts_with("zone-") {
+                dotted.extend(["public".to_string(), "1025-65535/tcp".into()]);
+            }
+            let why = Op::parse(&dotted).unwrap_err();
+            assert!(why.contains("is not an operation"), "{dotted:?}: {why}");
         }
         let many: Vec<String> = std::iter::once("zone-close".to_string())
             .chain(std::iter::once("public".into()))

@@ -6,6 +6,18 @@
 # the number of failures (0: all passed). Not meant for a computer of your own:
 # it installs and removes packages, writes /etc and locks an account.
 set -uo pipefail
+# So it refuses to run anywhere else, before anything: as root it sets root's
+# password, writes a polkit rule, deletes /etc/bigman and installs and removes
+# packages, and it goes on after a command fails (no set -e: each check counts
+# its own failure). Podman marks a container with /run/.containerenv, Docker
+# with /.dockerenv, and systemd as PID 1 in one writes /run/systemd/container;
+# scripts/test-root-paths.sh mounts the packages at /dist. Exit status 125:
+# not a count of failed checks.
+if [[ ! -e /run/.containerenv && ! -e /.dockerenv && ! -e /run/systemd/container ]] ||
+  ! grep -q ' /dist ' /proc/self/mountinfo 2> /dev/null || [[ ! -f /dist/PKGBUILD ]]; then
+  echo 'REFUSED: this runs only inside a container that scripts/test-root-paths.sh started (no container marker, or no packages mounted at /dist). Nothing was run.' >&2
+  exit 125
+fi
 export LC_ALL=C.UTF-8 SYSTEMD_PAGER='' PAGER=cat
 failures=0
 pass() { echo "PASS: $*"; }
@@ -313,6 +325,8 @@ if [[ -n $OLD ]]; then
   info "older Bigman turning reader identification on: $(tr '\n' ' ' < /tmp/old-helper.txt | cut -c1-200)"
   check "the older Bigman copied the helper to /usr/local/libexec/bigman" test -x /usr/local/libexec/bigman/bigman-canary-helper
   check "and enabled its own unit in /etc/systemd/system" systemctl -q is-enabled $helper
+  # The upgrade moves it onto the packaged unit as it was: running only if it ran.
+  if systemctl -q is-active $helper; then helper_ran=yes; else helper_ran=no; fi
   # alice installed the background services with the older Bigman's Setup.
   login alice
   as_user alice bigman services --apply > /tmp/old-services.txt 2>&1
@@ -327,6 +341,7 @@ if [[ -n $OLD ]]; then
   check "the older copy of the helper is gone" test ! -e /usr/local/libexec/bigman
   check "the older unit in /etc/systemd/system is gone" test ! -e /etc/systemd/system/$helper
   check "reader identification stayed on, now from the packaged unit" systemctl -q is-enabled $helper
+  check "and the helper runs after the upgrade exactly if it ran before (it did: $helper_ran)" bash -c "if systemctl -q is-active $helper; then now=yes; else now=no; fi; [[ \$now == $helper_ran ]]"
   info "helper after the upgrade: $(systemctl show -p ActiveState,SubState,FragmentPath,ExecMainStatus $helper | tr '\n' ' ')"
   check "alice's bigmand restarted on the new program" wait_for 20 restarted alice "$old_pid" exe
   check "alice's bigmand answers as $new_version" wait_for 20 answers_as alice "$new_version"
@@ -393,7 +408,15 @@ case $fam in
   pacman) printf '[Trigger]\nOperation = Install\nType = Package\nTarget = *\n\n[Action]\nWhen = PreTransaction\nExec = /usr/bin/bigman receipt --preview --manager pacman\nAbortOnFail\n' > "$hook" ;;
 esac
 mkdir -p /etc/bigman-canary && echo 1000 > /etc/bigman-canary/lock-uids
+# A setting applied from Hardening, as bigman-admin writes it. It is the
+# administrator's setting in force, so removal keeps it (and names it in what
+# the package manager prints, which is not captured here).
+kept_setting=/etc/sysctl.d/90-bigman-ptrace-scope.conf
+mkdir -p /etc/sysctl.d
+printf '# Written by Bigman. Remove this file to undo.\nkernel.yama.ptrace_scope = 1\n' > "$kept_setting"
 pkg_remove && pass "removed" || fail "removing"
+check "a hardening setting an administrator applied is kept" test -f "$kept_setting"
+rm -f "$kept_setting"
 for f in /usr/bin/bigman /usr/bin/bigmand /usr/bin/bigman-canary-helper /usr/lib/systemd/user/bigmand.service \
   /usr/lib/systemd/user-preset/90-bigman.preset /usr/lib/systemd/system/$helper; do
   check "$f is gone" test ! -e "$f"
@@ -739,7 +762,8 @@ root_runs() { # USER ACTION_JSON: the preview's "Command line", run as root; pri
 report=$(root_runs alice '{"kind":"receipt_hook","remove":false}')
 check "the entry point added the hook" grep -Eq '"outcome": ?"done"' <<< "$report"
 hook_path=$hook
-check "the hook file is in place as Setup writes it" grep -q '/usr/bin/bigman receipt --preview' "$hook_path"
+# dnf's actions format writes the spaces of a shell command with a backslash.
+check "the hook file is in place as Setup writes it" grep -q '/usr/bin/bigman.\{1,2\}receipt.\{1,2\}--preview' "$hook_path"
 info "hook: $(tr '\n' ' ' < "$hook_path")"
 transaction() { # WHAT EXPECT(0|fail) COMMAND...
   local what=$1 expect=$2 out code
@@ -752,6 +776,13 @@ transaction() { # WHAT EXPECT(0|fail) COMMAND...
   if [[ $expect == 0 ]]; then check "$what: the transaction went ahead" test $code = 0; else check "$what: the transaction was stopped" test $code != 0; fi
 }
 transaction "root, no account asked" 0 tx_install
+# A bigman that cannot be run (deleted by hand, or not executable) must not
+# stop transactions, the removal of Bigman's own package among them: the hook
+# checks for it first.
+bigman_mode=$(stat -c %a /usr/bin/bigman)
+chmod a-x /usr/bin/bigman
+transaction "the hook's /usr/bin/bigman is not executable" 0 tx_install
+chmod "$bigman_mode" /usr/bin/bigman
 transaction "root with HOME unset" 0 env -u HOME bash -c "$(declare -f tx_install); dummy=$dummy; tx_install"
 transaction "a timer-like system service (no HOME, no login)" 0 systemd-run --wait --pipe --quiet --collect -- bash -c "$(declare -f tx_install); dummy=$dummy; tx_install"
 ustl alice stop bigmand.service
@@ -879,7 +910,20 @@ tar -xzf /dist/bigman-"$new_version"-x86_64-linux.tar.gz -C "$tar_dir"
 "$tar_dir/bigman-$new_version/install.sh" /usr/local > /tmp/tarball.txt 2>&1 && pass "sudo ./install.sh /usr/local" || fail "sudo ./install.sh /usr/local: $(cat /tmp/tarball.txt)"
 check "it installed /usr/libexec/bigman/bigman-admin, root:root 755" test "$(stat -c '%U:%G %a' /usr/libexec/bigman/bigman-admin 2> /dev/null)" = "root:root 755"
 check "and the polkit policy the entry point prints" bash -c 'cmp -s <(/usr/libexec/bigman/bigman-admin --policy) /usr/share/polkit-1/actions/org.bigman.admin.policy'
+# What a released Bigman from before the packages shipped the helper set up as
+# root for reader identification: a copy of the helper and a unit naming it.
+# --uninstall as root must not leave that root service behind.
+old_copy=/usr/local/libexec/bigman/bigman-canary-helper
+mkdir -p /usr/local/libexec/bigman /etc/bigman-canary
+cp /usr/local/bin/bigman-canary-helper "$old_copy"
+printf '[Unit]\nDescription=Bigman canary reader identification\n\n[Service]\nExecStart=%s\nRuntimeDirectory=bigman-canary\n\n[Install]\nWantedBy=multi-user.target\n' "$old_copy" > /etc/systemd/system/$helper
+echo 1000 > /etc/bigman-canary/lock-uids
+systemctl daemon-reload
+systemctl enable --now $helper > /dev/null 2>&1
+info "an earlier version's own helper before --uninstall: $(systemctl is-enabled $helper 2>&1), $(systemctl is-active $helper 2>&1)"
 "$tar_dir/bigman-$new_version/install.sh" --uninstall /usr/local > /tmp/tarball.txt 2>&1 && pass "sudo ./install.sh --uninstall /usr/local" || fail "--uninstall: $(cat /tmp/tarball.txt)"
+check "--uninstall turned the earlier version's helper off" bash -c "! systemctl -q is-active $helper && ! systemctl -q is-enabled $helper"
+check "and removed its unit, its copy and root's account-locking opt-in" test ! -e /etc/systemd/system/$helper -a ! -e /usr/local/libexec/bigman -a ! -e /etc/bigman-canary
 rm -rf "$tar_dir"
 left=$(leftovers)
 info "files named bigman left: ${left:-none}"

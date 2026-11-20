@@ -41,6 +41,17 @@ use std::{
 /// [`bigman_admin::system::STAND_INS`].
 pub const STAND_INS: &str = bigman_admin::system::STAND_INS;
 
+/// The word the test suites ask each program with before they start; see
+/// [`bigman_admin::system::STAND_INS_PROBE`].
+pub const STAND_INS_PROBE: &str = bigman_admin::system::STAND_INS_PROBE;
+
+/// This process's answer to [`STAND_INS_PROBE`], as its exit status: 0 when it
+/// takes pkexec and the programs root runs from the stand-in folder, 1 when it
+/// would run the system's own.
+pub fn answer_stand_ins_probe() -> i32 {
+    bigman_admin::system::answer_stand_ins_probe(stand_ins_from_env().as_deref())
+}
+
 /// Ok when nobody but root could have replaced `path`; otherwise why not.
 pub fn root_only(path: &Path) -> Result<()> {
     bigman_canary_helper::trust::root_only(path).map_err(anyhow::Error::msg)
@@ -371,9 +382,33 @@ pub fn run(op: &Op, stop: &Cancel) -> Result<Report> {
     match report.outcome {
         Outcome::Done => Ok(report),
         Outcome::Refused => bail!("Nothing changed: {}", report.error.unwrap_or_default()),
-        _ => {
-            let done = render(&report.steps[..report.ran.min(report.steps.len())]);
-            bail!(
+        _ => Err(Incomplete::of(report).into()),
+    }
+}
+
+/// A change made as root that stopped at a step that failed. The error says
+/// which steps had run; a caller that keeps undo records reads `ran` and
+/// `before` from it, since some of the change is in place.
+#[derive(Debug)]
+pub struct Incomplete {
+    /// How many of the steps ran before the one that failed.
+    pub ran: usize,
+    /// How many steps the change has.
+    pub steps: usize,
+    /// What the change replaces, as the entry point reported it.
+    pub before: Option<serde_json::Value>,
+    message: String,
+}
+
+impl Incomplete {
+    fn of(report: Report) -> Self {
+        let ran = report.ran.min(report.steps.len());
+        let done = render(&report.steps[..ran]);
+        Self {
+            ran,
+            steps: report.steps.len(),
+            before: report.before,
+            message: format!(
                 "The change did not complete. {}\n{}",
                 if done.is_empty() {
                     "Nothing had changed yet.".to_string()
@@ -381,10 +416,18 @@ pub fn run(op: &Op, stop: &Cancel) -> Result<Report> {
                     format!("These steps had run:\n{done}\n")
                 },
                 report.error.unwrap_or_default()
-            )
+            ),
         }
     }
 }
+
+impl std::fmt::Display for Incomplete {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for Incomplete {}
 
 /// A command as one line a reader can check, quoted for /bin/sh.
 pub fn show(argv: &[String]) -> String {
@@ -397,6 +440,44 @@ pub fn show(argv: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_change_that_stopped_part_way_says_what_ran_and_carries_it() {
+        // The entry point's report of a failed run: two steps, one ran.
+        let report: Report = serde_json::from_value(serde_json::json!({
+            "version": 1,
+            "operation": ["zone-close", "public", "1025-65535/tcp"],
+            "action": "org.bigman.admin.zone-close",
+            "message": "",
+            "outcome": "failed",
+            "steps": [
+                {"run": ["/usr/bin/firewall-cmd", "--permanent", "--zone=public", "--remove-port=1025-65535/tcp"]},
+                {"run": ["/usr/bin/firewall-cmd", "--reload"]}
+            ],
+            "ran": 1,
+            "before": {"ports": ["1025-65535/tcp"]},
+            "error": "firewall-cmd --reload failed"
+        }))
+        .unwrap();
+        let e: anyhow::Error = Incomplete::of(report.clone()).into();
+        let text = e.to_string();
+        assert!(text.starts_with("The change did not complete. These steps had run:\n/usr/bin/firewall-cmd --permanent --zone=public --remove-port=1025-65535/tcp\n"), "{text}");
+        assert!(text.ends_with("firewall-cmd --reload failed"), "{text}");
+        assert!(
+            !text.contains("--reload\n"),
+            "the step that failed had not run"
+        );
+        let partial = e.downcast_ref::<Incomplete>().unwrap();
+        assert_eq!((partial.ran, partial.steps), (1, 2));
+        assert_eq!(
+            partial.before,
+            Some(serde_json::json!({"ports": ["1025-65535/tcp"]}))
+        );
+        // Nothing ran: there is nothing to undo, and the message says so.
+        let none = Incomplete::of(Report { ran: 0, ..report });
+        assert_eq!(none.ran, 0);
+        assert!(none.to_string().contains("Nothing had changed yet."));
+    }
 
     #[test]
     fn root_runs_only_what_a_preview_showed_with_the_same_steps() {

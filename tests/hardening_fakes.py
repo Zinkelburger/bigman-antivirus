@@ -14,7 +14,37 @@ hermetically and its administrator changes are exercised without root.
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
+import tempfile
+
+# How each program is asked whether it honours BIGMAN_TEST_STAND_INS
+# (STAND_INS_PROBE in crates/admin/src/system.rs). Each answers without
+# reading or changing anything.
+PROBES = {
+    'bigman': ['receipt', '--manager', 'test-stand-ins'],
+    'bigmand': ['--inspect-child', 'test-stand-ins'],
+    'bigman-admin': ['--test-stand-ins'],
+}
+
+
+def require_stand_ins(*programs) -> None:
+    """Exits unless every program given takes pkexec and the programs root runs
+    from the stand-in folder. Only debug builds do. A release build ignores
+    BIGMAN_TEST_STAND_INS, so a suite run against one would call the real
+    /usr/bin/pkexec and put a password dialog on the desktop of whoever is
+    logged in. Call this before anything else in a suite that uses the fakes."""
+    with tempfile.TemporaryDirectory(prefix='bigman-stand-ins-') as folder:
+        for program in map(Path, programs):
+            try:
+                answer = subprocess.run([str(program), *PROBES[program.name]], env=dict(os.environ, BIGMAN_TEST_STAND_INS=folder),
+                                        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+                honoured = answer.returncode == 0 and answer.stdout.strip() == folder
+            except (OSError, subprocess.SubprocessError, KeyError):
+                honoured = False
+            if not honoured:
+                sys.exit(f'{program} does not use stand-in programs (BIGMAN_TEST_STAND_INS), so this suite would run the real pkexec with it. '
+                         'Nothing was run. Only debug builds use stand-ins: build without --release (cargo build --locked) and pass target/debug.')
 
 SYSTEMCTL = r'''
 import json, pathlib, sys

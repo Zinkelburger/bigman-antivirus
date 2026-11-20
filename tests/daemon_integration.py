@@ -2,7 +2,9 @@
 """The desktop app's workflows against a real bigmand over its socket.
 
 Hermetic like cli_integration.py: synthetic files, a ClamAV contract fixture,
-private HOME, and no service manager. Usage: daemon_integration.py target/debug"""
+private HOME, and no service manager. Usage: daemon_integration.py target/debug
+(a debug build: with any other it stops before running anything, because only
+debug builds take pkexec from the stand-ins)."""
 import json
 import os
 from pathlib import Path
@@ -16,6 +18,9 @@ import time
 import hardening_fakes
 
 bin_dir = Path(sys.argv[1]).resolve()
+# The hardening parts make administrator changes through a stand-in pkexec,
+# which only debug builds use: refuse any other before running anything.
+hardening_fakes.require_stand_ins(bin_dir / 'bigmand', bin_dir / 'bigman', bin_dir / 'bigman-admin')
 runtime = Path(os.environ.get('XDG_RUNTIME_DIR', tempfile.gettempdir()))
 with tempfile.TemporaryDirectory(prefix='bigman-daemon-', dir=runtime) as work:
     root = Path(work)

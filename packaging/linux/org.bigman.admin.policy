@@ -21,8 +21,8 @@
   </action>
 
   <action id="org.bigman.admin.service-on.sshd">
-    <description>Turn the SSH server back on</description>
-    <message>Bigman asks to turn the SSH server (sshd.service, sshd.socket, ssh.service or ssh.socket) back on, as it was before Bigman turned it off. It accepts connections from other computers again.</message>
+    <description>Turn on the SSH server</description>
+    <message>Bigman asks to turn on the SSH server (sshd.service, sshd.socket, ssh.service or ssh.socket). It then accepts connections from other computers. Which of its units are started now (--start) and which are also started at every boot (--enable) is in this command: $(command_line)</message>
     <defaults>
       <allow_any>auth_admin</allow_any>
       <allow_inactive>auth_admin</allow_inactive>
@@ -45,8 +45,8 @@
   </action>
 
   <action id="org.bigman.admin.service-on.cups-browsed">
-    <description>Turn cups-browsed back on</description>
-    <message>Bigman asks to turn cups-browsed (cups-browsed.service) back on, as it was before Bigman turned it off. It accepts connections from other computers again.</message>
+    <description>Turn on cups-browsed</description>
+    <message>Bigman asks to turn on cups-browsed (cups-browsed.service). It then accepts connections from other computers. Which of its units are started now (--start) and which are also started at every boot (--enable) is in this command: $(command_line)</message>
     <defaults>
       <allow_any>auth_admin</allow_any>
       <allow_inactive>auth_admin</allow_inactive>
@@ -69,8 +69,8 @@
   </action>
 
   <action id="org.bigman.admin.service-on.rpcbind">
-    <description>Turn rpcbind back on</description>
-    <message>Bigman asks to turn rpcbind (rpcbind.service or rpcbind.socket) back on, as it was before Bigman turned it off. It accepts connections from other computers again.</message>
+    <description>Turn on rpcbind</description>
+    <message>Bigman asks to turn on rpcbind (rpcbind.service or rpcbind.socket). It then accepts connections from other computers. Which of its units are started now (--start) and which are also started at every boot (--enable) is in this command: $(command_line)</message>
     <defaults>
       <allow_any>auth_admin</allow_any>
       <allow_inactive>auth_admin</allow_inactive>
@@ -93,8 +93,8 @@
   </action>
 
   <action id="org.bigman.admin.service-on.samba">
-    <description>Turn Samba file sharing back on</description>
-    <message>Bigman asks to turn Samba file sharing (smb.service, nmb.service, smbd.service or nmbd.service) back on, as it was before Bigman turned it off. It accepts connections from other computers again.</message>
+    <description>Turn on Samba file sharing</description>
+    <message>Bigman asks to turn on Samba file sharing (smb.service, nmb.service, smbd.service or nmbd.service). It then accepts connections from other computers. Which of its units are started now (--start) and which are also started at every boot (--enable) is in this command: $(command_line)</message>
     <defaults>
       <allow_any>auth_admin</allow_any>
       <allow_inactive>auth_admin</allow_inactive>
@@ -117,8 +117,8 @@
   </action>
 
   <action id="org.bigman.admin.service-on.vsftpd">
-    <description>Turn the vsftpd FTP server back on</description>
-    <message>Bigman asks to turn the vsftpd FTP server (vsftpd.service) back on, as it was before Bigman turned it off. It accepts connections from other computers again.</message>
+    <description>Turn on the vsftpd FTP server</description>
+    <message>Bigman asks to turn on the vsftpd FTP server (vsftpd.service). It then accepts connections from other computers. Which of its units are started now (--start) and which are also started at every boot (--enable) is in this command: $(command_line)</message>
     <defaults>
       <allow_any>auth_admin</allow_any>
       <allow_inactive>auth_admin</allow_inactive>
@@ -141,8 +141,8 @@
   </action>
 
   <action id="org.bigman.admin.service-on.telnet">
-    <description>Turn the telnet server back on</description>
-    <message>Bigman asks to turn the telnet server (telnet.socket) back on, as it was before Bigman turned it off. It accepts connections from other computers again.</message>
+    <description>Turn on the telnet server</description>
+    <message>Bigman asks to turn on the telnet server (telnet.socket). It then accepts connections from other computers. Which of its units are started now (--start) and which are also started at every boot (--enable) is in this command: $(command_line)</message>
     <defaults>
       <allow_any>auth_admin</allow_any>
       <allow_inactive>auth_admin</allow_inactive>
@@ -165,8 +165,8 @@
   </action>
 
   <action id="org.bigman.admin.service-on.xrdp">
-    <description>Turn the xrdp remote desktop server back on</description>
-    <message>Bigman asks to turn the xrdp remote desktop server (xrdp.service) back on, as it was before Bigman turned it off. It accepts connections from other computers again.</message>
+    <description>Turn on the xrdp remote desktop server</description>
+    <message>Bigman asks to turn on the xrdp remote desktop server (xrdp.service). It then accepts connections from other computers. Which of its units are started now (--start) and which are also started at every boot (--enable) is in this command: $(command_line)</message>
     <defaults>
       <allow_any>auth_admin</allow_any>
       <allow_inactive>auth_admin</allow_inactive>
@@ -189,8 +189,8 @@
   </action>
 
   <action id="org.bigman.admin.service-on.cockpit">
-    <description>Turn the Cockpit web console back on</description>
-    <message>Bigman asks to turn the Cockpit web console (cockpit.socket) back on, as it was before Bigman turned it off. It accepts connections from other computers again.</message>
+    <description>Turn on the Cockpit web console</description>
+    <message>Bigman asks to turn on the Cockpit web console (cockpit.socket). It then accepts connections from other computers. Which of its units are started now (--start) and which are also started at every boot (--enable) is in this command: $(command_line)</message>
     <defaults>
       <allow_any>auth_admin</allow_any>
       <allow_inactive>auth_admin</allow_inactive>
@@ -214,7 +214,7 @@
 
   <action id="org.bigman.admin.firewall-off.firewalld">
     <description>Turn off the firewalld firewall</description>
-    <message>Bigman asks to turn off the firewalld firewall, as it was before Bigman turned it on. Every program that listens for connections becomes reachable from other computers.</message>
+    <message>Bigman asks to turn off the firewalld firewall and keep it from starting at boot. Every program that listens for connections becomes reachable from other computers.</message>
     <defaults>
       <allow_any>auth_admin</allow_any>
       <allow_inactive>auth_admin</allow_inactive>
@@ -238,7 +238,7 @@
 
   <action id="org.bigman.admin.firewall-off.ufw">
     <description>Turn off the ufw firewall</description>
-    <message>Bigman asks to turn off the ufw firewall, as it was before Bigman turned it on. Every program that listens for connections becomes reachable from other computers.</message>
+    <message>Bigman asks to turn off the ufw firewall and keep it from starting at boot. Every program that listens for connections becomes reachable from other computers.</message>
     <defaults>
       <allow_any>auth_admin</allow_any>
       <allow_inactive>auth_admin</allow_inactive>
@@ -261,8 +261,8 @@
   </action>
 
   <action id="org.bigman.admin.zone-reopen">
-    <description>Open wide port ranges in a firewalld zone again</description>
-    <message>Bigman asks to open port ranges above 1024 in a firewalld zone again, as they were before Bigman closed them. Programs listening on those ports become reachable from other computers. Zone and ranges, in this command: $(command_line)</message>
+    <description>Open wide port ranges in a firewalld zone</description>
+    <message>Bigman asks to open port ranges of 1000 or more ports above 1024 in a firewalld zone. Programs listening on those ports become reachable from other computers. Zone and ranges, in this command: $(command_line)</message>
     <defaults>
       <allow_any>auth_admin</allow_any>
       <allow_inactive>auth_admin</allow_inactive>
@@ -285,8 +285,8 @@
   </action>
 
   <action id="org.bigman.admin.sysctl-reset.ptrace-scope">
-    <description>Set kernel.yama.ptrace_scope back to 0</description>
-    <message>Bigman asks to set the kernel setting kernel.yama.ptrace_scope back to 0 and delete the file Bigman wrote for it, so programs can again read the memory of every other program running as the same account.</message>
+    <description>Set kernel.yama.ptrace_scope to 0</description>
+    <message>Bigman asks to set the kernel setting kernel.yama.ptrace_scope to 0 and delete /etc/sysctl.d/90-bigman-ptrace-scope.conf, the file that sets it to 1 at every boot, so programs can read the memory of every other program running as the same account.</message>
     <defaults>
       <allow_any>auth_admin</allow_any>
       <allow_inactive>auth_admin</allow_inactive>
@@ -309,8 +309,8 @@
   </action>
 
   <action id="org.bigman.admin.sysctl-reset.kptr-restrict">
-    <description>Set kernel.kptr_restrict back to 0</description>
-    <message>Bigman asks to set the kernel setting kernel.kptr_restrict back to 0 and delete the file Bigman wrote for it, which shows kernel memory addresses to every program again.</message>
+    <description>Set kernel.kptr_restrict to 0</description>
+    <message>Bigman asks to set the kernel setting kernel.kptr_restrict to 0 and delete /etc/sysctl.d/90-bigman-kptr-restrict.conf, the file that sets it to 1 at every boot, which shows kernel memory addresses to every program.</message>
     <defaults>
       <allow_any>auth_admin</allow_any>
       <allow_inactive>auth_admin</allow_inactive>
@@ -333,8 +333,8 @@
   </action>
 
   <action id="org.bigman.admin.sysctl-reset.dmesg-restrict">
-    <description>Set kernel.dmesg_restrict back to 0</description>
-    <message>Bigman asks to set the kernel setting kernel.dmesg_restrict back to 0 and delete the file Bigman wrote for it, so every program can read the kernel log again.</message>
+    <description>Set kernel.dmesg_restrict to 0</description>
+    <message>Bigman asks to set the kernel setting kernel.dmesg_restrict to 0 and delete /etc/sysctl.d/90-bigman-dmesg-restrict.conf, the file that sets it to 1 at every boot, so every program can read the kernel log.</message>
     <defaults>
       <allow_any>auth_admin</allow_any>
       <allow_inactive>auth_admin</allow_inactive>
@@ -357,8 +357,8 @@
   </action>
 
   <action id="org.bigman.admin.llmnr-on">
-    <description>Ask the local network for computer names again</description>
-    <message>Bigman asks to let systemd-resolved ask the local network for computer names again (LLMNR), as it did before Bigman turned this off, and to restart systemd-resolved.</message>
+    <description>Let systemd-resolved ask the local network for computer names</description>
+    <message>Bigman asks to delete /etc/systemd/resolved.conf.d/90-bigman-llmnr.conf, the file that keeps systemd-resolved from asking the local network for computer names (LLMNR), and to restart systemd-resolved. It then asks the local network unless another setting on this computer turns that off.</message>
     <defaults>
       <allow_any>auth_admin</allow_any>
       <allow_inactive>auth_admin</allow_inactive>
@@ -381,8 +381,8 @@
   </action>
 
   <action id="org.bigman.admin.docker-join">
-    <description>Join the docker group again</description>
-    <message>Bigman asks to add the account that asked back to the docker group, as it was before Bigman removed it. Members of docker can get full administrator rights without a password.</message>
+    <description>Join the docker group</description>
+    <message>Bigman asks to add the account that asked to the docker group. Members of docker can get full administrator rights without a password.</message>
     <defaults>
       <allow_any>auth_admin</allow_any>
       <allow_inactive>auth_admin</allow_inactive>
@@ -502,7 +502,7 @@
 
   <action id="org.bigman.admin.hook-install">
     <description>Add Bigman's package-manager hook</description>
-    <message>Bigman asks to add a hook that makes the package manager run /usr/bin/bigman as root before each install or upgrade, to show the packages to the person logged in first.</message>
+    <message>Bigman asks to add a hook that makes the package manager run /usr/bin/bigman as root before each install or upgrade, to show the packages to the person logged in first. Where the package manager is dnf and its actions plugin is missing, Bigman first installs that plugin (the package libdnf5-plugin-actions) from this computer's configured package repositories.</message>
     <defaults>
       <allow_any>auth_admin</allow_any>
       <allow_inactive>auth_admin</allow_inactive>

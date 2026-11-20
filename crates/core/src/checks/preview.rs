@@ -62,8 +62,48 @@ struct Archives {
     by_name: BTreeMap<String, PathBuf>,
 }
 
+/// Whether this process runs as root, as it does when a package manager runs
+/// the hook.
+pub fn as_root() -> bool {
+    unsafe { libc::geteuid() == 0 }
+}
+
+/// The program the hook runs for `name` (rpm, dpkg-deb, dpkg-query, bsdtar,
+/// pacman). As root it is the system's own copy by full path, as everything
+/// else Bigman runs as root is: a bare name would be looked up on PATH, which
+/// sudo passes on from the account that ran it where no secure_path is set.
+/// As anyone else (the tests, with stand-ins on PATH) it is the name.
+pub fn tool(name: &str) -> Result<PathBuf> {
+    tool_for(name, as_root())
+}
+
+fn tool_for(name: &str, root: bool) -> Result<PathBuf> {
+    if root {
+        bigman_admin::system::system_program(name, None).map_err(anyhow::Error::msg)
+    } else {
+        Ok(PathBuf::from(name))
+    }
+}
+
+/// A variable that points the hook somewhere else, for the tests:
+/// `BIGMAN_PREVIEW_DIR` (where dnf's incoming packages are staged) and
+/// `BIGMAN_SOCKET` (the daemon to ask). As root neither is read: the stage
+/// folder is root's own, and the daemon asked is the one of the account that
+/// started the transaction, whatever the environment says.
+pub fn test_override(variable: &str) -> Option<std::ffi::OsString> {
+    override_for(variable, as_root())
+}
+
+fn override_for(variable: &str, root: bool) -> Option<std::ffi::OsString> {
+    if root {
+        None
+    } else {
+        std::env::var_os(variable)
+    }
+}
+
 fn output(program: &str, args: &[&str], stop: &Cancel) -> Result<String> {
-    let out = runner::run(Command::new(program).args(args), 60, stop)?;
+    let out = runner::run(Command::new(tool(program)?).args(args), 60, stop)?;
     if !out.ok() {
         bail!(
             "{program} could not read the package: {}",
@@ -282,6 +322,36 @@ pub fn invoking_uid() -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn as_root_the_hook_runs_system_programs_and_reads_no_overrides() {
+        // As root: the system's own copy, by full path, or nothing.
+        let sh = tool_for("sh", true).unwrap();
+        assert!(sh.is_absolute(), "{}", sh.display());
+        assert!(
+            bigman_admin::system::SYSTEM_DIRS
+                .iter()
+                .any(|d| sh.parent() == Some(Path::new(d))),
+            "{}",
+            sh.display()
+        );
+        assert!(tool_for("bigman-no-such-program", true).is_err());
+        for name in ["./rpm", "/tmp/rpm", "../rpm", ""] {
+            assert!(tool_for(name, true).is_err(), "{name}");
+        }
+        // As anyone else the name is looked up on PATH, as the tests need.
+        for name in ["rpm", "dpkg-deb", "dpkg-query", "bsdtar", "pacman"] {
+            assert_eq!(tool_for(name, false).unwrap(), PathBuf::from(name));
+        }
+        // A variable that is set (PATH always is here) is read only when not root.
+        assert!(override_for("PATH", false).is_some());
+        assert_eq!(override_for("PATH", true), None);
+        assert_eq!(override_for("BIGMAN_NO_SUCH_VARIABLE", false), None);
+        if !as_root() {
+            assert_eq!(tool("rpm").unwrap(), PathBuf::from("rpm"));
+            assert_eq!(test_override("PATH"), std::env::var_os("PATH"));
+        }
+    }
 
     #[test]
     fn finds_downloaded_packages_in_the_caches() {
