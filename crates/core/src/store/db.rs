@@ -64,13 +64,44 @@ fn severity_parse(s: &str) -> Severity {
     }
 }
 
+/// A source or verb this version has no name for: a newer Bigman wrote the
+/// row. It is never read as another one (an unknown verb is not "marked as
+/// reviewed", an unknown source is not "imported"): lists leave the row out
+/// (`known`), and a read of that one row fails.
+fn not_known(column: usize, value: &str) -> rusqlite::Error {
+    rusqlite::Error::FromSqlConversionFailure(
+        column,
+        rusqlite::types::Type::Text,
+        format!("\"{value}\" is not known to this version of Bigman").into(),
+    )
+}
+
+/// The rows this version understands; see `not_known`.
+fn known<T>(rows: impl Iterator<Item = rusqlite::Result<T>>) -> rusqlite::Result<Vec<T>> {
+    rows.filter(|r| !matches!(r, Err(rusqlite::Error::FromSqlConversionFailure(..))))
+        .collect()
+}
+
+/// `source IN (…)` over the sources this version knows, for queries whose
+/// LIMIT must count only rows that `known` keeps.
+fn known_sources() -> &'static str {
+    static SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        let names: Vec<String> = crate::model::ALL_SOURCES
+            .iter()
+            .map(|s| format!("'{}'", s.as_str()))
+            .collect();
+        format!("source IN ({})", names.join(","))
+    });
+    &SQL
+}
+
 fn event_from_row(row: &rusqlite::Row) -> rusqlite::Result<Event> {
     let source: String = row.get(2)?;
     let link: Option<String> = row.get(10)?;
     Ok(Event {
         id: row.get(0)?,
         at: row.get::<_, i64>(1)? as u64,
-        source: SourceId::parse(&source).unwrap_or(SourceId::Import),
+        source: SourceId::parse(&source).ok_or_else(|| not_known(2, &source))?,
         key: row.get(3)?,
         rule: row.get(4)?,
         severity: severity_parse(&row.get::<_, String>(5)?),
@@ -94,9 +125,9 @@ fn closing_from_row(row: &rusqlite::Row) -> rusqlite::Result<Closing> {
     Ok(Closing {
         id: row.get(0)?,
         at: row.get::<_, i64>(1)? as u64,
-        source: SourceId::parse(&source).unwrap_or(SourceId::Import),
+        source: SourceId::parse(&source).ok_or_else(|| not_known(2, &source))?,
         key: row.get(3)?,
-        verb: Verb::parse(&verb).unwrap_or(Verb::Looked),
+        verb: Verb::parse(&verb).ok_or_else(|| not_known(4, &verb))?,
         reopen: row.get(5)?,
         by: row.get(6)?,
         through: row.get(7)?,
@@ -212,7 +243,7 @@ impl Db {
         let db = Db {
             conn: Mutex::new(conn),
         };
-        db.migrate()
+        db.migrate(path)
             .with_context(|| format!("Cannot use the event store {}", path.display()))?;
         Ok(db)
     }
@@ -221,7 +252,7 @@ impl Db {
         self.conn.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    fn migrate(&self) -> Result<()> {
+    fn migrate(&self, path: &Path) -> Result<()> {
         let mut conn = self.lock();
         conn.execute_batch("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")?;
         let current: u32 = conn
@@ -239,7 +270,8 @@ impl Db {
                 |r| r.get(0),
             )?;
             if present == 0 {
-                bail!("The event store says it is at schema {current}, but the {table} table that schema {version} adds is missing. A development build that numbered its migrations differently wrote it; move events.sqlite aside and bigmand starts a new one");
+                let file = path.display();
+                bail!("The event store says it is at schema {current}, but the {table} table that schema {version} adds is missing. A development build that numbered its migrations differently wrote it. Stop bigmand, move {file}, {file}-wal and {file}-shm aside (the last two are there only while the store is in use), and bigmand starts a new store");
             }
         }
         for (index, sql) in MIGRATIONS.iter().enumerate().skip(current as usize) {
@@ -347,7 +379,7 @@ impl Db {
             ],
             event_from_row,
         )?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        Ok(known(rows)?)
     }
 
     /// Events numbered after `after`, oldest first: what an export sink has not
@@ -359,12 +391,15 @@ impl Db {
     /// Events numbered after `after` and up to `through`, oldest first.
     pub fn events_between(&self, after: i64, through: i64, limit: u32) -> Result<Vec<Event>> {
         let conn = self.lock();
-        let mut stmt = conn.prepare(
+        // Only sources this version knows, so a batch is never all rows it
+        // would leave out and an export position always moves on.
+        let mut stmt = conn.prepare(&format!(
             "SELECT id, at, source, key, rule, severity, summary, evidence, seen_before, first_at, link
-             FROM events WHERE id > ?1 AND id <= ?2 ORDER BY id LIMIT ?3",
-        )?;
+             FROM events WHERE id > ?1 AND id <= ?2 AND {} ORDER BY id LIMIT ?3",
+            known_sources()
+        ))?;
         let rows = stmt.query_map(params![after, through, limit.max(1) as i64], event_from_row)?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        Ok(known(rows)?)
     }
 
     /// The newest event's id, if there is any event.
@@ -491,7 +526,7 @@ impl Db {
              ORDER BY e.severity = 'high' DESC, e.at DESC, e.id DESC"
         ))?;
         let rows = stmt.query_map([], event_from_row)?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        Ok(known(rows)?)
     }
 
     /// The id of an item's newest Review or High entry, if it has one.
@@ -629,7 +664,7 @@ impl Db {
             "SELECT {CLOSING_COLUMNS} FROM closings WHERE id > ?1 ORDER BY id LIMIT ?2"
         ))?;
         let rows = stmt.query_map(params![after, limit.max(1)], closing_from_row)?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        Ok(known(rows)?)
     }
 
     /// The newest closings and reopenings first, for Protect > Decisions.
@@ -639,7 +674,7 @@ impl Db {
             "SELECT {CLOSING_COLUMNS} FROM closings ORDER BY id DESC LIMIT ?1"
         ))?;
         let rows = stmt.query_map(params![limit.max(1)], closing_from_row)?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        Ok(known(rows)?)
     }
 
     /// The newest Review or High entry of an item numbered `through` or lower
@@ -652,14 +687,19 @@ impl Db {
     /// the export queue, one queued record each (`line` gets the closing, the
     /// entry it covered and the record number), and moves the position past
     /// them, all in one transaction: a closing is queued exactly once, and a
-    /// crash leaves it either queued or still waiting. When `send` is false, or
-    /// the position was never set (export turned on for the first time), the
-    /// position moves to the newest closing without queuing anything: export
-    /// starts from now, as it does for timeline entries. Returns how many were queued.
+    /// crash leaves it either queued or still waiting. `floor` is the lowest
+    /// severity that is sent: a closing or reopening of an item whose entry
+    /// is rated below it is passed over like the entry itself was (so is one
+    /// whose entry the store no longer has, when only High is sent: its
+    /// rating cannot be shown to reach the floor). When `floor` is None
+    /// (nothing is sent), or the position was never set (export turned on
+    /// for the first time), the position moves to the newest closing without
+    /// queuing anything: export starts from now, as it does for timeline
+    /// entries. Returns how many were queued.
     pub fn queue_closings(
         &self,
         position: &str,
-        send: bool,
+        floor: Option<Severity>,
         line: impl Fn(&Closing, Option<&Event>, i64) -> String,
     ) -> Result<usize> {
         let mut conn = self.lock();
@@ -676,17 +716,32 @@ impl Db {
             r.get(0)
         })?;
         let mut queued = 0;
-        let through = match saved {
-            Some(after) if send => {
+        let through = match (saved, floor) {
+            (Some(after), Some(floor)) => {
                 let closings: Vec<Closing> = {
                     let mut stmt = tx.prepare(&format!(
                         "SELECT {CLOSING_COLUMNS} FROM closings WHERE id > ?1 ORDER BY id LIMIT 500"
                     ))?;
                     let rows = stmt.query_map([after], closing_from_row)?;
-                    rows.collect::<rusqlite::Result<_>>()?
+                    known(rows)?
                 };
+                // The position moves past every row read, the ones this
+                // version leaves out included.
+                let read: i64 = tx.query_row(
+                    "SELECT coalesce(max(id), ?1) FROM (SELECT id FROM closings WHERE id > ?1 ORDER BY id LIMIT 500)",
+                    [after],
+                    |r| r.get(0),
+                )?;
                 for c in &closings {
                     let item = item_entry(&tx, c.source, &c.key, c.through)?;
+                    // Every item has an entry rated Review or High, so one the
+                    // store no longer has reaches any floor but High.
+                    let sent = item
+                        .as_ref()
+                        .map_or(floor <= Severity::Review, |e| e.severity >= floor);
+                    if !sent {
+                        continue;
+                    }
                     let id = insert_queued(&tx, c.at)?;
                     tx.execute(
                         "UPDATE export_outbox SET line = ?1 WHERE id = ?2",
@@ -694,7 +749,7 @@ impl Db {
                     )?;
                     queued += 1;
                 }
-                closings.last().map_or(after, |c| c.id)
+                read
             }
             _ => newest,
         };
@@ -1604,7 +1659,15 @@ mod tests {
         store_with(&path, 3, &[MIGRATIONS[0], MIGRATIONS[1], MIGRATIONS[3]]);
         let err = format!("{:#}", Db::open(&path).err().expect("refused"));
         assert!(err.contains("export_outbox"), "{err}");
-        assert!(err.contains(&path.display().to_string()), "{err}");
+        // The message names the store's real files, all three of them.
+        let file = path.display().to_string();
+        for named in [
+            format!("move {file},"),
+            format!("{file}-wal"),
+            format!("{file}-shm"),
+        ] {
+            assert!(err.contains(&named), "{named}: {err}");
+        }
         let conn = Connection::open(&path).unwrap();
         let version: u32 = conn
             .query_row("SELECT max(version) FROM schema_version", [], |r| r.get(0))
@@ -1639,7 +1702,8 @@ mod tests {
         db.close(l, "listener:a", Verb::Looked, "sam", "", 110)
             .unwrap();
         // Export turned on for the first time starts after what is there.
-        assert_eq!(db.queue_closings("pos", true, line).unwrap(), 0);
+        let all = Some(Severity::Info);
+        assert_eq!(db.queue_closings("pos", all, line).unwrap(), 0);
         let back = db
             .reopen(l, "listener:a", Verb::Reopen, "sam", "", 120)
             .unwrap()
@@ -1650,8 +1714,8 @@ mod tests {
         );
         db.close(l, "listener:a", Verb::Looked, "sam", "", 130)
             .unwrap();
-        assert_eq!(db.queue_closings("pos", true, line).unwrap(), 2);
-        assert_eq!(db.queue_closings("pos", true, line).unwrap(), 0, "once");
+        assert_eq!(db.queue_closings("pos", all, line).unwrap(), 2);
+        assert_eq!(db.queue_closings("pos", all, line).unwrap(), 0, "once");
         let queued: Vec<String> = db
             .export_after(0, 10)
             .unwrap()
@@ -1668,13 +1732,125 @@ mod tests {
         // While export is off the position moves on without queuing.
         db.reopen(l, "listener:a", Verb::Reopen, "sam", "", 140)
             .unwrap();
-        assert_eq!(db.queue_closings("pos", false, line).unwrap(), 0);
-        assert_eq!(db.queue_closings("pos", true, line).unwrap(), 0);
+        assert_eq!(db.queue_closings("pos", None, line).unwrap(), 0);
+        assert_eq!(db.queue_closings("pos", all, line).unwrap(), 0);
         assert_eq!(db.export_after(0, 10).unwrap().len(), 2);
         assert_eq!(
             db.item_entry(l, "listener:a", 0).unwrap().map(|e| e.id),
             Some(entry.id)
         );
+    }
+
+    #[test]
+    fn closings_below_the_severity_floor_are_not_queued() {
+        let d = tempfile::tempdir().unwrap();
+        let db = Db::open(&d.path().join("bigman.db")).unwrap();
+        let l = SourceId::Listener;
+        let line =
+            |c: &Closing, _: Option<&Event>, _: i64| format!("{} {}", c.verb.as_str(), c.key);
+        db.queue_closings("pos", Some(Severity::High), line)
+            .unwrap();
+        db.record(&finding(l, "listener:review", Severity::Review, 100))
+            .unwrap();
+        db.record(&finding(l, "listener:high", Severity::High, 100))
+            .unwrap();
+        for key in ["listener:review", "listener:high"] {
+            db.close(l, key, Verb::Looked, "sam", "", 110).unwrap();
+            db.reopen(l, key, Verb::Reopen, "sam", "", 120).unwrap();
+        }
+        // With only High sent, the Review item's closing and reopening are
+        // passed over, and the position still moves past them.
+        assert_eq!(
+            db.queue_closings("pos", Some(Severity::High), line)
+                .unwrap(),
+            2
+        );
+        let queued: Vec<String> = db
+            .export_after(0, 10)
+            .unwrap()
+            .into_iter()
+            .map(|(_, l)| l)
+            .collect();
+        assert_eq!(queued, ["looked listener:high", "reopen listener:high"]);
+        assert_eq!(
+            db.queue_closings("pos", Some(Severity::Info), line)
+                .unwrap(),
+            0,
+            "what the floor passed over is not sent when the floor drops later"
+        );
+        // Review and High sent: both go.
+        db.close(l, "listener:review", Verb::Looked, "sam", "", 130)
+            .unwrap();
+        assert_eq!(
+            db.queue_closings("pos", Some(Severity::Review), line)
+                .unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_source_or_verb_from_a_newer_version_is_left_out_not_renamed() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("bigman.db");
+        let db = Db::open(&path).unwrap();
+        let l = SourceId::Listener;
+        db.record(&finding(l, "listener:a", Severity::Review, 100))
+            .unwrap();
+        db.close(l, "listener:a", Verb::Looked, "sam", "", 110)
+            .unwrap();
+        {
+            let conn = db.lock();
+            conn.execute(
+                "INSERT INTO events (at, source, key, rule, severity, summary, evidence, seen_before, first_at, link)
+                 VALUES (120, 'hologram', 'hologram:x', NULL, 'review', 'from the future', '', 0, 120, NULL)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO closings (at, source, key, verb, reopen, by, through, subject)
+                 VALUES (130, 'listener', 'listener:b', 'teleported', 0, 'sam', 1, '')",
+                [],
+            )
+            .unwrap();
+        }
+        db.record(&finding(l, "listener:c", Severity::Review, 140))
+            .unwrap();
+        let all = db
+            .events(&EventQuery {
+                limit: 10,
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(
+            all.iter().all(|e| e.source == l) && all.len() == 2,
+            "never shown as an import: {all:?}"
+        );
+        // The export reads past it to the entry after.
+        let next: Vec<i64> = db
+            .events_after(1, 1)
+            .unwrap()
+            .iter()
+            .map(|e| e.id)
+            .collect();
+        assert_eq!(next, [3]);
+        assert!(db.open_items().unwrap().iter().all(|e| e.source == l));
+        // The closing with a verb this version lacks is not "marked as reviewed".
+        let verbs: Vec<Verb> = db.closings(0, 10).unwrap().iter().map(|c| c.verb).collect();
+        assert_eq!(verbs, [Verb::Looked]);
+        assert_eq!(db.recent_closings(10).unwrap().len(), 1);
+        assert!(
+            db.last_closing(l, "listener:b").is_err(),
+            "one row read alone fails rather than passing for another"
+        );
+        // Queuing for export moves past it without sending it.
+        db.set_setting("pos", "0").unwrap();
+        let line = |c: &Closing, _: Option<&Event>, _: i64| c.verb.as_str().to_string();
+        assert_eq!(
+            db.queue_closings("pos", Some(Severity::Info), line)
+                .unwrap(),
+            1
+        );
+        assert_eq!(db.setting("pos").unwrap().as_deref(), Some("2"));
     }
 
     #[test]
