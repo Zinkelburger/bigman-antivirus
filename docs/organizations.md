@@ -20,6 +20,70 @@ Install the system package from the [latest release](https://github.com/Zinkelbu
 
 `bigmand` is a per-user service. It starts when the employee opens Bigman, or at login once the background services are installed (Setup › Background services, or `bigman services --apply`). Enabling it for every user from the package is not part of this release.
 
+## What an administrator approves
+
+Every change Bigman makes as root goes through one program the package installs, `/usr/libexec/bigman/bigman-admin`, owned by root. It has a closed set of operations, and each operation is its own polkit action with its own message, from the policy file the package installs as `/usr/share/polkit-1/actions/org.bigman.admin.policy`. When an employee asks Bigman to turn off the SSH server, the password dialog says "Bigman asks to turn off the SSH server (sshd.service, sshd.socket, ssh.service or ssh.socket) on this computer and keep it from starting at boot. Nobody can log in to this computer from another one with ssh until it is turned on again." The program takes only an operation name and values checked against what that operation could have replaced, reads the system's state itself, and prints what it did; `bigman-admin --list` prints every operation with its action ID and message, and `bigman-admin --explain OPERATION` shows the exact commands without changing anything.
+
+The action IDs are stable: `org.bigman.admin.` followed by the operation name.
+
+| Action ID | What it changes | Values it takes |
+|---|---|---|
+| `org.bigman.admin.service-off.KEY`, `.service-on.KEY` | Turns a network service off (`systemctl disable --now` on those of its units that are on) or back on. KEY is `sshd`, `cups-browsed`, `rpcbind`, `samba`, `vsftpd`, `telnet`, `xrdp` or `cockpit` | On: the units to enable and to start, each one of that service's own units |
+| `org.bigman.admin.firewall-on.firewalld`, `.firewall-on.ufw`, `.firewall-off.firewalld`, `.firewall-off.ufw` | Turns the firewall on, or off again | None |
+| `org.bigman.admin.zone-close`, `.zone-reopen` | Closes, or opens again, port ranges of 1000 or more ports above 1024 in a firewalld zone (`--permanent`, then `--reload`). Closing checks, as root, that the zone opens them | A zone name and 1 to 16 such ranges, like `1025-65535/tcp` |
+| `org.bigman.admin.sysctl-set.KNOB`, `.sysctl-reset.KNOB` | Sets `kernel.yama.ptrace_scope`, `kernel.kptr_restrict` or `kernel.dmesg_restrict` to 1 with a file in `/etc/sysctl.d`, or removes that file and sets it to 0. KNOB is `ptrace-scope`, `kptr-restrict` or `dmesg-restrict` | None |
+| `org.bigman.admin.llmnr-off`, `.llmnr-on` | Writes or removes `/etc/systemd/resolved.conf.d/90-bigman-llmnr.conf` and restarts systemd-resolved | None |
+| `org.bigman.admin.docker-leave`, `.docker-join` | Removes the account that asked from the docker group, or adds it back | None: the account is the one pkexec reports (`PKEXEC_UID`) |
+| `org.bigman.admin.journal-join`, `.journal-leave` | Adds the account that asked to systemd-journal, or removes it | None, as above |
+| `org.bigman.admin.tool-install.TOOL` | Installs a tool group with dnf, apt-get or pacman from the configured repositories. TOOL is `clamav`, `shellcheck`, `sandbox`, `pdf`, `container`, `lynis` or `firewall` (OpenSnitch) | None |
+| `org.bigman.admin.hook-install`, `.hook-remove` | Writes or removes the package-manager hook that runs `/usr/bin/bigman receipt --preview` before each transaction (on Fedora, installing `libdnf5-plugin-actions` first) | None |
+| `org.bigman.admin.helper-on`, `.helper-off` | Enables the packaged canary helper unit, or disables it and removes what was set up for it | None |
+| `org.bigman.admin.lock-allow` | Lets the canary helper lock the account that asked (adds its UID to `/etc/bigman-canary/lock-uids`) | None, as above |
+
+### How polkit picks the action and what the dialog shows
+
+This is how polkit 127 does it, from its source and manual:
+
+- pkexec resolves the program to its real path, then takes the first action whose `org.freedesktop.policykit.exec.path` annotation equals that path and whose `org.freedesktop.policykit.exec.argv1` annotation, when there is one, equals the program's first argument. If none matches it uses `org.freedesktop.policykit.exec`, whose dialog says that authentication is needed to run the command line as the super user, with a command line longer than 80 characters cut to its first 38 and last 37 (`find_action_for_path` and `cmdline_short` in https://raw.githubusercontent.com/polkit-org/polkit/127/src/programs/pkexec.c; the manual, https://www.freedesktop.org/software/polkit/docs/latest/pkexec.1.html). Every Bigman action sets both annotations, so the operation name, which is always the first argument, is what selects the action, and an action without `argv1` (which would take every operation) is never shipped. Anything else run through pkexec gets the generic dialog.
+- The dialog shows the action's `<message>`. polkitd replaces `$(NAME)` in it with the variables pkexec passes: `program`, `command_line`, `user` and others (`expand_properties` in https://raw.githubusercontent.com/polkit-org/polkit/127/src/polkitbackend/polkitbackendinteractiveauthority.c). Bigman uses `$(command_line)` only in the two zone actions, so the approver sees the zone and ranges, which are not in the action ID.
+- Messages are in English. polkit takes a translation from a copy of `<message>` with an `xml:lang` attribute, or from gettext with a `gettext-domain` attribute (https://www.freedesktop.org/software/polkit/docs/latest/polkit.8.html; `_start` in https://raw.githubusercontent.com/polkit-org/polkit/127/src/polkitbackend/polkitbackendactionpool.c). Bigman ships no translations yet.
+- Every action is `auth_admin` for any, inactive and active sessions: an administrator's password every time. None is `auth_admin_keep`, which keeps the authorization "for a brief period (e.g. five minutes)" (polkit(8)) for the process that asked. For pkexec that is pkexec's parent process (pkexec.c builds its subject from `getppid()`), here `bigmand`, and any program running as the employee can ask `bigmand` to repeat a change, so a kept authorization would cover a repeat the approver never saw.
+- pkexec's manual says not to use `command_line` for security checks. Write rules on `action.id`.
+
+### Allowing and forbidding operations
+
+polkit rules go in `/etc/polkit-1/rules.d/` and see each operation's action ID. For example:
+
+```js
+// /etc/polkit-1/rules.d/40-bigman.rules
+polkit.addRule(function(action, subject) {
+    if (action.id.indexOf("org.bigman.admin.") != 0)
+        return polkit.Result.NOT_HANDLED;
+    // Never through Bigman: turning the firewall off or opening ports again.
+    if (action.id == "org.bigman.admin.firewall-off.firewalld" ||
+        action.id == "org.bigman.admin.firewall-off.ufw" ||
+        action.id == "org.bigman.admin.zone-reopen" ||
+        action.id == "org.bigman.admin.docker-join")
+        return polkit.Result.NO;
+    // Installing ClamAV or turning off cups-browsed needs no password at the
+    // computer's own keyboard.
+    if ((action.id == "org.bigman.admin.tool-install.clamav" ||
+         action.id == "org.bigman.admin.service-off.cups-browsed") &&
+        subject.local && subject.active)
+        return polkit.Result.YES;
+    // Everything else: an administrator's password, as your admin rules define administrators.
+    return polkit.Result.AUTH_ADMIN;
+});
+```
+
+`polkit.Result.AUTH_ADMIN` asks for an administrator as your polkit admin rules define them (`polkit.addAdminRule`; by default `wheel` on Fedora and Arch and `sudo` on Debian and Ubuntu). With the package installed Bigman never uses `org.freedesktop.policykit.exec`, so a rule that refuses that action to employees affects other programs, not Bigman.
+
+### What remains
+
+The password dialog runs in the employee's session, like everything on their desktop, so a program running as the employee can draw an imitation of it and collect what is typed. Type an administrator password only into a session you trust. An undo takes the old value as an argument, so an employee can ask for the reverse of a change Bigman offers (turn a service back on, reopen high port ranges, rejoin docker) on a computer where Bigman never made it; the message says what will happen, and the rule above shows how to forbid it.
+
+A copy of Bigman built from source under `~/.local` has no entry point. A change of one command then runs as that command through pkexec, and the approver sees polkit's generic dialog with its command line; a change of several steps is refused with the commands to run with sudo. Install the package on managed computers.
+
 ## The policy file
 
 `/etc/bigman/policy.toml`. A key that is present is **locked** to its value; a key that is left out stays the employee's choice. [packaging/policy.example.toml](../packaging/policy.example.toml) has every key, commented; the packages install it as `/usr/share/doc/bigman/policy.example.toml`. No package creates `/etc/bigman` or a policy file: you create both, owned by root and not writable by group or others, or the file is refused as untrusted.
