@@ -27,7 +27,11 @@ wait_for() {
   done
 }
 
-systemctl is-system-running --wait > /dev/null 2>&1 || true
+# Boot must be over: on Debian, systemd-tmpfiles empties /tmp during it.
+until [[ $(systemctl is-system-running 2> /dev/null) =~ ^(running|degraded)$ ]]; do
+  ((SECONDS > 120)) && { echo "FAIL: the container did not finish booting: $(systemctl is-system-running)"; exit 1; }
+  sleep 1
+done
 . /etc/os-release
 info "$PRETTY_NAME, $(systemctl --version | head -1)"
 if command -v apt-get > /dev/null; then fam=apt; elif command -v dnf > /dev/null; then fam=dnf; else fam=pacman; fi
@@ -85,7 +89,7 @@ answers_as() { ask "$1" '{"type":"health"}' | grep -q "\"version\": \"$2\""; }
 one_daemon() { [[ $(pgrep -u "$1" -x bigmand | wc -l) == 1 ]]; }
 in_force() { as_user bob bigman --json policy status | grep -q '"in_force": true'; }
 
-cat > /tmp/client.py << 'PY'
+cat > /srv/client.py << 'PY'
 """A client for bigmand's socket and the canary helper's, run as an account."""
 import json, os, socket, sys, time
 
@@ -202,8 +206,8 @@ elif cmd == 'helper-idle':
     gone = s.recv(1) == b''
     print('closed after %.1f s' % (time.monotonic() - start) if gone else 'still open')
 PY
-chmod 0644 /tmp/client.py
-ask() { as_user "$1" python3 /tmp/client.py ask "$2"; }
+chmod 0644 /srv/client.py
+ask() { as_user "$1" python3 /srv/client.py ask "$2"; }
 json() { python3 -c "import json,sys; d=json.load(sys.stdin); print(eval(sys.argv[1], {'d': d}))" "$1"; }
 
 # ------------------------------------------------------------- packages
@@ -330,7 +334,7 @@ if [[ -n $OLD ]]; then
   check "a single bigmand runs for alice" wait_for 20 one_daemon alice
   nnp=$(ask alice '{"type":"apply","action":{"kind":"journal_access","remove":false}}')
   info "the same change with the packaged unit: $(cut -c1-300 <<< "$nnp")"
-  check "with the packaged unit pkexec runs (it gets as far as polkit)" lacks 'must be setuid root' "$nnp"
+  check "with the packaged unit pkexec runs (it gets as far as polkit)" bash -c '[[ -n $1 && $1 != *"must be setuid root"* ]]' _ "$nnp"
   pid=$(daemon_pid alice)
   check "the packaged unit's UMask=0077 applies" grep -q '^Umask:.*0077' /proc/"$pid"/status
   check "and LimitCORE=0" grep -Eq '^Max core file size +0 +0' /proc/"$pid"/limits
@@ -455,7 +459,7 @@ policy_status() { as_user bob bigman --json policy status; }
 check "bigmand put it in force" wait_for 10 in_force
 st=$(policy_status)
 check "bigman policy status: managed, with the file's SHA-256" test "$(json "(d['managed'], d['sha256'])" <<< "$st")" = "(True, '$sha')"
-refused=$(as_user bob python3 /tmp/client.py set-pref watch_downloads true)
+refused=$(as_user bob python3 /srv/client.py set-pref watch_downloads true)
 check "a locked change is refused with its name" grep -q 'is set by your organization and cannot be changed here (checks.watch_downloads in /etc/bigman/policy.toml)' <<< "$refused"
 cli=$(as_user bob bigman export set --journald off --apply 2>&1)
 check "and from the command line" grep -q 'is set by your organization' <<< "$cli"
@@ -504,7 +508,7 @@ sys.exit(1 if bad else 0)
 PY
 }
 check "every record: _EXE=/usr/bin/bigmand, bob's _UID, SYSLOG_IDENTIFIER=bigman, no SYSLOG_PID" fields_ok /tmp/bob-records.json
-as_user bob python3 /tmp/client.py forge
+as_user bob python3 /srv/client.py forge
 sleep 1
 forged=$(journalctl -o json --no-pager SYSLOG_IDENTIFIER=bigman _UID="$bob_uid" | grep '"forged' | json "d['_EXE']")
 info "a forged entry from bob's python: _EXE=$forged"
@@ -528,7 +532,7 @@ check "cut to at most 60,000 bytes ($((size - 1)) with the newline removed)" tes
 # The memfd path: with the send buffer capped below 60,000 bytes, journald's
 # socket refuses the datagram (EMSGSIZE) and bigmand passes a sealed memfd.
 if echo 4096 > /proc/sys/net/core/wmem_max 2> /dev/null; then
-  refused=$(as_user bob python3 /tmp/client.py too-big)
+  refused=$(as_user bob python3 /srv/client.py too-big)
   check "with net.core.wmem_max=4096 a 60,000-byte datagram is refused" grep -q "refused 90" <<< "$refused"
   before=$(journalctl -q -o cat SYSLOG_IDENTIFIER=bigman _UID="$bob_uid" BIGMAN_KIND=event | grep -c '"truncated":true')
   backlog 1 "'memfd ' || hex(zeroblob(35000))"
@@ -549,7 +553,7 @@ limit() {
 burst() { # ACCOUNT COUNT: how many of COUNT entries sent at once from one service arrive
   local id
   id=burst-$RANDOM
-  as_user "$1" python3 /tmp/client.py burst "$id" "$2"
+  as_user "$1" python3 /srv/client.py burst "$id" "$2"
   sleep 2
   journalctl -q -o cat SYSLOG_IDENTIFIER="$id" | wc -l
 }
@@ -578,7 +582,7 @@ shared() { # how many of a 3,000-entry backlog arrive while bob's other service 
   local since
   sleep 31
   since=$(date '+%Y-%m-%d %H:%M:%S')
-  as_user bob python3 /tmp/client.py burst other-service 7000
+  as_user bob python3 /srv/client.py burst other-service 7000
   backlog 3000 "'Shared entry ' || i"
   wait_for 40 bash -c "[[ \$(journalctl -q -o cat --since '$since' SYSLOG_IDENTIFIER=bigman _UID=$bob_uid BIGMAN_KIND=event | grep -c 'Shared entry') -ge 3000 ]]"
   arrived "$since" 'Shared entry'
@@ -685,7 +689,7 @@ ustl alice start bigmand.service
 wait_for 20 test -S /run/user/1000/bigman/bigmand.sock
 decide() {
   : > /tmp/decision
-  as_user alice python3 /tmp/client.py decide "$1" 120 > /tmp/decision 2>&1 &
+  as_user alice python3 /srv/client.py decide "$1" 120 > /tmp/decision 2>&1 &
   decider=$!
   wait_for 10 grep -q subscribed /tmp/decision
 }
@@ -716,10 +720,10 @@ info "its log: $(journalctl -q -o cat -u $helper | tail -3 | tr '\n' ' ')"
 check "the socket is there, mode 0666, in a root folder of mode 0755" test "$(stat -c '%a %U' /run/bigman-canary/helper.sock) $(stat -c '%a %U' /run/bigman-canary)" = "666 root 755 root"
 touch /home/alice/decoy && chown alice /home/alice/decoy
 touch /home/bob/secret && chown bob /home/bob/secret && chmod 0600 /home/bob/secret
-own=$(as_user alice python3 /tmp/client.py helper-watch /home/alice/decoy)
+own=$(as_user alice python3 /srv/client.py helper-watch /home/alice/decoy)
 info "alice watches her own file: $own"
-other=$(as_user alice python3 /tmp/client.py helper-watch /home/bob/secret)
-missing=$(as_user alice python3 /tmp/client.py helper-watch /home/bob/no-such-file)
+other=$(as_user alice python3 /srv/client.py helper-watch /home/bob/secret)
+missing=$(as_user alice python3 /srv/client.py helper-watch /home/bob/no-such-file)
 info "alice asks for bob's file: $other"
 check "bob's file and a missing one get the same answer" test "$(sed 's#/home/bob/[a-z-]*##' <<< "$other")" = "$(sed 's#/home/bob/[a-z-]*##' <<< "$missing")"
 check "and neither is watched" grep -q '"ids": \[\]' <<< "$other"
@@ -727,16 +731,16 @@ check "and neither is watched" grep -q '"ids": \[\]' <<< "$other"
 mkdir -m 0700 /srv/decoys/alice && chown alice: /srv/decoys/alice
 touch /srv/decoys/alice/decoy && chown alice /srv/decoys/alice/decoy
 (sleep 3; cat /srv/decoys/alice/decoy) &
-event=$(as_user alice python3 /tmp/client.py helper-watch /srv/decoys/alice/decoy 8)
+event=$(as_user alice python3 /srv/client.py helper-watch /srv/decoys/alice/decoy 8)
 info "alice watches a decoy on tmpfs, root reads it: $(tr '\n' ' ' <<< "$event")"
-limit5=$(as_user alice python3 /tmp/client.py helper-hold 4)
+limit5=$(as_user alice python3 /srv/client.py helper-hold 4)
 check "a fifth connection from one account is refused" grep -q 'Too many connections' <<< "$limit5"
-idle=$(as_user alice python3 /tmp/client.py helper-idle)
+idle=$(as_user alice python3 /srv/client.py helper-idle)
 info "a connection that sends nothing: $idle"
 check "is closed after about five seconds" grep -Eq 'closed after [4-7]\.' <<< "$idle"
-nobody=$(setpriv --reuid=4242 --regid=4242 --clear-groups python3 /tmp/client.py helper-first)
+nobody=$(setpriv --reuid=4242 --regid=4242 --clear-groups python3 /srv/client.py helper-first)
 check "UID 4242, no account, gets no connection" grep -q 'UID 4242 is not an account on this computer' <<< "$nobody"
-lock() { as_user alice python3 /tmp/client.py helper-lock; }
+lock() { as_user alice python3 /srv/client.py helper-lock; }
 echo 'alice:not-a-real-password' | chpasswd
 check "alice's password works before (not locked)" bash -c "getent shadow alice | awk -F: '\$2 !~ /^!/ {ok=1} END {exit !ok}'"
 rm -rf /etc/bigman-canary
