@@ -21,15 +21,16 @@ export function StatusStrip() {
   const last = latest.data?.[0];
   const managedBy = policy?.managed ? (policy.contact.name ?? "your organization") : null;
   const sending = (sent.data?.sinks.length ?? 0) > 0;
+  const crowded = (managedBy !== null || sending) && left !== null && left > 0;
   return (
     <>
-      <span className="inline-flex items-center gap-1.5">
+      <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
         <span aria-hidden className={`size-2 rounded-full ${down ? "border border-ink-muted" : health.data ? "bg-calm" : "bg-rule-strong"}`} />
         {down ? "Background checks are not running" : health.data ? "Background checks running" : "Connecting…"}
       </span>
       {!down && left !== null && (
         left === 0 ? (
-          <span>Ready</span>
+          <span className="whitespace-nowrap">Ready</span>
         ) : (
           <ActionButton variant="quiet" className="h-6 px-1.5 text-small" onClick={() => openSetup()}>
             {left === 1 ? "1 thing left to set up" : `${String(left)} things left to set up`}
@@ -42,7 +43,8 @@ export function StatusStrip() {
           {managedBy ? `Managed by ${managedBy}${sending ? " · records sent" : ""}` : "Records sent to a log collector"}
         </ActionButton>
       )}
-      {last && <span>Last entry {formatTime(last.at)}</span>}
+      {/* The least needed item gives way first when four do not fit the smallest window. */}
+      {last && <span className={`whitespace-nowrap ${crowded ? "max-[1099px]:hidden" : ""}`}>Last entry {formatTime(last.at)}</span>}
       <WaitingIndicator />
     </>
   );

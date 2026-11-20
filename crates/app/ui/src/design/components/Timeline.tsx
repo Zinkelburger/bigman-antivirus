@@ -1,6 +1,6 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { ChevronRight } from "lucide-react";
+import { Check, ChevronRight } from "lucide-react";
 import { formatDate, formatDay, formatTime, plural } from "../format";
 import { layout, type Pinned, type TimelineEntry } from "../timeline";
 import { FirstSeenMarker } from "./FirstSeenMarker";
@@ -199,7 +199,14 @@ export function Timeline({ label, entries, pinned, onMore, now, onOpen, empty, h
                   </span>
                 )}
               </span>
-              <span className="flex w-20 justify-end">
+              <span className="flex items-center justify-end gap-2">
+                {/* Its rating stays; that it no longer waits is said beside it, in words. */}
+                {entry.closed && entry.severity !== "info" && (
+                  <span className="inline-flex items-center gap-1 text-small whitespace-nowrap text-ink-muted">
+                    <Check aria-hidden size={13} strokeWidth={2} />
+                    Dealt with
+                  </span>
+                )}
                 {entry.severity !== "info" && <SeverityBadge severity={entry.severity} />}
               </span>
             </div>

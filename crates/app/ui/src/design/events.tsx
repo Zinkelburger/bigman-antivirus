@@ -21,13 +21,14 @@ import {
   Upload,
   type LucideIcon,
 } from "lucide-react";
-import { useRules, type Event, type SourceId } from "@/ipc";
+import { useOpenItems, useRules, type Event, type SourceId } from "@/ipc";
 import { EvidenceBlock } from "./components/EvidenceBlock";
 import { KeyValue } from "./components/KeyValue";
 import { SeverityBadge } from "./components/SeverityBadge";
 import { formatDate, formatTime, plural } from "./format";
 import { useState } from "react";
-import { decisionOwner, decisionPanel, DecisionFor, MarkReviewed, useOpenItemFor, type DecisionOwner, type OnDecide } from "./attention";
+import { ClosedBar, decisionOwner, decisionPanel, DecisionFor, MarkReviewed, useOpenItemFor, type DecisionOwner, type OnDecide } from "./attention";
+import { DecisionInFooter } from "./report-actions";
 import { AboutRule } from "./report";
 import { ReceiptById } from "./receipt";
 import { ReportById } from "./report-by-id";
@@ -104,6 +105,7 @@ export function eventOccurrence(e: Event): Occurrence {
 export function EventPanel({ event, onDecide }: { event: Event; onDecide?: OnDecide | undefined }) {
   const rule = useRules().data?.find((r) => r.id === event.rule);
   const item = useOpenItemFor(event);
+  const openItems = useOpenItems().data;
   const [reviewable, setReviewable] = useState(false);
   if (item?.decide === "looked" && !reviewable) setReviewable(true);
   // The thing's own panel stays once shown: after its decision the item is no
@@ -113,11 +115,22 @@ export function EventPanel({ event, onDecide }: { event: Event; onDecide?: OnDec
   if (found) setOwner(found);
   if (owner) return decisionPanel(owner);
   // Once Mark as reviewed was offered here its bar stays, to say it was done and offer Take back.
-  const decision = item && item.decide !== "looked" ? <DecisionFor item={item} onDecide={onDecide} /> : reviewable ? <MarkReviewed event={event} /> : null;
+  const decision =
+    item && item.decide !== "looked" ? (
+      <DecisionFor item={item} onDecide={onDecide} />
+    ) : reviewable ? (
+      <MarkReviewed event={event} />
+    ) : event.severity !== "info" && openItems !== undefined ? (
+      // Rated and not waiting: what was decided about it, with the way back.
+      <ClosedBar source={event.source} itemKey={event.key} />
+    ) : null;
   if (event.link?.kind === "report" || event.link?.kind === "receipt") {
     return (
       <div className="flex min-h-full flex-col gap-5">
-        {event.link.kind === "report" ? <ReportById id={event.link.id} /> : <ReceiptById id={event.link.id} />}
+        {/* The panel's foot carries the decision, so the report does not offer it a second time. */}
+        <DecisionInFooter value={decision !== null}>
+          {event.link.kind === "report" ? <ReportById id={event.link.id} /> : <ReceiptById id={event.link.id} />}
+        </DecisionInFooter>
         {decision}
       </div>
     );

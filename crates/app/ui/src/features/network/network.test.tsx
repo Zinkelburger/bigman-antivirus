@@ -21,12 +21,19 @@ describe("Network", () => {
     const { user } = renderWithDaemon(<NetworkPage />);
     // Three listeners are rated and one has an entry to review; the other two are said, not counted.
     expect(await screen.findByText("Findings to review: 1 listening program.")).toBeInTheDocument();
-    expect(screen.getByText(/2 more rated Review or High were dealt with before\./)).toBeInTheDocument();
+    // Only what is certain is said about them; the table marks the one a recorded decision covers.
+    expect(screen.getByText(/2 more are rated Review or High and do not wait for review\./)).toBeInTheDocument();
+    const table = screen.getByRole("grid", { name: "Listening programs" });
+    const beam = within(table).getByText("beam.smp").closest("tr");
+    if (!(beam instanceof HTMLElement)) throw new Error("beam.smp row missing");
+    expect(beam).toHaveTextContent("Dealt with");
+    const ssh = within(table).getByText("A system program (root)").closest("tr");
+    expect(ssh).not.toHaveTextContent("Dealt with");
     await user.click(screen.getByRole("button", { name: "Open dockerd on port 2375" }));
     const panel = await screen.findByRole("dialog", { name: "dockerd on port 2375" });
     await user.click(within(panel).getByRole("button", { name: "Mark as reviewed" }));
     expect(await within(panel).findByRole("status")).toHaveTextContent("Marked as reviewed. It no longer counts.");
-    expect(await screen.findByText(/^Nothing here waits for review\. 3 listening programs rated Review or High were dealt with before\.$/)).toBeInTheDocument();
+    expect(await screen.findByText(/^Nothing here waits for review\. 3 listening programs are rated Review or High\.$/)).toBeInTheDocument();
   });
 
   it("marks connections first seen in the last day", async () => {

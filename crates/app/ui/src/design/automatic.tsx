@@ -33,7 +33,7 @@ export const SWITCHES: readonly { key: keyof Preferences; label: string; descrip
     key: "update_signatures",
     label: "Update malware signatures",
     description:
-      "Once a day, once ClamAV is installed. Downloads ClamAV's public signature files into Bigman's private folder; nothing is sent. When off, download them yourself from Setup › Bigman's readiness.",
+      "Once a day, once ClamAV is installed. Downloads ClamAV's public signature files into Bigman's private folder; nothing is sent. When off, download them yourself from Setup › Readiness.",
   },
 ];
 

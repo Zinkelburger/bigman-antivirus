@@ -1,6 +1,6 @@
 // What a reader can do with a report, wherever it opens (the tab that ran it,
 // Activity, a recent list): the same follow-ups for the same report.
-import { useState } from "react";
+import { createContext, useContext, useState } from "react";
 import type { Quarantined, Report, ScanItem } from "@/ipc";
 import { useQuarantined, useScanItems, useToolGroups } from "@/ipc";
 import { ActionDialog } from "./action";
@@ -14,6 +14,13 @@ import { Toggle } from "./components/Toggle";
 import { plural } from "./format";
 
 /** The quarantine entry holding this scanned file, if it is still in quarantine. */
+/**
+ * True inside a panel whose foot carries the report's decision, so the report's
+ * own follow-up says what the decision means and leaves the button to the foot.
+ */
+const FooterDecides = createContext(false);
+export const DecisionInFooter = FooterDecides.Provider;
+
 /** What to look at before saying you recognise the startup files: the rated entries first. */
 function BaselineAdvice({ report }: { report: Report }) {
   const high = report.findings.filter((f) => f.severity === "high").length;
@@ -236,6 +243,7 @@ export function ReportFollowUp({ report }: { report: Report }) {
 }
 
 function KindFollowUp({ report }: { report: Report }) {
+  const inFooter = useContext(FooterDecides);
   switch (report.kind) {
     case "File scan":
       return <FlaggedFiles report={report.id} />;
@@ -285,9 +293,11 @@ function KindFollowUp({ report }: { report: Report }) {
             it. It does not say anything in it is trustworthy, and you can take it back.
           </p>
           <BaselineAdvice report={report} />
-          <div>
-            <ActionDialog action={{ kind: "accept_baseline", report: report.id }} label="I recognise these…" />
-          </div>
+          {!inFooter && (
+            <div>
+              <ActionDialog action={{ kind: "accept_baseline", report: report.id }} label="I recognise these…" />
+            </div>
+          )}
         </section>
       ) : null;
     default:

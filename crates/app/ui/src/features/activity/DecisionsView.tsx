@@ -32,7 +32,13 @@ function Reopen({ decision }: { decision: PastDecision }) {
     for (const item of decision.items) {
       reviewed.mutate(
         { event: { source: item.source, key: item.key, id: 0 }, reviewed: false },
-        { onSuccess: () => toast("Taken back. It counts as an entry to review again.") },
+        {
+          onSuccess: () => {
+            toast("Taken back. It counts as an entry to review again.");
+            // The button is gone with the decision it undid; focus stays in the list it was in.
+            requestAnimationFrame(() => document.getElementById("decisions-list")?.focus());
+          },
+        },
       );
     }
   };
@@ -107,7 +113,7 @@ export function DecisionsView() {
             selected={who}
             onChange={setWho}
           />
-          <ul aria-label="Decisions" className="m-0 flex list-none flex-col rounded-panel border border-rule bg-surface p-0">
+          <ul id="decisions-list" tabIndex={-1} aria-label="Decisions" className="m-0 flex list-none flex-col rounded-panel border border-rule bg-surface p-0">
             {shown.map((d) => (
               <Row key={d.id} decision={d} />
             ))}

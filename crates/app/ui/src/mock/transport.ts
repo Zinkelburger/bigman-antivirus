@@ -121,6 +121,8 @@ class MockDaemon {
     this.policy = seedPolicy(scenario);
     this.exportFailing = scenario === "incomplete";
     this.runningRows = seedRunning(scenario);
+    // A computer with nothing to review has no unread skill either.
+    if (scenario === "calm") this.skills = this.skills.filter((i) => i.status === "approved");
     const status = statusScenarios[scenario] ?? statusScenarios.findings;
     this.monitor = status?.monitor != null && scenario !== "empty";
     this.services = status?.services ?? false;

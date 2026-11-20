@@ -64,6 +64,7 @@ export { DaemonGate } from "./daemon-gate";
 export { ReportById } from "./report-by-id";
 export { EventPanel, eventOccurrence, sourceLabel } from "./events";
 export {
+  ClosedBar,
   countByPlace,
   DecisionFor,
   detailKey,
@@ -83,6 +84,7 @@ export {
 } from "./attention";
 export { ReceiptById, ReceiptPanel, receiptResult } from "./receipt";
 export { SendingNote } from "./sending";
+export { useRoomBelow } from "./room";
 export { TransactionPreviewHost, usePreviews, WaitingIndicator } from "./transaction-preview";
 export { FlaggedFiles, heldIn } from "./report-actions";
 export { hardeningSummary, type HardeningSummary } from "./hardening";

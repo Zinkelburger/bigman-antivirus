@@ -29,6 +29,7 @@ import {
   StatusTile,
   Timeline,
   useDrilldown,
+  useRoomBelow,
   type DecisionPlace,
   type Pinned,
   type TimelineEntry,
@@ -275,13 +276,15 @@ export function OverviewPage() {
   // Entries to review lead the list whatever their age; the dated groups hold
   // everything else in the range. The store's counts carry repeats from before
   // the range, so folding needs only the range.
-  const entries = fold(inRange.filter((e) => !openKeys.has(itemKey({ event: e }))).map(eventOccurrence));
+  // Rated and not among the open items: it was dealt with, and its row says so.
+  const entries = fold(inRange.filter((e) => !openKeys.has(itemKey({ event: e }))).map(eventOccurrence)).map((e) => ({ ...e, closed: e.severity !== "info" && openItems.data !== undefined }));
   const shown = toReview.length > PINNED_SHOWN + 1 ? toReview.slice(0, PINNED_SHOWN) : toReview;
   const pinned: Pinned = {
     label: "To review",
     entries: shown.map(pinnedEntry),
     more: { count: toReview.length - shown.length, label: `${plural(toReview.length - shown.length, "more entry")} to review, in Activity` },
   };
+  const [listStart, listHeight] = useRoomBelow(320);
   const hardening = useHardening();
   const harden = hardening.data ? hardeningSummary(hardening.data) : null;
   const hardenSkipped = hardening.data?.report.coverage.skipped.length ?? 0;
@@ -427,7 +430,7 @@ export function OverviewPage() {
           />
         </section>
 
-        <section aria-label="Entries" className="flex flex-col gap-3">
+        <section ref={listStart} aria-label="Entries" className="flex flex-col gap-3">
           {disconnected ? (
             <p className="m-0 text-body text-ink-muted">Entries appear once background checks are running again.</p>
           ) : events.isPending ? (
@@ -439,7 +442,7 @@ export function OverviewPage() {
               pinned={pinned}
               onMore={showAllToReview}
               now={now}
-              height={560}
+              height={listHeight}
               onOpen={(entry) => {
                 const at = toReview.findIndex((i) => itemKey(i) === entry.id);
                 const item = toReview[at];

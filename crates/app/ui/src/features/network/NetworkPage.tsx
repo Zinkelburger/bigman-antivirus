@@ -1,4 +1,5 @@
 import type { ColumnDef } from "@tanstack/react-table";
+import { Check } from "lucide-react";
 import { useMemo } from "react";
 import {
   ActionButton,
@@ -23,7 +24,7 @@ import {
   Skeleton,
   useDrilldown,
 } from "@/design";
-import { useNetwork, useOpenItems, useTraffic, type ConnectionRow, type Coverage, type ListenerRow } from "@/ipc";
+import { useDecisions, useNetwork, useOpenItems, useTraffic, type ConnectionRow, type Coverage, type ListenerRow } from "@/ipc";
 import { useShell } from "@/shell/store";
 import { RANGES } from "./throughput";
 import { TRAFFIC_RANGES } from "./traffic";
@@ -40,6 +41,9 @@ const RECENT = 86_400;
 
 const program = (row: { socket: ListenerRow["socket"] }) =>
   row.socket.process?.name ?? (row.socket.uid === 0 ? "A system program (root)" : "A program run by another account");
+
+/** The key the daemon files a listener's entries under: its program and where it listens. */
+const listenerKey = (l: ListenerRow) => `listener:${program(l)}:${l.socket.local}`;
 
 function FirstSeen({ at, now }: { at: number | null; now: number }) {
   if (at === null) return <span className="text-ink-muted">Not recorded</span>;
@@ -66,7 +70,7 @@ function connectionColumns(now: number): ColumnDef<ConnectionRow>[] {
   ];
 }
 
-function listenerColumns(now: number): ColumnDef<ListenerRow>[] {
+function listenerColumns(now: number, dealtWith: ReadonlySet<string>): ColumnDef<ListenerRow>[] {
   return [
     {
       id: "severity",
@@ -77,9 +81,21 @@ function listenerColumns(now: number): ColumnDef<ListenerRow>[] {
       },
       cell: ({ row }) => {
         const worst = maxSeverity(row.original.findings.map((f) => f.severity));
-        return worst ? <SeverityBadge severity={worst} /> : <span className="text-ink-muted">No findings</span>;
+        if (!worst) return <span className="text-ink-muted">No findings</span>;
+        return (
+          <span className="inline-flex items-center gap-2">
+            <SeverityBadge severity={worst} />
+            {/* Its rating stays; a recorded decision about it is said beside it. */}
+            {dealtWith.has(listenerKey(row.original)) && (
+              <span className="inline-flex items-center gap-1 text-small whitespace-nowrap text-ink-muted">
+                <Check aria-hidden size={13} strokeWidth={2} />
+                Dealt with
+              </span>
+            )}
+          </span>
+        );
       },
-      meta: { width: "7rem" },
+      meta: { width: "12rem" },
     },
     { id: "program", header: "Program", accessorFn: program },
     { id: "local", header: "Listening on", accessorFn: (l) => l.socket.local, meta: { mono: true, width: "11rem" } },
@@ -93,9 +109,6 @@ function listenerColumns(now: number): ColumnDef<ListenerRow>[] {
     },
   ];
 }
-
-/** The key the daemon files a listener's entries under: its program and where it listens. */
-const listenerKey = (l: ListenerRow) => `listener:${program(l)}:${l.socket.local}`;
 
 function ListenerPanel({ listener, now }: { listener: ListenerRow; now: number }) {
   const p = listener.socket.process;
@@ -125,24 +138,25 @@ function ListenerPanel({ listener, now }: { listener: ListenerRow; now: number }
           ))
       )}
       {/* A listener with an entry to review is decided here, where it is listed. */}
-      <ReviewBar source="listener" itemKey={listenerKey(listener)} />
+      <ReviewBar source="listener" itemKey={listenerKey(listener)} rated={rated(listener)} />
     </div>
   );
 }
 
+const rated = (l: ListenerRow) => l.findings.some((f) => f.severity !== "info");
+
 /**
  * The one sentence the eye lands on: how many listeners have an entry to
- * review (the same open items Overview counts), or that none does. A listener
- * a rule still rates whose entry no longer waits (you marked it as reviewed,
- * or it was entered longer ago than Activity keeps) is said after it, not
- * counted again.
+ * review (the same open items Overview counts), or that none does. Other
+ * listeners a rule still rates are counted as rated and not waiting, which is
+ * all that is certain: the table marks the ones a recorded decision covers.
  */
 function ExposureLine({ listeners, onOpen }: { listeners: ListenerRow[]; onOpen: (l: ListenerRow) => void }) {
   const openItems = useOpenItems().data;
-  const flagged = listeners.filter((l) => l.findings.some((f) => f.severity !== "info"));
+  const flagged = listeners.filter(rated);
   const openKeys = new Set((openItems ?? []).filter((i) => i.event.source === "listener").map((i) => i.event.key));
   const toReview = flagged.filter((l) => openKeys.has(listenerKey(l)));
-  const reviewed = flagged.length - toReview.length;
+  const others = flagged.length - toReview.length;
   const first = toReview[0];
   // Until the open items are in, nothing is claimed either way.
   if (!openItems) return null;
@@ -150,8 +164,8 @@ function ExposureLine({ listeners, onOpen }: { listeners: ListenerRow[]; onOpen:
     return (
       <p className="m-0 flex items-center gap-2 text-body text-ink">
         <span aria-hidden className="size-2 shrink-0 rounded-full bg-calm" />
-        {reviewed > 0
-          ? `Nothing here waits for review. ${plural(reviewed, "listening program")} rated Review or High ${reviewed === 1 ? "was" : "were"} dealt with before.`
+        {others > 0
+          ? `Nothing here waits for review. ${plural(others, "listening program")} ${others === 1 ? "is" : "are"} rated Review or High.`
           : `No findings from the listener rules. ${plural(listeners.length, "program")} listening right now.`}
       </p>
     );
@@ -160,10 +174,10 @@ function ExposureLine({ listeners, onOpen }: { listeners: ListenerRow[]; onOpen:
     <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
       <p className="m-0 text-body text-ink">
         <span className="font-semibold">Findings to review: {plural(toReview.length, "listening program")}.</span>
-        {reviewed > 0 && (
+        {others > 0 && (
           <span className="text-ink-muted">
             {" "}
-            {String(reviewed)} more rated Review or High {reviewed === 1 ? "was" : "were"} dealt with before.
+            {String(others)} more {others === 1 ? "is" : "are"} rated Review or High and {others === 1 ? "does" : "do"} not wait for review.
           </span>
         )}
       </p>
@@ -224,7 +238,16 @@ export function NetworkPage() {
   const open = useDrilldown((s) => s.open);
   const now = nowSeconds();
   const connections = useMemo(() => connectionColumns(now), [now]);
-  const listeners = useMemo(() => listenerColumns(now), [now]);
+  const decisions = useDecisions().data;
+  const openItems = useOpenItems().data;
+  // Listeners whose last recorded decision closed their entry, and which have not reopened since.
+  const dealtWith = useMemo(() => {
+    const open = new Set((openItems ?? []).filter((i) => i.event.source === "listener").map((i) => i.event.key));
+    const last = new Map<string, boolean>();
+    for (const d of decisions ?? []) for (const i of d.items) if (i.source === "listener" && !last.has(i.key)) last.set(i.key, !d.reopen);
+    return new Set([...last].filter(([key, closed]) => closed && !open.has(key)).map(([key]) => key));
+  }, [decisions, openItems]);
+  const listeners = useMemo(() => listenerColumns(now, dealtWith), [now, dealtWith]);
   const data = network.data;
   const openListener = (l: ListenerRow) =>
     open({ title: `${program(l)} on port ${l.socket.local.split(":").at(-1) ?? ""}`, content: <ListenerPanel listener={l} now={now} /> });

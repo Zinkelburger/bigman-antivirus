@@ -5,8 +5,10 @@
 // the daemon's one list of open items, so they say the same number. (Activity
 // can only mark the rows it loaded: its newest 20,000 entries.)
 import { useRef, useState, type ReactNode, type Ref } from "react";
-import { useOpenItems, useReviewed, type Event, type OpenItem, type Verb } from "@/ipc";
+import { useDecisions, useOpenItems, useReviewed, type Event, type OpenItem, type Verb } from "@/ipc";
+import { ActionDialog } from "./action";
 import { ActionButton } from "./components/ActionButton";
+import { formatDate } from "./format";
 
 /** The Protect sub-views that hold decisions. */
 export type DecisionPlace = "hardening" | "files" | "updates" | "startup" | "running" | "skills" | "canaries";
@@ -196,15 +198,48 @@ export function MarkReviewed({ event }: { event: Event }) {
 }
 
 /**
+ * The bar of an entry rated Review or High that no longer waits: what was
+ * decided, when and by whom, with the way to take it back while that decision
+ * still holds. Without it a decided entry would open with no sign of its
+ * decision, and Take back would exist only in Activity's list.
+ */
+export function ClosedBar({ source, itemKey }: { source: Event["source"]; itemKey: string }) {
+  const decisions = useDecisions().data;
+  const reviewed = useReviewed();
+  // Newest first: the last word on this item.
+  const last = decisions?.find((d) => d.items.some((i) => i.source === source && i.key === itemKey));
+  if (!decisions) return null;
+  const mine = last && !last.reopen ? last : undefined;
+  return (
+    <PanelFooter>
+      <p role="status" className="m-0 text-ink">
+        {mine
+          ? `${VERB_LABEL[mine.verb]} on ${formatDate(mine.at)}${mine.by === "bigmand" ? ", by Bigman: what it was about no longer applies" : ""}. It no longer counts.`
+          : "This entry no longer waits for review."}
+      </p>
+      {mine?.reopenable && (
+        <ActionButton variant="quiet" busy={reviewed.isPending} onClick={() => reviewed.mutate({ event: { source, key: itemKey, id: 0 }, reviewed: false })}>
+          Take back
+        </ActionButton>
+      )}
+      {mine?.undo && <ActionDialog action={mine.undo} label={mine.undo.kind === "undo_hardening" ? "Undo…" : "Take back…"} variant="quiet" />}
+    </PanelFooter>
+  );
+}
+
+/**
  * Mark as reviewed for a thing listed outside the timeline (a listening
  * program on Network): shown while its item is open, and kept after it was
- * closed here so the bar can say so and offer Take back.
+ * closed here so the bar can say so and offer Take back. A rated thing whose
+ * entry was decided earlier shows that decision instead.
  */
-export function ReviewBar({ source, itemKey }: { source: Event["source"]; itemKey: string }) {
+export function ReviewBar({ source, itemKey, rated }: { source: Event["source"]; itemKey: string; rated: boolean }) {
   const item = useOpenItems().data?.find((i) => i.event.source === source && i.event.key === itemKey);
   const [event, setEvent] = useState<Event | null>(null);
   if (item?.decide === "looked" && event === null) setEvent(item.event);
-  return event ? <MarkReviewed event={event} /> : null;
+  if (event) return <MarkReviewed event={event} />;
+  // Rated, listed, and not waiting: say what was decided, if anything was.
+  return rated && !item ? <ClosedBar source={source} itemKey={itemKey} /> : null;
 }
 
 const VERB_HINT: Partial<Record<OpenItem["decide"], string>> = {
@@ -212,7 +247,7 @@ const VERB_HINT: Partial<Record<OpenItem["decide"], string>> = {
   approve: "I recognise this, in Protect › AI skills, closes this entry.",
   leave_as_is: "Making the change or Leave as it is, in Protect › Hardening, closes this entry.",
   quarantine: "This entry closes once every file the scan flagged is in quarantine. Quarantine is beside each file, above.",
-  accept_baseline: "I recognise these, above, closes this entry.",
+  accept_baseline: "Records the list above as it is now. It does not say anything in it is trustworthy, and you can take it back.",
 };
 
 /**
@@ -252,9 +287,12 @@ export function DecisionFor({ item, onDecide }: { item: OpenItem; onDecide?: OnD
   if (item.decide === "looked") return <MarkReviewed event={item.event} />;
   const place = placeOf(item);
   const goes = ON_THE_THING.has(item.decide) && place && onDecide;
+  // The startup list is decided as a whole, on the comparison the entry links to.
+  const list = item.decide === "accept_baseline" && item.event.link?.kind === "report" ? item.event.link.id : null;
   return (
     <PanelFooter>
       {goes && <ActionButton onClick={() => onDecide(place, detailKey(item))}>Open in {PLACE_LABEL[place]}</ActionButton>}
+      {list && <ActionDialog action={{ kind: "accept_baseline", report: list }} label="I recognise these…" />}
       <Hint>{VERB_HINT[item.decide]}</Hint>
     </PanelFooter>
   );

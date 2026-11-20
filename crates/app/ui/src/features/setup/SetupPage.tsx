@@ -318,7 +318,7 @@ const ask = (contact: string[]) =>
  * there: that Bigman is managed, how much is decided for you, whether records
  * leave, and who to ask. The full account is one view away and never folded.
  */
-function ManagedSummary({ onDetails }: { onDetails: () => void }) {
+function ManagedSummary({ onDetails }: { onDetails: (() => void) | undefined }) {
   const m = useManaged();
   if (!m) return null;
   const { p, settings, sending } = m;
@@ -345,11 +345,14 @@ function ManagedSummary({ onDetails }: { onDetails: () => void }) {
       <p className="m-0 max-w-[56ch] text-ink-muted">
         {ask(m.contact)} Bigman still runs as you, and you can stop it{sending ? "; your organization then sees that it stopped" : ""}.
       </p>
-      <div className="-ml-3">
-        <ActionButton variant="quiet" onClick={onDetails}>
-          {p.error !== null ? "Why it is not used" : "What it sets, and exactly what it receives"}
-        </ActionButton>
-      </div>
+      {/* On that view already, the account is just below. */}
+      {onDetails && (
+        <div className="-ml-3">
+          <ActionButton variant="quiet" onClick={onDetails}>
+            {p.error !== null ? "Why it is not used" : "What it sets, and exactly what it receives"}
+          </ActionButton>
+        </div>
+      )}
     </section>
   );
 }
@@ -418,7 +421,6 @@ function ManagedDetails() {
         {sending ? "; your organization then sees a last record saying it stopped, or heartbeats that stop arriving." : "."}
         {!m.test && p.error === null && ` The settings come from ${p.path}, which only an administrator of this computer can change.`}
       </p>
-      <p className={muted}>{ask(m.contact)}</p>
     </Setting>
   );
 }
@@ -651,7 +653,7 @@ export function SetupPage() {
   return (
     <>
       <PageHeader title="Setup" />
-      <ManagedSummary onDetails={() => setSetupView("leaves")} />
+      <ManagedSummary onDetails={setupView === "leaves" ? undefined : () => setSetupView("leaves")} />
       <SegmentedTabs label="Setup" tabs={VIEWS} active={setupView} onSelect={setSetupView} />
       <div role="tabpanel" aria-label={VIEWS.find((v) => v.id === setupView)?.label} className="px-6 py-5">
         {setupView === "readiness" && <Readiness down={down} />}

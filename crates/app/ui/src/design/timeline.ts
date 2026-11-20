@@ -20,6 +20,11 @@ export interface TimelineEntry {
   firstAt: number;
   /** Its item is open: rated Review or High and not dealt with yet. */
   open?: boolean | undefined;
+  /**
+   * Rated Review or High and no longer waiting: it was decided, or what it was
+   * about went away. The row keeps its rating and says it was dealt with.
+   */
+  closed?: boolean | undefined;
   /** A second line under the sentence: which check found it and where. */
   detail?: string | undefined;
 }

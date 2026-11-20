@@ -14,7 +14,7 @@ export function SendingNote({ about }: { about: "entries" | "inspections" }) {
   if (!state || state.sinks.length === 0) return null;
   const { settings } = state;
   const whose = policy?.managed ? `${policy.contact.name ?? "your organization"}'s` : "a";
-  const evidence = settings.evidence === "none" ? "" : ", with the lines it flagged";
+  const evidence = settings.evidence === "none" ? "" : ", with the lines it flagged,";
   return (
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-small text-ink-muted">
       <span>

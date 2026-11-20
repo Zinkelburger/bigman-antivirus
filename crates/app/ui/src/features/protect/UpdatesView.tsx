@@ -1,5 +1,5 @@
-import { CheckStatus, Disclosure, LastResult, ScheduleLine } from "@/design";
-import { useCheck, useHistory } from "@/ipc";
+import { CheckStatus, Disclosure, LastResult, scheduledCheck, ScheduleLine } from "@/design";
+import { useCheck, useHistory, useReadiness } from "@/ipc";
 
 const HOW = (
   <>
@@ -39,6 +39,7 @@ export function UpdatesView() {
 function PackageSources() {
   const check = useCheck();
   const last = useHistory().data?.find((r) => r.kind === "Package sources");
+  const read = scheduledCheck(useReadiness().data, "package_sources")?.last ?? null;
   return (
     <section aria-labelledby="package-sources" className="flex flex-col gap-3 border-t border-rule pt-5">
       <h2 id="package-sources" className="m-0 text-body font-semibold text-ink">
@@ -49,7 +50,8 @@ function PackageSources() {
         reads their configuration for skipped signature checks, plain HTTP, keys trusted too widely and third-party
         sources that outrank your distribution. No repository is contacted.
       </p>
-      {!check.data && !check.isPending && <LastResult report={last} empty="Bigman has not read your package sources yet." />}
+      {/* "Not read yet" only while the schedule has not read them either; its line below says when it did. */}
+      {!check.data && !check.isPending && (last ?? !read) && <LastResult report={last} empty="Bigman has not read your package sources yet." />}
       <ScheduleLine name="package_sources" ranAt={(check.data ?? last)?.created} busy={check.isPending} onCheck={() => check.mutate({ type: "package_sources" })} />
       <CheckStatus check={check} running="Reading package-source configuration" />
     </section>

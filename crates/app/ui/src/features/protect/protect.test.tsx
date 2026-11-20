@@ -225,7 +225,9 @@ describe("Protect updates", () => {
     useShell.setState({ protectView: "updates" });
     const { user } = renderWithDaemon(<ProtectPage />);
     const sources = await screen.findByRole("region", { name: "Package sources" });
-    expect(within(sources).getByText("Bigman has not read your package sources yet.")).toBeInTheDocument();
+    // The schedule read them already, so the view says when, and never also that they were not read.
+    expect(within(sources).getByText(/^Read .* ago\. Bigman reads them once a day/)).toBeInTheDocument();
+    expect(within(sources).queryByText("Bigman has not read your package sources yet.")).not.toBeInTheDocument();
     await user.click(within(sources).getByRole("button", { name: "Check now" }));
     const result = await within(sources).findByRole("region", { name: "Result" });
     expect(within(result).getAllByText(/outranks the distribution/).length).toBeGreaterThan(0);

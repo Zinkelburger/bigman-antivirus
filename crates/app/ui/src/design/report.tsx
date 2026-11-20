@@ -245,7 +245,7 @@ const fromPackage = (e: StartupEntry) => e.owner.startsWith("Owned by ");
  * file no package owns, and both are open: those are the ones only you can
  * vouch for. Kinds that are all a package's own files stay folded.
  */
-function StartupEntries({ entries, onOpen }: { entries: StartupEntry[]; onOpen: (f: Finding) => void }) {
+function StartupEntries({ entries, onOpen }: { entries: StartupEntry[]; onOpen: (f: Finding, title: string) => void }) {
   const kinds = new Map<string, StartupEntry[]>();
   for (const e of entries) kinds.set(e.kind, [...(kinds.get(e.kind) ?? []), e]);
   const rank = (list: StartupEntry[]) => {
@@ -280,7 +280,8 @@ function StartupEntries({ entries, onOpen }: { entries: StartupEntry[]; onOpen: 
                   <li key={e.finding.index}>
                     <button
                       type="button"
-                      onClick={() => onOpen(e.finding)}
+                      // A file's panel is titled by the file, not by the rule that recorded it.
+                      onClick={() => onOpen(e.finding, e.finding.severity === "info" ? e.path : e.finding.summary)}
                       className="flex w-full cursor-pointer flex-col gap-0.5 border-0 bg-transparent py-1.5 pr-4 pl-10 text-left hover:bg-ground"
                     >
                       <PathText path={e.path} className="text-small text-ink" />
@@ -421,7 +422,7 @@ export function ReportPanel({
     .sort((a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity])[0];
   const identity = packageIdentity(report);
   const startup = report.kind === "Persistence changes" && findings.length > 0 ? startupEntries(findings) : null;
-  const openFinding = (f: Finding) => push({ title: f.summary, content: <FindingEvidence finding={f} report={report} /> });
+  const openFinding = (f: Finding, title = f.summary) => push({ title, content: <FindingEvidence finding={f} report={report} /> });
   return (
     <div className="flex flex-col gap-4">
       {!(inline && subjectShown) && (

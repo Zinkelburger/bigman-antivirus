@@ -19,6 +19,7 @@ import {
   SourceGapLine,
   Timeline,
   useDrilldown,
+  useRoomBelow,
 } from "@/design";
 import { useEvents, useOpenItems, type Event, type Severity } from "@/ipc";
 import { useShell } from "@/shell/store";
@@ -70,19 +71,22 @@ function Entries() {
   const [sources, setSources] = useState<Set<string>>(new Set());
   const [severities, setSeverities] = useState<Set<Severity>>(new Set());
   const now = nowSeconds();
+  const [listStart, listHeight] = useRoomBelow<HTMLDivElement>(320);
 
   const byId = useMemo(() => new Map<string, Event>((events.data ?? []).map((e) => [String(e.id), e])), [events.data]);
   // A row is to review while its item is open; the row folds every entry of that
   // item, and says what was found, as Overview's list does.
   const openByKey = useMemo(() => new Map((openItems.data ?? []).map((i) => [`${i.event.source}\0${i.event.key}`, i])), [openItems.data]);
+  const openKnown = openItems.data !== undefined;
   const folded = useMemo(
     () =>
       fold((events.data ?? []).map(eventOccurrence)).map((e) => {
         const event = byId.get(e.id);
         const item = event && openByKey.get(`${event.source}\0${event.key}`);
-        return item ? { ...e, open: true, summary: itemSentence(item), detail: itemContext(item) } : { ...e, open: false };
+        // Rated and not open: it was dealt with, and its row says so.
+        return item ? { ...e, open: true, summary: itemSentence(item), detail: itemContext(item) } : { ...e, open: false, closed: e.severity !== "info" && openKnown };
       }),
-    [events.data, byId, openByKey],
+    [events.data, byId, openByKey, openKnown],
   );
   const openCount = folded.filter((e) => e.open).length;
   // Counts are of rows on screen, not of raw events.
@@ -147,11 +151,12 @@ function Entries() {
                 <span aria-hidden className="text-small font-semibold text-ink-muted">Source</span>
                 <FilterChips label="Filter by source" options={sourceOptions} selected={sources} onChange={setSources} />
               </div>
+              <div ref={listStart}>
               <Timeline
                 label="Activity"
                 entries={entries}
                 now={now}
-                height={560}
+                height={listHeight}
                 onOpen={(entry) => {
                   const event = byId.get(entry.id);
                   if (!event) return;
@@ -175,6 +180,7 @@ function Entries() {
                   ) : null
                 }
               />
+              </div>
             </>
           )}
         </DaemonGate>
