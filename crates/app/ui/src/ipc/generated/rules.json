@@ -196,7 +196,7 @@
     "severity": "high",
     "title": "No malware signatures found",
     "explanation": "Neither Bigman's private signature folder nor /var/lib/clamav has ClamAV definitions, so file scans cannot run.",
-    "remediation": "Update signatures from Protect > Scans, or point ClamAV at your own database.",
+    "remediation": "Download them from Setup › Readiness, or point ClamAV at your own database.",
     "threats": [
       "DP-20"
     ]
@@ -206,7 +206,7 @@
     "severity": "review",
     "title": "Malware signatures are out of date",
     "explanation": "The newest ClamAV definitions file is more than three days old. File age is a freshness signal, not a verified version.",
-    "remediation": "Update signatures from Protect > Scans.",
+    "remediation": "Download them from Setup › Readiness.",
     "threats": [
       "DP-20"
     ]

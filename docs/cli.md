@@ -81,7 +81,7 @@ Quarantine identifiers and indexed scan items:
 
 ```sh
 # Item indexes and hashes are in STATE/artifacts/REPORT_ID.scan.json.
-# In the app, open a scan in Protect → Scans and use Quarantine… on a flagged file.
+# In the app, open the scan in Protect › Files and use Quarantine… on a flagged file.
 bigman quarantine REPORT_ID ITEM_INDEX
 bigman quarantined
 bigman restore QUARANTINE_ID

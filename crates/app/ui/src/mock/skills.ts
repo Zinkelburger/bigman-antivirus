@@ -116,11 +116,11 @@ export function skillsReport(items: SkillItem[], id: string, created: number): R
   const label = (i: SkillItem) => `${i.tools[0] === "codex" ? "Codex" : i.tools[0] === "open_code" ? "OpenCode" : "Claude Code"} ${i.kind.replace("_", " ")} "${i.name}"`;
   const findings: Finding[] = items.flatMap((i) => i.findings.map((f) => ({ ...f, evidence: `${label(i)}\n${i.root}\n${f.evidence}` })));
   for (const i of items.filter((x) => x.status === "changed")) {
-    findings.push({ rule: "skill.changed", severity: "review", summary: `${i.name} changed since you approved it`, evidence: `${label(i)}\n${i.root}\n${i.changed.join("\n")}`, action: "Read what changed before using it again, then approve the new version." });
+    findings.push({ rule: "skill.changed", severity: "review", summary: `${i.name} changed since you recognised it`, evidence: `${label(i)}\n${i.root}\n${i.changed.join("\n")}`, action: "Read what changed before using it again, then say you recognise the new version. Malicious updates to trusted skills look exactly like this." });
   }
   const unreviewed = items.filter((x) => x.status === "unreviewed");
   if (unreviewed.length) {
-    findings.push({ rule: "skill.unreviewed", severity: "info", summary: `${String(unreviewed.length)} skills and plugins have not been reviewed yet`, evidence: unreviewed.map((i) => `${label(i)} — ${i.root}`).join("\n"), action: "Read each one in Protect > AI skills and approve the version you read." });
+    findings.push({ rule: "skill.unreviewed", severity: "info", summary: unreviewed.length === 1 ? "1 skill or plugin is not recognised yet" : `${String(unreviewed.length)} skills and plugins are not recognised yet`, evidence: unreviewed.map((i) => `${label(i)} — ${i.root}`).join("\n"), action: "Read each one in Protect › AI skills and say you recognise the version you read; Bigman reports it if it changes afterwards." });
   }
   const rank = { high: 2, review: 1, info: 0 } as const;
   findings.sort((a, b) => rank[b.severity] - rank[a.severity]);

@@ -342,7 +342,7 @@ What you can do: If you did not expect the file, quarantine it; Bigman keeps a r
 
 Neither Bigman's private signature folder nor /var/lib/clamav has ClamAV definitions, so file scans cannot run.
 
-What you can do: Update signatures from Protect > Scans, or point ClamAV at your own database.
+What you can do: Download them from Setup › Readiness, or point ClamAV at your own database.
 
 ## `clamav.stale`
 
@@ -350,7 +350,7 @@ What you can do: Update signatures from Protect > Scans, or point ClamAV at your
 
 The newest ClamAV definitions file is more than three days old. File age is a freshness signal, not a verified version.
 
-What you can do: Update signatures from Protect > Scans.
+What you can do: Download them from Setup › Readiness.
 
 ## `tool.missing`
 
