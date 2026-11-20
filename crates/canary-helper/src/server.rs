@@ -342,6 +342,33 @@ impl Drop for Hangup {
     }
 }
 
+/// A connection's input while its first request is awaited. The time allowed
+/// is for the whole request, not for each read: every read waits only for
+/// what is left of it, so a client that sends a byte now and then, never
+/// finishing a line, loses the connection at the same moment as one that
+/// sends nothing, and cannot hold a slot others need. Once `deadline` is
+/// cleared, reads wait as long as they like.
+struct FirstRequest {
+    stream: UnixStream,
+    deadline: Option<Instant>,
+}
+
+impl std::io::Read for FirstRequest {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if let Some(deadline) = self.deadline {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "No request arrived in the time a new connection has",
+                ));
+            }
+            self.stream.set_read_timeout(Some(left))?;
+        }
+        self.stream.read(buf)
+    }
+}
+
 /// Replaces the connection's decoys with `files`, as far as the limits allow.
 fn watch(group: &mut Group, files: Vec<WatchFile>, uid: u32) -> HelperMessage {
     group.clear();
@@ -425,16 +452,17 @@ pub fn serve(config: &Config, stream: UnixStream, uid: u32) -> Result<()> {
             })
             .context("Cannot start a thread for the connection")?
     };
-    // The timeout covers only the wait for the first request: a monitor then
-    // waits as long as it likes for events.
-    stream.set_read_timeout(Some(config.first_request))?;
-    let mut input = BufReader::new(stream);
+    // The limit covers only the first request, whole: a monitor then waits as
+    // long as it likes for events.
+    let mut input = BufReader::new(FirstRequest {
+        stream,
+        deadline: Some(Instant::now() + config.first_request),
+    });
     let result = (|| -> Result<()> {
-        let mut waiting = true;
         while let Some(message) = receive::<ClientMessage>(&mut input)? {
-            if waiting {
-                input.get_ref().set_read_timeout(None)?;
-                waiting = false;
+            if input.get_ref().deadline.is_some() {
+                input.get_mut().deadline = None;
+                input.get_ref().stream.set_read_timeout(None)?;
             }
             let reply = match message {
                 ClientMessage::Watch { files } => watch(&mut lock(&group), files, uid),
@@ -1075,6 +1103,33 @@ mod tests {
         // Connected, and silent.
         let started = Instant::now();
         assert_eq!(end.recv_timeout(Duration::from_secs(5)), Ok(true));
+        assert!(started.elapsed() < Duration::from_secs(2));
+        drop(client);
+        // Nor does sending a little at a time keep it open: the time is for
+        // the whole first request, not for each read. This client sends a
+        // byte of a request every 100 ms and never finishes the line.
+        let c = Config {
+            first_request: Duration::from_millis(300),
+            ..config(d.path())
+        };
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let (ended, end) = std::sync::mpsc::channel();
+        std::thread::spawn(move || ended.send(serve(&c, server, me()).is_err()));
+        let started = Instant::now();
+        let closed = loop {
+            use std::io::Write;
+            if let Ok(closed) = end.try_recv() {
+                break closed;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "a trickling connection was kept open"
+            );
+            // The write fails once the helper has closed its end.
+            let _ = client.write_all(b"{");
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        assert!(closed);
         assert!(started.elapsed() < Duration::from_secs(2));
         drop(client);
         // A connection that does ask in time is not cut off afterwards.
