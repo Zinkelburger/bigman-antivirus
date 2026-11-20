@@ -683,6 +683,26 @@ mod tests {
             ] {
                 assert!(!lower.contains(word), "{word} in {}", a.message);
             }
+            // The app's vocabulary: Mark as known, Leave as it is and Mark as
+            // reviewed are decisions about what Bigman found, taken back with
+            // Take back; a password dialog is always a change to the computer,
+            // whose reverse is "back on, as it was" (Undo in the app), so none
+            // of the decision words belong in one.
+            for text in [&a.message, &a.description] {
+                let lower = text.to_lowercase();
+                for phrase in [
+                    "approve",
+                    "baseline",
+                    "mark as known",
+                    "marked as known",
+                    "mark as reviewed",
+                    "leave as it is",
+                    "take back",
+                    "taken back",
+                ] {
+                    assert!(!lower.contains(phrase), "{phrase} in {text}");
+                }
+            }
         }
         assert_eq!(
             all.len(),
