@@ -312,6 +312,15 @@ export function ReadyDetail({ item, readiness, brief = false, go }: { item: Read
         </>
       );
     case "hook":
+      if (!item.done && readiness.receipt_hook_unavailable) {
+        // Offered only where it can be made: say why instead of a button that fails.
+        return (
+          <>
+            {p("Every transaction already gets a receipt afterwards. With this hook your package manager would also show it here before anything is installed, but it cannot be turned on here.")}
+            <p className="m-0 max-w-[56ch] text-ink-muted">{readiness.receipt_hook_unavailable}</p>
+          </>
+        );
+      }
       return (
         <>
           {p(

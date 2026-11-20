@@ -417,7 +417,7 @@ export function CanariesView() {
   const rows = useMemo<Row[]>(() => (data ? data.canaries.map((c) => ({ ...c, touched: inWords(c.responses, data) })) : []), [data]);
   if (state.isPending) return <Skeleton shape="rows" />;
   if (state.isError) return <IncompleteNotice title="Canaries could not be listed" errors={[state.error.message]} />;
-  const { canaries, monitor, default_path, helper_installed } = state.data;
+  const { canaries, monitor, default_path, helper_installed, helper_unavailable } = state.data;
   const helper = monitor?.helper;
   const target = path ?? default_path;
   const browse = async () => {
@@ -522,13 +522,18 @@ export function CanariesView() {
           )}
           {helper_installed ? (
             <ActionDialog action={{ kind: "canary_helper", remove: true }} label="Turn off reader identification…" variant="quiet" describedBy="reader-password" />
-          ) : (
+          ) : helper_unavailable === null ? (
             <ActionDialog action={{ kind: "canary_helper", remove: false }} label="Turn on reader identification…" describedBy="reader-password" />
+          ) : null}
+          {helper_installed || helper_unavailable === null ? (
+            <span id="reader-password" className="inline-flex items-center gap-1 text-small text-ink-muted">
+              <KeyRound aria-hidden size={14} />
+              Asks for your password
+            </span>
+          ) : (
+            // Not offered where it cannot be made: the reason, not a button that fails.
+            <p className="m-0 max-w-[56ch] text-small text-ink-muted">Reader identification cannot be turned on here. {helper_unavailable}</p>
           )}
-          <span id="reader-password" className="inline-flex items-center gap-1 text-small text-ink-muted">
-            <KeyRound aria-hidden size={14} />
-            Asks for your password
-          </span>
         </div>
       </section>
 

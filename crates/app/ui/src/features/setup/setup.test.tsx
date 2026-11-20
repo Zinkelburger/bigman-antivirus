@@ -11,7 +11,8 @@ describe("Setup", () => {
     if (!lynis) throw new Error("Lynis row missing");
     await user.click(within(lynis).getByRole("button", { name: "Install…" }));
     const dialog = await screen.findByRole("dialog", { name: "Install optional tools" });
-    expect(await within(dialog).findByText(/pkexec dnf install -y lynis/)).toBeInTheDocument();
+    expect(await within(dialog).findByText(/dnf install -y lynis/)).toBeInTheDocument();
+    expect(within(dialog).getByText("org.bigman.admin.tool-install.lynis")).toBeInTheDocument();
   });
 
   it("connects Firefox without an ID, and Chrome only with a valid one", async () => {
@@ -27,6 +28,25 @@ describe("Setup", () => {
     await user.click(connect);
     const dialog = await screen.findByRole("dialog", { name: "Connect the browser extension" });
     expect(await within(dialog).findByText(/Firefox, and Chrome extension abcdefghijklmnopabcdefghijklmnop/)).toBeInTheDocument();
+  });
+});
+
+describe("Setup on a build without the Bigman package", () => {
+  it("says why the package-manager hook cannot be turned on instead of offering it", async () => {
+    renderWithDaemon(<SetupPage />, "incomplete");
+    const hook = (await screen.findByText("Package changes are shown before they run")).closest("li");
+    if (!hook) throw new Error("hook item missing");
+    expect(await within(hook).findByText(/needs the Bigman package for your distribution/)).toBeInTheDocument();
+    expect(within(hook).queryByRole("button", { name: "Turn on…" })).not.toBeInTheDocument();
+  });
+
+  it("offers the hook where the package is installed, through a preview of the root change", async () => {
+    const { user } = renderWithDaemon(<SetupPage />);
+    const hook = (await screen.findByText("Package changes are shown before they run")).closest("li");
+    if (!hook) throw new Error("hook item missing");
+    await user.click(await within(hook).findByRole("button", { name: "Turn on…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Preview package changes before they happen" });
+    expect(await within(dialog).findByText("org.bigman.admin.hook-install")).toBeInTheDocument();
   });
 });
 

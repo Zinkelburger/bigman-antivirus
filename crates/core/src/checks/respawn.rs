@@ -1181,6 +1181,10 @@ pub fn start_plan(store: &Store, report: &str) -> Result<(String, String, Option
         );
     }
     let unit = l.unit.clone().unwrap_or_default();
+    if l.service && !l.user_unit {
+        // A system service starts as root: an Apply runs it only as shown here.
+        crate::privileged::note_command(&start_command(&l)?);
+    }
     let summary = if l.service && !l.user_unit {
         format!(
             "Start {} again through the system's service manager, as {unit}. It is a system service, so your system asks for an administrator password first: polkit shows systemd's message \"Authentication is required to start '{unit}'.\" (action org.freedesktop.systemd1.manage-units). If no password dialog can be shown, or the password is not given, it does not start.",
@@ -1230,6 +1234,9 @@ pub fn start_again(store: &Store, report: &str) -> Result<String> {
         && std::env::var_os(crate::privileged::STAND_INS).is_none()
     {
         bail!("Unit tests start a system service only with stand-in programs");
+    }
+    if l.service && !l.user_unit {
+        crate::privileged::authorize_command(&command)?;
     }
     let mut c = Command::new(&command[0]);
     c.args(&command[1..]).stdin(Stdio::null());

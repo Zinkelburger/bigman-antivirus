@@ -411,7 +411,13 @@ sys.exit(1 if detected else 0)
         plan = value({'type': 'preview', 'action': action}, 'plan')
         assert plan['verb'] == 'Turn off' and plan['details'] == f'{htools}/systemctl disable --now sshd.service', plan
         assert 'Polkit asks for your password' in plan['summary'] and hardening_fakes.pkexec_calls(htools) == []
-        done = value({'type': 'apply', 'action': action}, 'done')
+        # A change made as root is applied only as a preview showed it: the
+        # preview's fingerprint goes back with the apply, and without it nothing runs.
+        assert plan['fingerprint'], plan
+        bare = ask({'type': 'apply', 'action': action})
+        assert bare['type'] == 'error' and 'only as it was previewed' in bare['value']['message'], bare
+        assert hardening_fakes.pkexec_calls(htools) == []
+        done = value({'type': 'apply', 'action': action, 'fingerprint': plan['fingerprint']}, 'done')
         assert 'new setting is in place' in done['message'], done
         assert hardening_fakes.pkexec_calls(htools) == [['systemctl', 'disable', '--now', 'sshd.service']]
         assert done['undo'] == {'kind': 'undo_hardening', 'id': 'harden.sshd'}
@@ -421,7 +427,7 @@ sys.exit(1 if detected else 0)
         assert 'harden.sshd' not in {s['id'] for s in after['suggestions']}
         undo_plan = value({'type': 'preview', 'action': done['undo']}, 'plan')
         assert undo_plan['details'] == f'{htools}/systemctl enable --now sshd.service', undo_plan
-        value({'type': 'apply', 'action': done['undo']}, 'done')
+        value({'type': 'apply', 'action': done['undo'], 'fingerprint': undo_plan['fingerprint']}, 'done')
         assert hardening_fakes.unit(htools, 'sshd.service')['active'] == 'active'
         assert value({'type': 'hardening'}, 'hardening')['applied'] == []
         assert sshd_item in open_items(), 'undoing the change reopens it'
@@ -453,7 +459,7 @@ sys.exit(1 if detected else 0)
         assert ask({'type': 'preview', 'action': stale})['type'] == 'error'
         assert ask({'type': 'apply', 'action': stale})['type'] == 'error'
         assert len(hardening_fakes.pkexec_calls(htools)) == 2
-        print('PASS: hardening review, open items for suggestions, previewed admin change through pkexec closing its item, check after, undo reopening it, leave as it is closing one, the closing record, and refusal over the daemon socket')
+        print('PASS: hardening review, open items for suggestions, an admin apply without its preview refused, previewed admin change through pkexec closing its item, check after, undo reopening it, leave as it is closing one, the closing record, and refusal over the daemon socket')
     finally:
         daemon.terminate()
         daemon.wait(timeout=10)
@@ -486,7 +492,14 @@ sys.exit(1 if detected else 0)
         assert facts['Command line'].startswith(prefix), facts
         assert plan['details'] == f'{etools}/systemctl disable --now sshd.service', plan
         assert 'administrator helper' in plan['summary'] and hardening_fakes.pkexec_calls(etools) == []
-        done = value({'type': 'apply', 'action': action}, 'done')
+        # The system changes between the preview and the apply (another SSH unit
+        # comes on): the steps would differ from those shown, so nothing runs.
+        hardening_fakes.set_unit(etools, 'sshd.socket', {'load': 'loaded', 'enabled': 'enabled', 'active': 'inactive'})
+        stale_apply = ask({'type': 'apply', 'action': action, 'fingerprint': plan['fingerprint']})
+        assert stale_apply['type'] == 'error' and 'changed since the change was previewed' in stale_apply['value']['message'], stale_apply
+        assert hardening_fakes.pkexec_calls(etools) == []
+        hardening_fakes.drop_unit(etools, 'sshd.socket')
+        done = value({'type': 'apply', 'action': action, 'fingerprint': plan['fingerprint']}, 'done')
         assert 'new setting is in place' in done['message'], done
         # One pkexec call, of the entry point with the digest the preview showed.
         assert hardening_fakes.pkexec_calls(etools) == [['bigman-admin', 'service-off.sshd', '--expect=' + facts['Command line'][len(prefix):]]]
@@ -494,15 +507,16 @@ sys.exit(1 if detected else 0)
         undo = value({'type': 'preview', 'action': done['undo']}, 'plan')
         ufacts = {f['label']: f['value'] for f in undo['facts']}
         assert ufacts['Polkit action'] == 'org.bigman.admin.service-on.sshd' and undo['details'] == f'{etools}/systemctl enable --now sshd.service', undo
-        value({'type': 'apply', 'action': done['undo']}, 'done')
+        value({'type': 'apply', 'action': done['undo'], 'fingerprint': undo['fingerprint']}, 'done')
         assert hardening_fakes.unit(etools, 'sshd.service')['active'] == 'active'
         assert hardening_fakes.pkexec_calls(etools)[-1][:4] == ['bigman-admin', 'service-on.sshd', '--enable', 'sshd.service']
         # A dismissed dialog changes nothing.
         (etools / 'deny-pkexec').touch()
-        refused = ask({'type': 'apply', 'action': action})
+        again = value({'type': 'preview', 'action': action}, 'plan')
+        refused = ask({'type': 'apply', 'action': action, 'fingerprint': again['fingerprint']})
         assert refused['type'] == 'error' and 'Administrator approval was not given' in refused['value']['message'], refused
         assert hardening_fakes.unit(etools, 'sshd.service')['active'] == 'active'
-        print('PASS: hardening through the administrator entry point: preview from its --explain with the polkit action and message, the run with the previewed digest, its undo, and a dismissed dialog')
+        print('PASS: hardening through the administrator entry point: preview from its --explain with the polkit action and message, a change between preview and apply refused, the run with the previewed digest, its undo, and a dismissed dialog')
     finally:
         daemon.terminate()
         daemon.wait(timeout=10)

@@ -60,7 +60,13 @@ fn set_export(daemon: &Daemon, settings: ExportSettings) -> Option<Action> {
     ) else {
         panic!("no plan")
     };
-    match ask(daemon, Request::Apply { action }) {
+    match ask(
+        daemon,
+        Request::Apply {
+            action,
+            fingerprint: None,
+        },
+    ) {
         Response::Done(done) => done.undo,
         other => panic!("{other:?}"),
     }

@@ -112,7 +112,13 @@ fn apply_export(daemon: &Daemon, settings: ExportSettings) -> Result<Response, S
             action: action.clone(),
         },
     )?;
-    ask(daemon, Request::Apply { action })
+    ask(
+        daemon,
+        Request::Apply {
+            action,
+            fingerprint: None,
+        },
+    )
 }
 
 fn pass(daemon: &Daemon) {

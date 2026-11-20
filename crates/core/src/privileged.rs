@@ -30,6 +30,8 @@ use bigman_admin::{
     Outcome, Report, PACKAGED_PATH, POLICY_PATH,
 };
 use std::{
+    cell::RefCell,
+    collections::BTreeMap,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -54,6 +56,86 @@ pub fn system_program(name: &str) -> Result<PathBuf> {
             anyhow::Error::msg(e)
         }
     })
+}
+
+/// What reaches root, keyed by what is run (an entry-point operation's
+/// arguments, or a command started as root another way, such as a system
+/// service through systemctl), each with the fingerprint of its steps.
+pub type Intents = BTreeMap<Vec<String>, String>;
+
+thread_local! {
+    /// While a preview is being worked out: what it showed would reach root.
+    static RECORDING: RefCell<Option<Intents>> = const { RefCell::new(None) };
+    /// While an Apply runs: what the preview the person saw would run as root.
+    static PREVIEWED: RefCell<Option<Intents>> = const { RefCell::new(None) };
+}
+
+/// Refused when what would run as root now differs from the preview.
+pub const CHANGED: &str =
+    "The system changed since the change was previewed, so nothing was changed. Preview it again.";
+/// Refused when a change would reach root without a preview behind it.
+pub const PREVIEW_FIRST: &str = "This change is made as root, so Bigman makes it only as it was previewed. Preview it first, then apply that preview.";
+
+/// Runs `f` (working out a preview) and returns what it showed would reach
+/// root: each operation whose preview was rendered (`Explained::shown`) and
+/// each command noted with `note_command`. Explanations used only to decide
+/// what to offer are not counted.
+pub fn recording<T>(f: impl FnOnce() -> T) -> (T, Intents) {
+    let outer = RECORDING.with(|r| r.replace(Some(Intents::new())));
+    let out = f();
+    let got = RECORDING.with(|r| r.replace(outer)).unwrap_or_default();
+    // A preview worked out inside another still counts for the outer one.
+    RECORDING.with(|r| {
+        if let Some(o) = r.borrow_mut().as_mut() {
+            o.extend(got.clone());
+        }
+    });
+    (out, got)
+}
+
+/// Runs `f` (applying a change) allowing root to run only what `intents`, the
+/// preview the person saw, said it would: anything else, or the same with
+/// other steps, is refused (`authorize`).
+pub fn previewed<T>(intents: Intents, f: impl FnOnce() -> T) -> T {
+    let outer = PREVIEWED.with(|p| p.replace(Some(intents)));
+    let out = f();
+    PREVIEWED.with(|p| p.replace(outer));
+    out
+}
+
+fn note(key: Vec<String>, digest: &str) {
+    RECORDING.with(|r| {
+        if let Some(map) = r.borrow_mut().as_mut() {
+            map.insert(key, digest.to_string());
+        }
+    });
+}
+
+/// Whether `key` may reach root now with steps whose fingerprint is `digest`:
+/// only inside `previewed`, and only as the preview showed it.
+fn authorize(key: &[String], digest: &str) -> Result<()> {
+    PREVIEWED.with(|p| match p.borrow().as_ref() {
+        None => bail!(PREVIEW_FIRST),
+        Some(map) => match map.get(key) {
+            Some(d) if d == digest => Ok(()),
+            Some(_) => bail!(CHANGED),
+            None => bail!("{CHANGED} (The preview did not include {}.)", show(key)),
+        },
+    })
+}
+
+/// A command started as root by another route than the entry point (a system
+/// service through systemctl): noted while a preview is worked out, and
+/// checked against it before it runs.
+pub fn note_command(command: &[String]) {
+    note(
+        command.to_vec(),
+        &crate::store::digest(show(command).as_bytes()),
+    );
+}
+
+pub fn authorize_command(command: &[String]) -> Result<()> {
+    authorize(command, &crate::store::digest(show(command).as_bytes()))
 }
 
 /// The administrator entry point, when it can be used: the packaged program
@@ -150,6 +232,23 @@ pub fn explain(op: &Op) -> Result<Explained> {
     })
 }
 
+/// Why `op` cannot be made on this computer as it is installed, when it
+/// cannot: the operation's own reason (the Bigman package is missing, no
+/// package manager it knows), or that it takes several steps as root and there
+/// is no administrator helper. None when a preview would offer it, or when
+/// there is simply nothing to change. Worked out here, without asking the
+/// helper, so views can say why instead of offering a button that fails.
+pub fn unavailable(op: &Op) -> Option<String> {
+    let report = bigman_admin::explain(op, &RealSystem::for_you());
+    if report.outcome != Outcome::Explained {
+        let why = report.error.unwrap_or_default();
+        return (!why.is_empty() && !why.starts_with("Nothing to change")).then_some(why);
+    }
+    (entry_point().is_none() && report.steps.len() > 1).then(|| {
+        "It takes several steps as root, which Bigman makes only through its administrator helper; the helper comes with the Bigman package for your distribution (.deb, .rpm or the Arch package).".to_string()
+    })
+}
+
 /// What polkit puts in its dialog for pkexec's default action: the command
 /// line, cut to its first 38 and last 37 characters when it is longer than
 /// 80 (polkit's pkexec.c, `cmdline_short`).
@@ -177,7 +276,12 @@ pub struct Shown {
 }
 
 impl Explained {
+    /// What a preview shows. Working it out inside `recording` notes the
+    /// operation and its steps as shown, which is all an Apply may then run.
     pub fn shown(&self) -> Result<Shown> {
+        if !matches!(self.via, Via::Refused { .. }) {
+            note(self.op.argv(), &self.report.digest);
+        }
         let details = render(&self.report.steps);
         Ok(match &self.via {
             Via::EntryPoint { command } => {
@@ -226,6 +330,10 @@ pub fn run(op: &Op, stop: &Cancel) -> Result<Report> {
         bail!("Unit tests make root changes only with stand-in programs");
     }
     let explained = explain(op)?;
+    // What runs now must be what the person was shown: the same operation
+    // with the same steps. The entry point then refuses on its own if they
+    // change again before it runs (--expect).
+    authorize(&op.argv(), &explained.report.digest)?;
     let command = match &explained.via {
         Via::EntryPoint { command } | Via::Command { command } => command.clone(),
         Via::Refused { why } => bail!("{why}"),
@@ -289,6 +397,52 @@ pub fn show(argv: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn root_runs_only_what_a_preview_showed_with_the_same_steps() {
+        let op = vec!["service-off.sshd".to_string()];
+        let e = authorize(&op, "aa").unwrap_err().to_string();
+        assert_eq!(
+            e, PREVIEW_FIRST,
+            "nothing reaches root outside an Apply of a preview"
+        );
+        let ((), shown) = recording(|| note(op.clone(), "aa"));
+        assert_eq!(shown.get(&op).map(String::as_str), Some("aa"));
+        previewed(shown.clone(), || {
+            authorize(&op, "aa").unwrap();
+            assert_eq!(
+                authorize(&op, "bb").unwrap_err().to_string(),
+                CHANGED,
+                "same operation, other steps"
+            );
+            let other = vec!["firewall-off.firewalld".to_string()];
+            assert!(
+                authorize(&other, "aa")
+                    .unwrap_err()
+                    .to_string()
+                    .starts_with(CHANGED),
+                "not in the preview"
+            );
+        });
+        assert_eq!(
+            authorize(&op, "aa").unwrap_err().to_string(),
+            PREVIEW_FIRST,
+            "only while that Apply runs"
+        );
+        // Explaining without rendering a preview records nothing.
+        let ((), none) = recording(|| ());
+        assert!(none.is_empty());
+        // A system service started as root is checked the same way.
+        let start = vec![
+            "/usr/bin/systemctl".to_string(),
+            "start".into(),
+            "--".into(),
+            "x.service".into(),
+        ];
+        let ((), noted) = recording(|| note_command(&start));
+        previewed(noted, || authorize_command(&start).unwrap());
+        assert!(authorize_command(&start).is_err());
+    }
 
     #[test]
     fn programs_for_root_come_from_system_directories_by_full_path() {

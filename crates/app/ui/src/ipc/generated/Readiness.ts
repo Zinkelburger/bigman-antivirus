@@ -38,7 +38,18 @@ monitor: boolean,
 /**
  * The package-manager hook that previews receipts is installed.
  */
-receipt_hook: boolean, tools: Array<ToolGroup>, 
+receipt_hook: boolean, 
+/**
+ * Why the hook cannot be turned on here, while it is off and cannot (it
+ * needs the Bigman package, or no package manager it knows is installed).
+ */
+receipt_hook_unavailable: string | null, 
+/**
+ * Bigman's administrator helper (the packaged bigman-admin and its polkit
+ * policy) is installed, so changes made as root say in the password
+ * dialog what they change and may take several steps.
+ */
+admin_helper: boolean, tools: Array<ToolGroup>, 
 /**
  * Every source and export sink, with whether it can read or send.
  */

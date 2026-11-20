@@ -261,7 +261,13 @@ fn a_hardening_suggestion_closes_with_leave_as_it_is_and_reopens_when_suggested_
         ("harden:sshd", Verb::LeaveAsIs)
     );
 
-    let apply = |action: Action| match daemon.handle(Request::Apply { action }, &runner::cancel()) {
+    let apply = |action: Action| match daemon.handle(
+        Request::Apply {
+            action,
+            fingerprint: None,
+        },
+        &runner::cancel(),
+    ) {
         Response::Done(_) => {}
         other => panic!("apply: {other:?}"),
     };
@@ -361,7 +367,13 @@ fn approving_a_skill_closes_its_entries_and_taking_the_approval_back_reopens_the
     });
     daemon.timeline.run_source(&mut source, &daemon.store, 100);
     assert_eq!(attention(&daemon).open, 1);
-    let apply = |action: Action| match daemon.handle(Request::Apply { action }, &runner::cancel()) {
+    let apply = |action: Action| match daemon.handle(
+        Request::Apply {
+            action,
+            fingerprint: None,
+        },
+        &runner::cancel(),
+    ) {
         Response::Done(_) => {}
         other => panic!("apply: {other:?}"),
     };

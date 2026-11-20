@@ -423,6 +423,7 @@ pub fn plan(
             facts: vec![],
             note: None,
             details_label: None,
+            fingerprint: None,
         });
     }
     if !new.enabled() {
@@ -439,6 +440,7 @@ pub fn plan(
             facts: vec![],
             note: None,
             details_label: None,
+            fingerprint: None,
         });
     }
     let starting = !current.enabled();
@@ -530,6 +532,7 @@ pub fn plan(
             "Sending starts with the next entry; earlier Activity is not sent.".to_string()
         }),
         details_label,
+        fingerprint: None,
     })
 }
 

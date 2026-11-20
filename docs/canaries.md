@@ -72,9 +72,9 @@ Choose carefully what locks you out: a backup tool, a file synchronizer or an ap
 inotify reports that a file was read, not who read it, and only root may ask the kernel which process did (fanotify). Reader identification is a small root service, `bigman-canary-helper`, turned on from **Protect → Canaries → Turn on reader identification…** or:
 
 ```sh
-bigman canary helper            # preview the exact root commands and unit
-bigman canary helper --apply    # turn on through polkit
-bigman canary helper --remove --apply
+bigman canary helper            # preview the exact root commands and unit, and its fingerprint
+bigman canary helper --apply --expect=FINGERPRINT    # turn on through polkit, exactly as previewed
+bigman canary helper --remove --apply --expect=FINGERPRINT
 ```
 
 It needs Bigman installed system-wide. The .deb, .rpm and Arch packages install `/usr/bin/bigman-canary-helper` and its unit, `/usr/lib/systemd/system/bigman-canary-helper.service`, disabled; turning reader identification on is one command, `pkexec /usr/bin/systemctl enable --now bigman-canary-helper.service`. For a system-wide install that is not a package (`sudo ./install.sh /usr/local`), Bigman writes the same unit to `/etc/systemd/system` with `ExecStart` naming the helper next to `bigman`. Either way root runs the program where it is, with nothing copied, and only when no account but root could have replaced it: the program and every folder above it must be owned by root and not writable by others. A helper in a folder you own, such as `~/.local/bin` where `./install.sh` puts it by default, is refused with that reason, because any program running as you could swap it before an administrator approves the prompt.

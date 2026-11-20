@@ -530,12 +530,17 @@ impl Daemon {
                 } => Response::Plan(Box::new(self.export_plan(&settings)?)),
                 Request::Apply {
                     action: actions::Action::Export { settings },
+                    ..
                 } => Response::Done(Box::new(self.apply_export(&settings)?)),
                 Request::Preview { action } => {
                     Response::Plan(Box::new(actions::preview(&action, store)?))
                 }
-                Request::Apply { action } => {
-                    let outcome = actions::apply(&action, store, stop)?;
+                Request::Apply {
+                    action,
+                    fingerprint,
+                } => {
+                    let outcome =
+                        actions::apply_previewed(&action, store, stop, fingerprint.as_deref())?;
                     attention::after_action(self, &action);
                     Response::Done(Box::new(outcome))
                 }
@@ -625,6 +630,7 @@ impl Daemon {
             check("signatures", periodic("signatures"), period("signatures")),
         ];
         let tools = setup::tool_groups();
+        let hook_on = bigman_core::checks::hooks::installed().is_some();
         Readiness {
             checked_at: now(),
             services: setup::services_installed(),
@@ -633,7 +639,15 @@ impl Daemon {
             baseline: changes::baseline_at(&self.store),
             monitor_expected: canary::setup::expected(&self.store),
             monitor: canary::setup::health(&self.store).is_some(),
-            receipt_hook: bigman_core::checks::hooks::installed().is_some(),
+            receipt_hook: hook_on,
+            receipt_hook_unavailable: (!hook_on)
+                .then(|| {
+                    bigman_core::privileged::unavailable(&bigman_core::checks::hooks::operation(
+                        false,
+                    ))
+                })
+                .flatten(),
+            admin_helper: bigman_core::privileged::entry_point().is_some(),
             tools,
             sources,
             checks,

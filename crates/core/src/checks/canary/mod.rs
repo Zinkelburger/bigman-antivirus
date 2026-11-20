@@ -77,6 +77,9 @@ pub struct CanaryState {
     pub default_path: PathBuf,
     /// The root helper's system unit is installed.
     pub helper_installed: bool,
+    /// Why reader identification cannot be turned on here, while it is off and
+    /// cannot (it needs the Bigman package, which installs the helper).
+    pub helper_unavailable: Option<String>,
     /// Why "lock your account" cannot work here, when it cannot.
     pub lock_unavailable: Option<String>,
     /// What locking this account costs here beyond what the choice says, when
@@ -93,6 +96,9 @@ pub fn state(store: &Store) -> Result<CanaryState> {
         monitor: setup::health(store),
         default_path: setup::default_path(),
         helper_installed: helper::installed(),
+        helper_unavailable: (!helper::installed())
+            .then(|| crate::privileged::unavailable(&bigman_admin::ops::Op::HelperOn))
+            .flatten(),
         lock_unavailable: lock_unavailable(Path::new("/etc/passwd"), unsafe { libc::getuid() }),
         lock_warning: lock_warning_here(),
         lock_allowed: helper::lock_allowed(),

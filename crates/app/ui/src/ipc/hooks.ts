@@ -189,9 +189,15 @@ export function usePreview(action: Action, enabled: boolean) {
 export function useAction() {
   const refresh = useRefreshAll();
   return {
-    apply: async (action: Action) => {
+    /** What an action would change now, fetched once (an Undo's own preview). */
+    preview: (action: Action) => call({ type: "preview", action }, "plan"),
+    /**
+     * `fingerprint` is the preview's, for a change made as root: the daemon
+     * refuses one that no longer matches what is about to run.
+     */
+    apply: async (action: Action, fingerprint?: string) => {
       try {
-        return await call({ type: "apply", action }, "done");
+        return await call(fingerprint === undefined ? { type: "apply", action } : { type: "apply", action, fingerprint }, "done");
       } finally {
         void refresh();
       }

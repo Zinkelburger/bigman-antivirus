@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Hermetic CLI workflows. Uses synthetic files; never installs tools/services."""
 import json
+import re
 import os
 from pathlib import Path
 import shutil
@@ -203,21 +204,36 @@ if sys.argv[1] == 'start': sys.exit(7)
     assert 'systemctl disable --now sshd.service' in preview and 'Polkit asks for your password' in preview, preview
     assert hardening_fakes.pkexec_calls(htools) == [] and hardening_fakes.unit(htools, 'sshd.service')['enabled'] == 'enabled'
 
+    # A change made as root runs only as a preview showed it: the preview prints
+    # the fingerprint to pass. Without it, the preview is shown again and nothing runs.
+    def expect_of(text):
+        return '--expect=' + re.search(r'--expect=([0-9a-f]+)', text).group(1)
+    shown = expect_of(preview)
+    without = run('harden', 'harden.sshd', '--apply', codes=(1, 2), raw=True, custom_env=henv)
+    assert 'only as it was previewed' in without.stderr.decode() and expect_of(without.stderr.decode()) == shown, without
+    assert 'systemctl disable --now sshd.service' in without.stdout.decode()
+    # Something else changes the system between the preview and the apply: refused, nothing runs.
+    hardening_fakes.set_unit(htools, 'sshd.socket', {'load': 'loaded', 'enabled': 'enabled', 'active': 'inactive'})
+    assert 'changed since the change was previewed' in refused('harden.sshd', '--apply', shown)
+    hardening_fakes.drop_unit(htools, 'sshd.socket')
+    assert hardening_fakes.pkexec_calls(htools) == []
+
     # A dismissed password dialog changes nothing and records no undo.
     (htools / 'deny-pkexec').touch()
-    assert 'Administrator approval was not given' in refused('harden.sshd', '--apply')
+    assert 'Administrator approval was not given' in refused('harden.sshd', '--apply', shown)
     (htools / 'deny-pkexec').unlink()
     assert hardening_fakes.unit(htools, 'sshd.service')['active'] == 'active'
     assert json.loads(harden(codes=(1, 2)))['applied'] == []
 
     # Applied through one pkexec call, checked again, and undone the same way.
-    assert 'new setting is in place' in harden('harden.sshd', '--apply')
+    assert 'new setting is in place' in harden('harden.sshd', '--apply', shown)
     assert hardening_fakes.pkexec_calls(htools)[-1] == ['systemctl', 'disable', '--now', 'sshd.service']
     assert hardening_fakes.unit(htools, 'sshd.service') == {'load': 'loaded', 'enabled': 'disabled', 'active': 'inactive'}
     after = json.loads(harden(codes=(1, 2)))
     assert 'harden.sshd' not in {s['id'] for s in after['suggestions']}
     assert [a['id'] for a in after['applied']] == ['harden.sshd'] and 'enable --now sshd.service' in after['applied'][0]['undo']
-    assert 'Put back' in harden('harden.sshd', '--undo')
+    undo_shown = expect_of(refused('harden.sshd', '--undo'))
+    assert 'Put back' in harden('harden.sshd', '--undo', undo_shown)
     assert hardening_fakes.pkexec_calls(htools)[-1] == ['systemctl', 'enable', '--now', 'sshd.service']
     assert hardening_fakes.unit(htools, 'sshd.service')['active'] == 'active'
 

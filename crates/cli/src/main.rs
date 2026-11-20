@@ -50,6 +50,10 @@ enum Commands {
         /// Suggest a kept change again.
         #[arg(long, requires = "id")]
         suggest_again: bool,
+        /// With --apply (or --undo): the fingerprint the preview printed. A
+        /// change made as root is made only as that preview showed it.
+        #[arg(long, value_name = "FINGERPRINT")]
+        expect: Option<String>,
     },
     Inspect {
         target: String,
@@ -123,6 +127,10 @@ enum Commands {
         /// Start a program stopped earlier again: the Stop and watch report's ID.
         #[arg(long, value_name = "REPORT_ID", conflicts_with = "pid")]
         again: Option<String>,
+        /// With --apply (or --undo): the fingerprint the preview printed. A
+        /// change made as root is made only as that preview showed it.
+        #[arg(long, value_name = "FINGERPRINT")]
+        expect: Option<String>,
     },
     /// Open a shell in a disposable Podman container that holds a copy of a folder
     /// or file and nothing else from this computer. The container and the copy are
@@ -210,6 +218,10 @@ enum Commands {
         tool: String,
         #[arg(long)]
         apply: bool,
+        /// With --apply (or --undo): the fingerprint the preview printed. A
+        /// change made as root is made only as that preview showed it.
+        #[arg(long, value_name = "FINGERPRINT")]
+        expect: Option<String>,
     },
     Services {
         #[arg(long)]
@@ -363,6 +375,10 @@ enum CanaryCommands {
         apply: bool,
         #[arg(long)]
         remove: bool,
+        /// With --apply (or --undo): the fingerprint the preview printed. A
+        /// change made as root is made only as that preview showed it.
+        #[arg(long, value_name = "FINGERPRINT")]
+        expect: Option<String>,
     },
     /// Start monitoring existing tokens without creating another file.
     Start {
@@ -472,6 +488,47 @@ fn programs_text(list: &[bigman_core::checks::respawn::Program]) -> String {
     out
 }
 
+/// After a preview of a change made as root: how to make exactly that change.
+fn print_expect(p: &bigman_core::actions::ActionPlan) {
+    if let Some(f) = &p.fingerprint {
+        println!("\nThis is made as root, only as shown here: run the same command with --apply --expect={f}");
+    }
+}
+
+/// Applies `action` as the preview whose fingerprint `expect` is. A change made
+/// as root and asked for without one is not made: its preview is printed with
+/// the fingerprint to pass, so what runs is always what was read.
+fn apply_as_previewed(
+    action: &bigman_core::actions::Action,
+    store: &Store,
+    stop: &bigman_core::runner::Cancel,
+    expect: Option<&str>,
+) -> Result<bigman_core::actions::ActionOutcome> {
+    use bigman_core::{actions, privileged::PREVIEW_FIRST};
+    match actions::apply_previewed(action, store, stop, expect) {
+        Err(e) if expect.is_none() && e.to_string() == PREVIEW_FIRST => {
+            let p = actions::preview(action, store)?;
+            println!("{}\n\n{}", p.title, p.summary);
+            if !p.facts.is_empty() {
+                println!();
+            }
+            for f in &p.facts {
+                println!("{}: {}", f.label, f.value);
+            }
+            println!(
+                "\n{}:\n{}",
+                p.details_label.as_deref().unwrap_or("Exactly what changes"),
+                p.details
+            );
+            bail!(
+                "{PREVIEW_FIRST}\nTo make exactly the change above, run the same command again with --expect={}",
+                p.fingerprint.unwrap_or_default()
+            )
+        }
+        other => other,
+    }
+}
+
 fn run() -> Result<()> {
     // A browser starting the native host passes its own arguments, not a CLI subcommand.
     let native = setup::started_as_native_host(&std::env::args().skip(1).collect::<Vec<_>>());
@@ -531,6 +588,7 @@ fn run() -> Result<()> {
             undo,
             keep,
             suggest_again,
+            expect,
         }) => {
             let action = id.map(|id| {
                 if undo {
@@ -553,7 +611,7 @@ fn run() -> Result<()> {
                     None
                 }
                 Some(action) if apply || undo || keep || suggest_again => {
-                    let done = bigman_core::actions::apply(&action, &store, &stop)?;
+                    let done = apply_as_previewed(&action, &store, &stop, expect.as_deref())?;
                     println!("{}", done.message);
                     tell_daemon();
                     None
@@ -575,10 +633,11 @@ fn run() -> Result<()> {
                         p.details_label.as_deref().unwrap_or("Exactly what changes"),
                         p.details
                     );
-                    if let Some(u) = p.undo {
+                    if let Some(u) = &p.undo {
                         println!("\nTo undo: {u}");
                     }
                     println!("\nNothing has changed. Run again with --apply to make this change.");
+                    print_expect(&p);
                     None
                 }
             }
@@ -706,7 +765,12 @@ fn run() -> Result<()> {
                 Some(r)
             }
         },
-        Some(Commands::StopWatch { pid, apply, again }) => {
+        Some(Commands::StopWatch {
+            pid,
+            apply,
+            again,
+            expect,
+        }) => {
             use bigman_core::{actions::Action, checks::respawn};
             let action = match (pid, again) {
                 (Some(pid), _) => {
@@ -750,7 +814,7 @@ fn run() -> Result<()> {
                         }
                         Some(report)
                     } else {
-                        let done = bigman_core::actions::apply(&action, &store, &stop)?;
+                        let done = apply_as_previewed(&action, &store, &stop, expect.as_deref())?;
                         eprintln!("{}", done.message);
                         None
                     }
@@ -773,6 +837,7 @@ fn run() -> Result<()> {
                         p.details
                     );
                     println!("\nNothing has happened yet. Run again with --apply to do this.");
+                    print_expect(&p);
                     None
                 }
             }
@@ -860,12 +925,16 @@ fn run() -> Result<()> {
                 }
                 None
             }
-            CanaryCommands::Helper { apply, remove } => {
+            CanaryCommands::Helper {
+                apply,
+                remove,
+                expect,
+            } => {
                 let action = bigman_core::actions::Action::CanaryHelper { remove };
                 if apply {
                     println!(
                         "{}",
-                        bigman_core::actions::apply(&action, &store, &stop)?.message
+                        apply_as_previewed(&action, &store, &stop, expect.as_deref())?.message
                     );
                 } else {
                     let p = bigman_core::actions::preview(&action, &store)?;
@@ -881,6 +950,7 @@ fn run() -> Result<()> {
                         p.details
                     );
                     println!("\nNothing has changed. Run again with --apply to make this change.");
+                    print_expect(&p);
                 }
                 None
             }
@@ -945,8 +1015,28 @@ fn run() -> Result<()> {
         Some(Commands::Yara { rules, target }) => {
             Some(integrations::yara(&store, &rules, &target, &stop)?)
         }
-        Some(Commands::Setup { tool, apply }) => {
-            println!("{}", setup::install_tool(&tool, apply, &stop)?);
+        Some(Commands::Setup {
+            tool,
+            apply,
+            expect,
+        }) => {
+            let action = bigman_core::actions::Action::InstallTool { tool };
+            if apply {
+                let done = apply_as_previewed(&action, &store, &stop, expect.as_deref())?;
+                println!("{}", done.message);
+            } else {
+                let p = bigman_core::actions::preview(&action, &store)?;
+                println!("{}\n\n{}\n", p.title, p.summary);
+                for f in &p.facts {
+                    println!("{}: {}", f.label, f.value);
+                }
+                println!(
+                    "\n{}:\n{}",
+                    p.details_label.as_deref().unwrap_or("Exactly what changes"),
+                    p.details
+                );
+                print_expect(&p);
+            }
             None
         }
         Some(Commands::Services { apply, remove }) => {
@@ -1288,7 +1378,10 @@ fn export_command(command: ExportCommands, json: bool) -> Result<()> {
             }
             let action = bigman_core::actions::Action::Export { settings: s };
             if apply {
-                let ipc::Response::Done(done) = daemon_request(ipc::Request::Apply { action })?
+                let ipc::Response::Done(done) = daemon_request(ipc::Request::Apply {
+                    action,
+                    fingerprint: None,
+                })?
                 else {
                     bail!("Unexpected daemon response");
                 };
@@ -1319,6 +1412,7 @@ fn export_command(command: ExportCommands, json: bool) -> Result<()> {
                     println!("\nTo undo: {u}");
                 }
                 println!("\nNothing has changed. Run again with --apply to make this change.");
+                print_expect(&p);
             }
         }
     }

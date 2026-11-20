@@ -386,6 +386,8 @@ class MockDaemon {
       monitor_expected: this.canaries.length > 0,
       monitor: this.monitor,
       receipt_hook: this.hook,
+      receipt_hook_unavailable: this.personal && !this.hook ? HOOK_NEEDS_PACKAGE : null,
+      admin_helper: !this.personal,
       tools: this.toolGroups(),
       sources,
       checks: [
@@ -413,7 +415,39 @@ class MockDaemon {
     return this.save(make());
   }
 
+  /**
+   * `?scenario=incomplete` is a build from source: no administrator helper, so
+   * the hook and reader identification, which need the package, are refused
+   * and say why, as bigmand does (privileged::unavailable).
+   */
+  get personal(): boolean {
+    return this.scenario === "incomplete";
+  }
+
+  /** A change made as root, as bigmand previews it: who asks, the prompt, the action and the command, with the fingerprint Apply must return. */
   plan(action: Action): ActionPlan {
+    const base = this.planOf(action);
+    const root = rootAction(action, base);
+    if (root === null) return base;
+    if (this.personal && (root.op === "hook-install" || root.op === "helper-on")) {
+      throw new Error(root.op === "hook-install" ? HOOK_NEEDS_PACKAGE : HELPER_NEEDS_PACKAGE);
+    }
+    const helper = !this.personal;
+    const command = helper ? `/usr/bin/pkexec /usr/libexec/bigman/bigman-admin ${root.op} --expect=${fingerprintOf(action).slice(0, 16)}` : `/usr/bin/pkexec ${base.details.split("\n")[0] ?? ""}`;
+    return {
+      ...base,
+      summary: `${base.summary.split("\n\n")[0] ?? base.summary}\n\n${helper ? "Polkit asks for an administrator password with the message below, then Bigman's administrator helper makes the change as root." : "Polkit asks for your password, then this command runs as administrator."}`,
+      facts: [
+        { label: "Password prompt", value: helper ? root.message : `Authentication is needed to run \`${command.replace("/usr/bin/pkexec ", "")}' as the super user` },
+        { label: "Polkit action", value: helper ? `org.bigman.admin.${root.op}` : "org.freedesktop.policykit.exec" },
+        { label: "Command line", value: command },
+      ],
+      details_label: helper ? "What the helper runs as root" : "The command run as administrator",
+      fingerprint: fingerprintOf(action),
+    };
+  }
+
+  planOf(action: Action): ActionPlan {
     const plan = (title: string, verb: string, summary: string, details: string, undo: string | null = null, careful = false): ActionPlan => ({ title, verb, summary, details, undo, careful, facts: [], note: null, details_label: null });
     switch (action.kind) {
       case "export": return exportPlan(this.effectiveExport(), action.settings);
@@ -791,7 +825,7 @@ class MockDaemon {
         return { type: "skill_items", value: found };
       }
       case "quarantined": return { type: "quarantined", value: this.quarantine };
-      case "canaries": return { type: "canaries", value: { canaries: this.canaries, monitor: this.monitor ? { updated: now() - 2, pid: 4121, watched: this.canaries.length, configured: this.canaries.length, errors: [], watched_ids: this.canaries.map((c) => c.id), helper: { connected: this.helperInstalled, watched_ids: this.helperInstalled ? this.canaries.map((c) => c.id) : [], errors: [] } } : null, default_path: "/home/sam/Documents/backup-access.env", helper_installed: this.helperInstalled, lock_unavailable: null, lock_warning: this.helperInstalled ? "You are this computer's only administrator. Unless root has a password of its own, unlocking the account then means starting the computer from a rescue system." : null, lock_allowed: this.lockAllowed } };
+      case "canaries": return { type: "canaries", value: { canaries: this.canaries, monitor: this.monitor ? { updated: now() - 2, pid: 4121, watched: this.canaries.length, configured: this.canaries.length, errors: [], watched_ids: this.canaries.map((c) => c.id), helper: { connected: this.helperInstalled, watched_ids: this.helperInstalled ? this.canaries.map((c) => c.id) : [], errors: [] } } : null, default_path: "/home/sam/Documents/backup-access.env", helper_installed: this.helperInstalled, helper_unavailable: this.personal && !this.helperInstalled ? HELPER_NEEDS_PACKAGE : null, lock_unavailable: null, lock_warning: this.helperInstalled ? "You are this computer's only administrator. Unless root has a password of its own, unlocking the account then means starting the computer from a rescue system." : null, lock_allowed: this.lockAllowed } };
       case "canary_log": return { type: "canary_log", value: this.canaryLogs.get(request.id) ?? [] };
       case "tool_groups": return { type: "tool_groups", value: this.toolGroups() };
       case "rules": return { type: "rules", value: rules as RuleInfo[] };
@@ -842,8 +876,18 @@ class MockDaemon {
         this.notifications = keepStored(this.policy, "notifications", request.settings, this.notifications);
         return { type: "notifications", value: this.effectiveNotifications() };
       case "subscribe": return { type: "error", value: { message: "Subscribe needs a connection of its own" } };
-      case "preview": return { type: "plan", value: this.plan(request.action) };
+      case "preview":
+        try {
+          return { type: "plan", value: this.plan(request.action) };
+        } catch (e) {
+          return { type: "error", value: { message: e instanceof Error ? e.message : String(e) } };
+        }
       case "apply": {
+        // A change made as root runs only as its preview showed it, as in bigmand.
+        if (rootAction(request.action, this.planOf(request.action)) !== null) {
+          if (request.fingerprint === undefined) return { type: "error", value: { message: "This change is made as root, so Bigman makes it only as it was previewed. Preview it first, then apply that preview." } };
+          if (request.fingerprint !== fingerprintOf(request.action)) return { type: "error", value: { message: "The system changed since the change was previewed, so nothing was changed. Preview it again." } };
+        }
         await sleep(700 * this.speed);
         const outcome = this.apply(request.action);
         this.decided(request.action);
@@ -851,6 +895,33 @@ class MockDaemon {
       }
     }
   }
+}
+
+const HOOK_NEEDS_PACKAGE =
+  "The package-manager hook needs the Bigman package for your distribution (.deb, .rpm or the Arch package): the package manager runs /usr/bin/bigman as root.";
+const HELPER_NEEDS_PACKAGE =
+  "Reader identification needs the Bigman package for your distribution (.deb, .rpm or the Arch package), which installs its helper as a system service.";
+
+/** The entry-point operation an action runs as root, with its polkit message, or null when it runs as you. */
+function rootAction(action: Action, shown: ActionPlan): { op: string; message: string } | null {
+  switch (action.kind) {
+    case "receipt_hook": return action.remove ? { op: "hook-remove", message: "Bigman asks to remove its package-manager hook, so installs and upgrades no longer wait for Bigman." } : { op: "hook-install", message: "Bigman asks to add a hook that makes the package manager run /usr/bin/bigman as root before each install or upgrade, to show the packages to the person logged in first." };
+    case "journal_access": return action.remove ? { op: "journal-leave", message: "Bigman asks to remove the account that asked from the systemd-journal group." } : { op: "journal-join", message: "Bigman asks to add the account that asked to the systemd-journal group, so it can read the system journal, which includes other system logs." };
+    case "install_tool": return { op: `tool-install.${action.tool}`, message: `Bigman asks to install ${action.tool} from this computer's configured package repositories.` };
+    case "canary_helper": return action.remove ? { op: "helper-off", message: "Bigman asks to turn off its reader-identification service and delete what it set up for it, including the list of accounts it may lock." } : { op: "helper-on", message: "Bigman asks to turn on its reader-identification service, /usr/bin/bigman-canary-helper running as root, which names the process and account behind each access to a person's own decoy files." };
+    case "harden":
+    case "undo_hardening":
+      // The fixture's administrator changes say so in their summary.
+      return shown.summary.includes("administrator") ? { op: `${action.kind === "harden" ? "change" : "undo"}.${action.id}`, message: shown.title } : null;
+    default: return null;
+  }
+}
+
+/** The fixture's stand-in for a preview's fingerprint: stable per action. */
+function fingerprintOf(action: Action): string {
+  let h = 0x811c9dc5;
+  for (const c of JSON.stringify(action)) h = Math.imul(h ^ c.charCodeAt(0), 0x01000193) >>> 0;
+  return h.toString(16).padStart(8, "0").repeat(8);
 }
 
 export function mockTransport(scenario = "findings", latencyMs = 250, speed = 1): Transport {

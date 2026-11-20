@@ -37,4 +37,10 @@ note: string | null,
 /**
  * The label over `details`, when "Exactly what changes" does not fit.
  */
-details_label: string | null, };
+details_label: string | null, 
+/**
+ * Present when the change reaches root: the fingerprint of exactly this
+ * preview and what it would run as root. Apply sends it back, and the
+ * change is refused if what would run no longer matches what was shown.
+ */
+fingerprint?: string, };

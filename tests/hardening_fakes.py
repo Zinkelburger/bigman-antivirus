@@ -123,3 +123,16 @@ def pkexec_calls(tools: Path) -> list:
 
 def unit(tools: Path, name: str) -> dict:
     return json.loads((tools / 'units.json').read_text())[name]
+
+
+def set_unit(tools: Path, name: str, state: dict) -> None:
+    """Changes a unit as something else on the computer would, between a preview and its apply."""
+    units = json.loads((tools / 'units.json').read_text())
+    units[name] = state
+    (tools / 'units.json').write_text(json.dumps(units))
+
+
+def drop_unit(tools: Path, name: str) -> None:
+    units = json.loads((tools / 'units.json').read_text())
+    units.pop(name, None)
+    (tools / 'units.json').write_text(json.dumps(units))

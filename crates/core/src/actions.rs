@@ -179,6 +179,12 @@ pub struct ActionPlan {
     pub note: Option<String>,
     /// The label over `details`, when "Exactly what changes" does not fit.
     pub details_label: Option<String>,
+    /// Present when the change reaches root: the fingerprint of exactly this
+    /// preview and what it would run as root. Apply sends it back, and the
+    /// change is refused if what would run no longer matches what was shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub fingerprint: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
@@ -218,6 +224,7 @@ fn plan(
         facts: vec![],
         note: None,
         details_label: None,
+        fingerprint: None,
     }
 }
 
@@ -413,7 +420,53 @@ fn paths(list: &[PathBuf]) -> String {
         .join("\n")
 }
 
+/// What `action` would do, shown before anything happens. A change that
+/// reaches root carries the fingerprint an Apply must send back.
 pub fn preview(action: &Action, store: &Store) -> Result<ActionPlan> {
+    let (plan, intents) = crate::privileged::recording(|| preview_inner(action, store));
+    let mut plan = plan?;
+    if !intents.is_empty() {
+        plan.fingerprint = Some(fingerprint(&plan, &intents));
+    }
+    Ok(plan)
+}
+
+/// The fingerprint of a preview that reaches root: everything it shows, and
+/// each operation's or command's steps as the entry point worked them out.
+fn fingerprint(plan: &ActionPlan, intents: &crate::privileged::Intents) -> String {
+    let shown = ActionPlan {
+        fingerprint: None,
+        ..plan.clone()
+    };
+    let root: Vec<_> = intents.iter().collect();
+    let text = serde_json::json!({ "plan": shown, "root": root }).to_string();
+    crate::store::digest(text.as_bytes())
+}
+
+/// Applies `action` as the preview whose fingerprint is `expect` showed it.
+/// When the change reaches root, the preview is worked out again first and
+/// the change is refused unless it is the same (`privileged::CHANGED`), or
+/// when there is no fingerprint at all (`privileged::PREVIEW_FIRST`); root
+/// may then run only what that preview showed. Other changes apply as they are.
+pub fn apply_previewed(
+    action: &Action,
+    store: &Store,
+    stop: &Cancel,
+    expect: Option<&str>,
+) -> Result<ActionOutcome> {
+    let (plan, intents) = crate::privileged::recording(|| preview_inner(action, store));
+    if intents.is_empty() {
+        return apply(action, store, stop);
+    }
+    let now = fingerprint(&plan?, &intents);
+    match expect {
+        None => bail!(crate::privileged::PREVIEW_FIRST),
+        Some(e) if e != now => bail!(crate::privileged::CHANGED),
+        Some(_) => crate::privileged::previewed(intents, || apply(action, store, stop)),
+    }
+}
+
+fn preview_inner(action: &Action, store: &Store) -> Result<ActionPlan> {
     Ok(match action {
         Action::Export { .. } => bail!(DAEMON_ONLY),
         Action::ReceiptHook { remove } => ActionPlan {
@@ -1055,6 +1108,48 @@ mod tests {
             .contains("administrator"));
         assert_eq!(response_notes(&canary::Responses::default(), None), None);
     }
+    #[test]
+    fn a_change_made_as_root_applies_only_with_the_fingerprint_of_its_preview() {
+        let d = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(d.path().join("state"))).unwrap();
+        let action = Action::InstallTool {
+            tool: "lynis".into(),
+        };
+        // Previewing needs pkexec and a known distribution; skip where there is none.
+        let Ok(plan) = preview(&action, &store) else {
+            return;
+        };
+        let shown = plan
+            .fingerprint
+            .clone()
+            .expect("a change made as root has a fingerprint");
+        assert_eq!(
+            preview(&action, &store).unwrap().fingerprint,
+            Some(shown.clone()),
+            "the same preview, the same fingerprint"
+        );
+        let stop = crate::runner::cancel();
+        let e = apply_previewed(&action, &store, &stop, None)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(e, crate::privileged::PREVIEW_FIRST);
+        let e = apply_previewed(&action, &store, &stop, Some("0123"))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(e, crate::privileged::CHANGED);
+        // The right fingerprint gets as far as running it, which unit tests
+        // refuse without stand-ins: no password dialog, nothing installed.
+        let e = apply_previewed(&action, &store, &stop, Some(&shown))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("only with stand-in programs"), "{e}");
+        // A change that never reaches root needs no fingerprint.
+        assert!(preview(&Action::RestorePreviousBaseline, &store)
+            .unwrap()
+            .fingerprint
+            .is_none());
+    }
+
     #[test]
     fn an_edited_hardening_record_cannot_change_what_the_undo_runs() {
         let d = tempfile::tempdir().unwrap();

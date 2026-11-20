@@ -216,6 +216,11 @@ pub enum Request {
     },
     Apply {
         action: Action,
+        /// The fingerprint of the preview the person was shown
+        /// (`ActionPlan::fingerprint`); required for a change that reaches root.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        fingerprint: Option<String>,
     },
     /// How many items are open: the one number every attention signal shows.
     Attention,
@@ -377,6 +382,13 @@ pub struct Readiness {
     pub monitor: bool,
     /// The package-manager hook that previews receipts is installed.
     pub receipt_hook: bool,
+    /// Why the hook cannot be turned on here, while it is off and cannot (it
+    /// needs the Bigman package, or no package manager it knows is installed).
+    pub receipt_hook_unavailable: Option<String>,
+    /// Bigman's administrator helper (the packaged bigman-admin and its polkit
+    /// policy) is installed, so changes made as root say in the password
+    /// dialog what they change and may take several steps.
+    pub admin_helper: bool,
     pub tools: Vec<ToolGroup>,
     /// Every source and export sink, with whether it can read or send.
     pub sources: Vec<SourceStatus>,

@@ -35,11 +35,11 @@ bigman running --forget KEY                     # take the mark back
 bigman stop-watch                               # your programs, and which Bigman will not stop
 bigman stop-watch PID                           # preview: what stopping it sends
 bigman stop-watch PID --apply                   # stop it and watch a minute for what starts it again
-bigman stop-watch --again REPORT_ID --apply     # start it again as it ran
+bigman stop-watch --again REPORT_ID --apply     # start it again as it ran (a system service: add --expect from its preview)
 bigman harden                                   # suggestions, with what each costs
 bigman harden harden.sshd                       # preview: the exact commands and the undo
-bigman harden harden.sshd --apply
-bigman harden harden.sshd --undo
+bigman harden harden.sshd --apply --expect=FINGERPRINT   # a change made as root: the fingerprint the preview printed
+bigman harden harden.sshd --undo --expect=FINGERPRINT    # without --expect it prints the undo's preview and fingerprint
 bigman harden harden.sshd --keep                # stop suggesting it; --suggest-again
 bigman history
 bigman history REPORT_ID
@@ -90,12 +90,12 @@ bigman restore QUARANTINE_ID
 ## Optional deterministic tools
 
 ```sh
-bigman setup clamav                     # preview repository installation
-bigman setup clamav --apply
-bigman setup shellcheck --apply
-bigman setup sandbox --apply            # bubblewrap + strace
-bigman setup pdf --apply                # Poppler utilities
-bigman setup container --apply          # Podman, for bigman try
+bigman setup clamav                     # preview repository installation; prints its fingerprint
+bigman setup clamav --apply --expect=FINGERPRINT
+bigman setup shellcheck --apply --expect=FINGERPRINT
+bigman setup sandbox --apply --expect=FINGERPRINT   # bubblewrap + strace
+bigman setup pdf --apply --expect=FINGERPRINT       # Poppler utilities
+bigman setup container --apply --expect=FINGERPRINT # Podman, for bigman try
 bigman audit lynis
 bigman audit osv ./project              # may query advisory services
 bigman audit osquery

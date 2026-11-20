@@ -23,6 +23,7 @@ explanation (run as an ordinary user, as the daemon runs it) reported, and
 that the undo, built from what the run reported it replaced, puts it back.
 """
 import json
+import re
 import subprocess
 import sys
 import time
@@ -378,9 +379,13 @@ class Box:
         preview = p.stdout
         ok = all(s in preview for s in ['Password prompt: Bigman asks to turn off the SSH server', 'Polkit action: org.bigman.admin.service-off.sshd', f'{ADMIN} service-off.sshd --expect=', f'systemctl disable --now {ssh}'])
         self.record('bigman harden preview shows the action, the message, the helper command and its steps', ok, preview[-700:] or p.stderr[-300:])
-        p = self.podman('exec', '--user', 'alice', self.name, 'expect', '/tmp/auth.exp', 'rootpw', 'bigman', 'harden', 'harden.sshd', '--apply', check=False)
+        # A change made as root applies only with the fingerprint its preview printed.
+        shown = re.search(r'--apply (--expect=[0-9a-f]{64})', preview)
+        p = self.podman('exec', '--user', 'alice', self.name, 'expect', '/tmp/auth.exp', 'rootpw', 'bigman', 'harden', 'harden.sshd', '--apply', shown.group(1) if shown else '--expect=missing', check=False)
         self.record('bigman harden --apply through pkexec and the entry point', p.returncode == 0 and 'new setting is in place' in p.stdout and self.unit_state(ssh)[1] != 'active', p.stdout.replace('\r', '')[-400:])
-        p = self.podman('exec', '--user', 'alice', self.name, 'expect', '/tmp/auth.exp', 'rootpw', 'bigman', 'harden', 'harden.sshd', '--undo', check=False)
+        undo = self.sh('bigman harden harden.sshd --undo', user='alice', check=False)
+        undo_shown = re.search(r'(--expect=[0-9a-f]{64})', undo.stderr + undo.stdout)
+        p = self.podman('exec', '--user', 'alice', self.name, 'expect', '/tmp/auth.exp', 'rootpw', 'bigman', 'harden', 'harden.sshd', '--undo', undo_shown.group(1) if undo_shown else '--expect=missing', check=False)
         self.record('bigman harden --undo through pkexec and the entry point', p.returncode == 0 and 'Put back' in p.stdout and self.unit_state(ssh)[1] == 'active', p.stdout.replace('\r', '')[-400:])
 
     def run(self, target: Path):

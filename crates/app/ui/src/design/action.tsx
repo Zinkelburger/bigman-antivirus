@@ -139,7 +139,7 @@ function Outcome({ message, report }: { message: string; report: Report | null }
 
 function Host({ current }: { current: OpenAction }) {
   const close = useOpenAction((s) => s.set);
-  const { apply } = useAction();
+  const { apply, preview: previewOf } = useAction();
   // The daemon describes the change fresh each time the dialog opens.
   const preview = usePreview(current.action, true);
   const [undo, setUndo] = useState<Action | null>(null);
@@ -174,6 +174,13 @@ function Host({ current }: { current: OpenAction }) {
           ? {
               label: "Undo",
               run: async () => {
+                // An undo made as root gets its own preview first: it runs only
+                // as that preview shows it, like any change made as root.
+                const shown = await previewOf(undo);
+                if (shown.fingerprint !== undefined) {
+                  close({ action: undo, label: "Undo…", onDone: current.onDone });
+                  return null;
+                }
                 const reverted = await apply(undo);
                 setUndo(null);
                 return <Outcome message={reverted.message} report={reverted.report} />;
@@ -182,7 +189,7 @@ function Host({ current }: { current: OpenAction }) {
           : undefined
       }
       onConfirm={async () => {
-        const outcome = await apply(current.action);
+        const outcome = await apply(current.action, plan?.fingerprint);
         setUndo(outcome.undo);
         current.onDone?.(outcome.message);
         return <Outcome message={outcome.message} report={outcome.report} />;

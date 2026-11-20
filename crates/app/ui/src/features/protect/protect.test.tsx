@@ -110,6 +110,13 @@ describe("Protect", () => {
     expect(lock).toHaveAccessibleDescription(/you cannot get back into this session either/);
   });
 
+  it("says why reader identification cannot be turned on in a build without the package", async () => {
+    useShell.setState({ protectView: "canaries" });
+    renderWithDaemon(<ProtectPage />, "incomplete");
+    expect(await screen.findByText(/Reader identification cannot be turned on here\. Reader identification needs the Bigman package/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Turn on reader identification…" })).not.toBeInTheDocument();
+  });
+
   it("does not create a decoy while Run a script is ticked without a path", async () => {
     useShell.setState({ protectView: "canaries" });
     const { user } = renderWithDaemon(<ProtectPage />);

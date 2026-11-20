@@ -39,12 +39,18 @@ describe("Hardening", () => {
     const dialog = await screen.findByRole("dialog", { name: "Turn off the SSH server" });
     expect(await within(dialog).findByText(/systemctl disable --now sshd\.service/)).toBeInTheDocument();
     // Who runs it is prose before the commands, not a line inside them.
-    const who = within(dialog).getByText("Polkit asks for your password, then these commands run as administrator.");
+    const who = within(dialog).getByText("Polkit asks for an administrator password with the message below, then Bigman's administrator helper makes the change as root.");
     expect(who.tagName).toBe("P");
+    expect(within(dialog).getByText("org.bigman.admin.change.harden.sshd")).toBeInTheDocument();
     await user.click(within(dialog).getByRole("button", { name: "Turn off" }));
     expect(await within(dialog).findByText(/done\. Bigman checked again/)).toBeInTheDocument();
+    // Undoing a change made as root is itself made as root: it gets its own
+    // preview, and runs only as that preview shows it.
     await user.click(within(dialog).getByRole("button", { name: "Undo" }));
-    expect(await within(dialog).findByText(/Put back as it was before/)).toBeInTheDocument();
+    const undo = await screen.findByRole("dialog", { name: "Undo: Turn off the SSH server" });
+    expect(await within(undo).findByText("org.bigman.admin.undo.harden.sshd")).toBeInTheDocument();
+    await user.click(within(undo).getByRole("button", { name: "Undo" }));
+    expect(await within(undo).findByText(/Put back as it was before/)).toBeInTheDocument();
   });
 
   it("lists a change Bigman made with an Undo that previews first", async () => {

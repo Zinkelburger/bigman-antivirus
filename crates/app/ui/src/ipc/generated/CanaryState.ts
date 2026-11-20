@@ -11,6 +11,11 @@ export type CanaryState = { canaries: Array<Canary>, monitor: MonitorHealth | nu
  */
 helper_installed: boolean, 
 /**
+ * Why reader identification cannot be turned on here, while it is off and
+ * cannot (it needs the Bigman package, which installs the helper).
+ */
+helper_unavailable: string | null, 
+/**
  * Why "lock your account" cannot work here, when it cannot.
  */
 lock_unavailable: string | null, 
