@@ -65,3 +65,15 @@ describe("Overview guided steps", () => {
     expect(screen.queryByRole("heading", { name: /before Bigman is fully working/ })).not.toBeInTheDocument();
   });
 });
+
+describe("Overview entries to review", () => {
+  it("ends the table on a whole row and shows the rest on request", async () => {
+    const { user } = renderWithDaemon(<OverviewPage />);
+    const grid = await screen.findByRole("grid", { name: "Entries to review" });
+    // Six rows of 56 px under the 35 px header and border: no row is cut in half.
+    expect(grid.parentElement).toHaveStyle({ maxHeight: `${String(35 + 6 * 56)}px` });
+    await user.click(screen.getByRole("button", { name: "Show all 11 entries" }));
+    expect(grid.parentElement).toHaveStyle({ maxHeight: `${String(35 + 11 * 56)}px` });
+    expect(screen.getByRole("button", { name: "Show the first 6" })).toHaveAttribute("aria-expanded", "true");
+  });
+});

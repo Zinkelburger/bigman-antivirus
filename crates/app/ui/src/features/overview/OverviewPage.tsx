@@ -92,6 +92,10 @@ const openColumns = (now: number): ColumnDef<OpenItem>[] => [
 ];
 
 const OPEN_ROW_HEIGHT = 56;
+/** The table's header row and its outer border, above the rows. */
+const OPEN_TABLE_CHROME = 35;
+/** Rows Overview shows before "Show all": always whole rows, so none is cut off. */
+const OPEN_ROWS_SHOWN = 6;
 
 /**
  * The one sentence the eye lands on, then the entries to review themselves, or
@@ -112,6 +116,10 @@ function ResultLine({
   const scan = status.last_scan;
   const incomplete = scan && reportStatus(scan) === "Incomplete" ? scan : null;
   const high = items.filter((i) => i.event.severity === "high").length;
+  const [all, setAll] = useState(false);
+  // One more row than the cap is shown rather than hidden behind a button.
+  const folds = items.length > OPEN_ROWS_SHOWN + 1;
+  const rows = folds && !all ? OPEN_ROWS_SHOWN : items.length;
   return (
     <>
       {items.length > 0 && (
@@ -127,8 +135,15 @@ function ResultLine({
             getRowId={(i) => `${i.event.source}\0${i.event.key}`}
             onOpen={onOpen}
             rowHeight={OPEN_ROW_HEIGHT}
-            height={Math.min(360, 34 + items.length * OPEN_ROW_HEIGHT)}
+            height={OPEN_TABLE_CHROME + rows * OPEN_ROW_HEIGHT}
           />
+          {folds && (
+            <div>
+              <ActionButton variant="quiet" onClick={() => setAll(!all)} aria-expanded={all}>
+                {all ? `Show the first ${String(OPEN_ROWS_SHOWN)}` : `Show all ${plural(items.length, "entry")}`}
+              </ActionButton>
+            </div>
+          )}
         </section>
       )}
       {incomplete && (
