@@ -7,12 +7,25 @@ interface ToggleProps {
   label: string;
   description?: string | undefined;
   disabled?: boolean;
-  /** Why the switch cannot be changed here, such as "Set by your organization"; shown with a lock and implies disabled. */
+  /** Who decided this setting, such as "Set by your organization": it is then shown as its state, with a lock, and no switch. */
   lockedBy?: string | undefined;
 }
 
 export function Toggle({ checked, onChange, label, description, disabled = false, lockedBy }: ToggleProps) {
   const id = useId();
+  // A setting decided elsewhere is shown as what it is, not as a control that cannot be used.
+  if (lockedBy) {
+    return (
+      <div className="flex flex-col">
+        <span className="text-body font-semibold text-ink">{label}</span>
+        <span className="flex items-center gap-1 text-small text-ink">
+          <Lock aria-hidden size={13} strokeWidth={2} />
+          {checked ? "On" : "Off"}. {lockedBy}.
+        </span>
+        {description && <span className="text-small text-ink-muted">{description}</span>}
+      </div>
+    );
+  }
   const described = [description ? `${id}-description` : null, lockedBy ? `${id}-locked` : null].filter(Boolean).join(" ");
   return (
     <div className="flex items-start justify-between gap-4">

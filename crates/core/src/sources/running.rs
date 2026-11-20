@@ -10,13 +10,16 @@ use crate::{
 use std::{collections::BTreeSet, time::Duration};
 
 const SEEN: &str = "running.seen";
+/// A digest of every row the last saved list held.
+const LISTED: &str = "running.listed";
 
 /// The running system, checked every ten minutes: a process, module or socket
 /// that one view shows and another does not, a program running from memory or
 /// a deleted file, a new holder of a packet socket, a new watcher of a
 /// credential folder. A row is posted once, when it first needs review; rows
 /// you marked as known are posted when they change. Info rows stay in the
-/// Running system view.
+/// Running system view. The list is saved whenever any row changes, the first
+/// check included, so the view never waits for a button press.
 pub struct Running {
     snapshot: Box<dyn FnMut() -> Option<Snapshot> + Send>,
 }
@@ -102,7 +105,18 @@ impl Source for Running {
             .map(seen_key)
             .collect();
         let new = fresh(&items, &previous);
-        if new.is_empty() {
+        // Every row as it stands, Info and known ones too: when that changes the
+        // list is saved again, so Protect > Running always shows what the last
+        // check saw, not only what last needed review.
+        let listed = crate::store::digest(
+            items
+                .iter()
+                .map(|i| format!("{}\0{:?}\n", seen_key(i), i.standing))
+                .collect::<String>()
+                .as_bytes(),
+        );
+        let same_list = ctx.db.setting(LISTED).ok().flatten().as_deref() == Some(listed.as_str());
+        if new.is_empty() && same_list {
             if now != previous {
                 let _ = ctx
                     .db
@@ -133,6 +147,7 @@ impl Source for Running {
         let _ = ctx
             .db
             .set_setting(SEEN, &serde_json::to_string(&now).unwrap_or_default());
+        let _ = ctx.db.set_setting(LISTED, &listed);
         Ok(Collected {
             observations,
             ..Default::default()

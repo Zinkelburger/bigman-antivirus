@@ -24,6 +24,7 @@ const LABEL: Record<string, string> = {
   "checks.check_updates": "Check for security updates",
   "checks.watch_downloads": "Check new downloads",
   "checks.watch_projects": "Check new project folders",
+  "checks.update_signatures": "Update malware signatures",
   "notifications.findings": "Notifications for findings to review",
   "notifications.new_connections": "Notifications for new connections",
   "notifications.new_listeners": "Notifications for new listening programs",

@@ -114,7 +114,7 @@ A heartbeat goes to each working sink at the configured interval (default 300 se
 | `policy_unknown` | array of strings | Keys in the policy this version does not know, ignored (`checks.watch_everything`, `telemetry`). Left out when there are none |
 | `policy_invalid` | array of strings | Keys whose value was refused (wrong type, out of range); those settings stay the user's choice. Left out when there are none |
 | `policy_path` | string | The policy file bigmand reads, only when it is not `/etc/bigman/policy.toml` (bigmand was started with `--policy-path` to try a file). `managed` is then always false, whatever the file says |
-| `checks` | object | Each automatic check you can switch, by name, and whether it is on (as in effect, policy included): `check_updates`, `watch_downloads`, `watch_projects` |
+| `checks` | object | Each automatic check you can switch, by name, and whether it is on (as in effect, policy included): `check_updates`, `watch_downloads`, `watch_projects`, `update_signatures` |
 | `export` | object | What export is set to: `journald` (bool), `file` (bool), `min_severity` (string), `evidence` (`full` or `none`) |
 | `sources` | array | Each collector's health: `{name, ok, off, why?}`. `off` is a check you turned off, not a gap; `ok: false` is a gap, with `why` one of `tool_missing`, `permission_denied`, `needs_helper`, `limit_reached`, `cancelled`, `unreadable`, `failed`, `not_applicable`, `daemon_unavailable`. The sinks are listed too, as `export_journald` and `export_file`, so a heartbeat on one sink shows the other failing |
 | `last_event_id` | number | The newest timeline entry, when there is one |
@@ -130,7 +130,7 @@ One record per field when a setting changes, from Setup, the tray or the CLI, or
 
 | Field | Type | Meaning |
 |---|---|---|
-| `setting` | string | `checks.check_updates`, `checks.watch_downloads`, `checks.watch_projects`, `notifications.findings`, `notifications.new_connections`, `notifications.new_listeners`, `notifications.packages`, `notifications.denials`, `export.journald`, `export.file`, `export.min_severity`, `export.evidence`, `export.heartbeat_secs` |
+| `setting` | string | `checks.check_updates`, `checks.watch_downloads`, `checks.watch_projects`, `checks.update_signatures`, `notifications.findings`, `notifications.new_connections`, `notifications.new_listeners`, `notifications.packages`, `notifications.denials`, `export.journald`, `export.file`, `export.min_severity`, `export.evidence`, `export.heartbeat_secs` |
 | `from`, `to` | bool, string or number | The value before and after: a JSON boolean for an on/off setting, a string for `export.file`, `export.min_severity` and `export.evidence`, a number for `export.heartbeat_secs`. Left out when unset, as `export.file` is while the file is off |
 | `lowered` | bool | True when the change reduces what is checked, shown or sent: a check or notification category turned off, a sink turned off or the file cleared, `min_severity` raised, `evidence` set to `none`, `heartbeat_secs` lengthened |
 | `by` | string | `user` for a request through bigmand (Setup, the tray, the CLI); `policy` when the policy file locking, changing or releasing the setting changed the value in effect (releasing gives the user's own choice back). The summary starts "Changed" or "The policy changed" |

@@ -114,6 +114,7 @@ url = "https://intranet.example/security"
 | `checks.check_updates` | true/false | The daily security-update check (downloads public advisory data; no package list is sent) |
 | `checks.watch_downloads` | true/false | Check each new file in Downloads |
 | `checks.watch_projects` | true/false | Check each new project folder in `~/Projects`, `~/src`, `~/code` or Downloads |
+| `checks.update_signatures` | true/false | Download ClamAV's malware signatures once a day into Bigman's private folder (public data; nothing is sent) |
 | `notifications.findings` | true/false | Desktop notifications for anything rated Review or High |
 | `notifications.new_connections` | true/false | … for a program reaching the network or somewhere new for the first time |
 | `notifications.new_listeners` | true/false | … for a program starting to listen |
@@ -182,7 +183,7 @@ Setup opens with a panel whenever a policy file is there:
 - **Managed by your organization**: that the organization manages Bigman on this computer; which checks and notifications it keeps on or off; exactly what is written, where, and whether evidence is included (or that nothing is sent); any lines of the file that are not used; who to ask (`[contact]`); that the settings come from `/etc/bigman/policy.toml`; and that Bigman still runs as them, can be stopped by them, and that a stop is visible to the organization.
 - **Your organization's settings file is not used**, with the reason and the error verbatim, when the file is there but refused.
 
-Every locked switch is shown in its real state, disabled, marked **Set by your organization**. Export buttons that would change a locked setting are disabled. The first-run note on Overview does not offer locked switches and says Bigman is managed. Nothing about being managed is hidden, and the wording neither adds to nor leaves out what is sent: records are the employee's Activity entries, heartbeats and lifecycle records; whole files and Bigman's reports are not sent.
+The panel opens with one plain statement: who manages Bigman, how many settings it decides, and what it receives. Every locked setting is shown as its state (On or Off), marked **Set by your organization**, not as a switch. Export changes that would alter a locked setting are not offered. The status strip says **Managed by** the contact's name (or "your organization") and opens Setup. Overview's list of steps left asks the employee only to look through their startup files and mark them as known; installing tools and joining groups are left to whoever looks after the computer, and Setup's readiness checklist still shows them with their action. Things an administrator might want to decide that a policy cannot express yet (which tools are installed, the startup files of the system as a fleet baseline, canaries, hardening exceptions, quarantine and restore) stay the employee's, in the same places as on an unmanaged computer. Nothing about being managed is hidden, and the wording neither adds to nor leaves out what is sent: records are the employee's Activity entries, heartbeats and lifecycle records; whole files and Bigman's reports are not sent.
 
 ## Seeing a laptop that went quiet or was turned down
 

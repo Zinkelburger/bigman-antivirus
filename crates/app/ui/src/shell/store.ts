@@ -1,7 +1,11 @@
 import { create } from "zustand";
 import { useDrilldown } from "@/design";
 
-export type ProtectView = "hardening" | "scans" | "updates" | "quarantine" | "startup" | "running" | "skills" | "canaries" | "audits";
+/**
+ * Protect's sub-views, in two groups: where entries to review are decided
+ * (running … updates), then records and tools (decisions, canaries, audits).
+ */
+export type ProtectView = "running" | "startup" | "skills" | "files" | "hardening" | "updates" | "decisions" | "canaries" | "audits";
 
 export const TAB_IDS = ["overview", "network", "traffic", "activity", "inspect", "protect", "setup"] as const;
 export type TabId = (typeof TAB_IDS)[number];
@@ -14,8 +18,11 @@ interface ShellStore {
   range: Range;
   /** Activity shows only entries to review (open items). */
   openOnly: boolean;
-  /** The open Protect sub-view; it survives switching tabs. */
-  protectView: ProtectView;
+  /**
+   * The open Protect sub-view; it survives switching tabs. Null until one is
+   * chosen: Protect then opens the first view with entries to review.
+   */
+  protectView: ProtectView | null;
   setProtectView: (view: ProtectView) => void;
   /**
    * The row, skill or suggestion a Protect sub-view opens in its drill-down
@@ -24,6 +31,8 @@ interface ShellStore {
   protectDetail: { view: ProtectView; key: string } | null;
   /** Overview's tiles and entries to review open a Protect sub-view directly, at one thing when given. */
   openProtect: (view: ProtectView, key?: string) => void;
+  /** Setup's readiness checklist, focused: where every "steps left" leads. */
+  openSetup: () => void;
   takeProtectDetail: () => void;
   setTab: (tab: TabId) => void;
   setOpenOnly: (on: boolean) => void;
@@ -34,7 +43,7 @@ export const useShell = create<ShellStore>((set) => ({
   tab: "overview",
   range: "24h",
   openOnly: false,
-  protectView: "hardening",
+  protectView: null,
   protectDetail: null,
   // Moving on by hand drops a drill-down another tab asked for and was not shown yet.
   setProtectView: (protectView) => set({ protectView, protectDetail: null }),
@@ -43,6 +52,11 @@ export const useShell = create<ShellStore>((set) => ({
     set({ tab: "protect", protectView, protectDetail: key === undefined ? null : { view: protectView, key } });
   },
   takeProtectDetail: () => set({ protectDetail: null }),
+  openSetup: () => {
+    useDrilldown.getState().close();
+    set({ tab: "setup", protectDetail: null });
+    requestAnimationFrame(() => document.getElementById("readiness")?.focus());
+  },
   setOpenOnly: (openOnly) => set({ openOnly }),
   setTab: (tab) => {
     // A drill-down belongs to the tab that opened it.

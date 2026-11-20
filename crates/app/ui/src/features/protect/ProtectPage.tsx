@@ -2,45 +2,57 @@ import { countByPlace, DaemonGate, PageHeader, SegmentedTabs } from "@/design";
 import { useOpenItems } from "@/ipc";
 import { AuditsView } from "./AuditsView";
 import { CanariesView } from "./CanariesView";
+import { DecisionsView } from "./DecisionsView";
+import { FilesView } from "./FilesView";
 import { HardeningView } from "./HardeningView";
-import { QuarantineView } from "./QuarantineView";
 import { RunningView } from "./RunningView";
-import { ScansView } from "./ScansView";
 import { SkillsView } from "./SkillsView";
 import { StartupView } from "./StartupView";
 import { UpdatesView } from "./UpdatesView";
 import { useProtectView, type ProtectView } from "./store";
 
-const VIEWS: readonly { id: ProtectView; label: string }[] = [
-  { id: "hardening", label: "Hardening" },
-  { id: "scans", label: "Scans" },
-  { id: "updates", label: "Updates" },
-  { id: "quarantine", label: "Quarantine" },
-  { id: "startup", label: "Startup files" },
-  { id: "running", label: "Running" },
-  { id: "skills", label: "AI skills" },
-  { id: "canaries", label: "Canaries" },
-  { id: "audits", label: "Audits" },
+const TO_REVIEW = "To review";
+const RECORDS = "Records and tools";
+
+/**
+ * Two groups, by the question each view answers. "To review": what runs on
+ * this computer (Running, Startup files, AI skills), the files a scan flagged,
+ * and settings and software (Hardening, Updates); each says how many entries
+ * wait there and is where they are decided. "Records and tools": what was
+ * decided, decoys, and upstream audits; nothing there waits for you.
+ */
+const VIEWS: readonly { id: ProtectView; label: string; group: string }[] = [
+  { id: "running", label: "Running", group: TO_REVIEW },
+  { id: "startup", label: "Startup files", group: TO_REVIEW },
+  { id: "skills", label: "AI skills", group: TO_REVIEW },
+  { id: "files", label: "Files", group: TO_REVIEW },
+  { id: "hardening", label: "Hardening", group: TO_REVIEW },
+  { id: "updates", label: "Updates", group: TO_REVIEW },
+  { id: "decisions", label: "Decisions", group: RECORDS },
+  { id: "canaries", label: "Canaries", group: RECORDS },
+  { id: "audits", label: "Audits", group: RECORDS },
 ];
 
 const BODY: Record<ProtectView, () => React.JSX.Element> = {
-  hardening: HardeningView,
-  scans: ScansView,
-  updates: UpdatesView,
-  quarantine: QuarantineView,
-  startup: StartupView,
   running: RunningView,
+  startup: StartupView,
   skills: SkillsView,
+  files: FilesView,
+  hardening: HardeningView,
+  updates: UpdatesView,
+  decisions: DecisionsView,
   canaries: CanariesView,
   audits: AuditsView,
 };
 
 export function ProtectPage() {
-  const { view, setView } = useProtectView();
-  const Body = BODY[view];
   // How many entries to review each sub-view holds: the open items decided there.
-  const counts = countByPlace(useOpenItems().data ?? []);
-  const tabs = VIEWS.map((v) => ({ ...v, count: v.id === "quarantine" ? undefined : counts[v.id] }));
+  const counts: Partial<Record<ProtectView, number>> = countByPlace(useOpenItems().data ?? []);
+  // Until a view is chosen, Protect opens where something waits.
+  const first = VIEWS.find((v) => counts[v.id])?.id ?? "running";
+  const { view, setView } = useProtectView(first);
+  const Body = BODY[view];
+  const tabs = VIEWS.map((v) => ({ ...v, count: counts[v.id] }));
   return (
     <>
       <PageHeader title="Protect" />

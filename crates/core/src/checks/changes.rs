@@ -673,7 +673,7 @@ fn accepted(store: &Store, r: &mut Report) -> Result<Option<Baseline>> {
     }
     let old: Baseline = store.read("baseline.json")?;
     if old.format < OLDEST_FORMAT {
-        r.coverage.push("An older baseline format was found. It is replaced by this inventory once you review and accept it.".into());
+        r.coverage.push("A list marked as known in an older format was found. It is replaced by this list once you look through it and mark it as known.".into());
         return Ok(None);
     }
     Ok(Some(old))
@@ -905,7 +905,7 @@ pub fn compare(
                 Severity::Info,
                 &format!("Recorded: {}", e.category.label()),
                 evidence(p, e, a),
-                "Review before accepting this as the initial baseline.",
+                "Look through it before you mark the list as known.",
             );
             shadowing(r, p, e, a, true);
             if let Some(a) = a {
@@ -916,7 +916,8 @@ pub fn compare(
             }
         }
         r.coverage.push(
-            "No baseline exists yet. Accept baseline only after reviewing this inventory.".into(),
+            "Nothing is marked as known yet. Look through this list before you mark it as known."
+                .into(),
         );
         return;
     };
@@ -937,7 +938,7 @@ pub fn compare(
                 Severity::Info,
                 &format!("Recorded: {}", e.category.label()),
                 evidence(p, e, attribution.get(p)),
-                "Newly watched. Review before accepting the baseline again.",
+                "Newly watched. Look through it before you mark the list as known again.",
             );
             shadowing(r, p, e, attribution.get(p), true);
             continue;
@@ -965,7 +966,7 @@ pub fn compare(
                     evidence(p, e, a),
                     before.map(Entry::describe).unwrap_or_default()
                 ),
-                "Check why its permissions or owner changed before accepting the new baseline.",
+                "Check why its permissions or owner changed before you mark the list as known.",
             );
             continue;
         }
@@ -1006,7 +1007,7 @@ pub fn compare(
                     format!("New: {}", p.display())
                 },
                 evidence(p, e, a),
-                "Review the file and the package that owns it before accepting a new baseline.",
+                "Review the file and the package that owns it before you mark the list as known.",
             ),
         }
     }
@@ -1027,15 +1028,33 @@ pub fn compare(
         }
     }
 }
-/// Puts back the baseline that the last acceptance replaced.
+/// Takes back the last time the startup files were marked as known: puts
+/// back the baseline it replaced, or, when it was the first, removes it, so
+/// the next comparison lists every file again for you to look through.
 pub fn restore_previous_baseline(store: &Store) -> Result<()> {
     let _lock = store.lock("baseline.lock")?;
+    if !has_previous_baseline(store) {
+        if !store.root.join("baseline.json").exists() {
+            bail!("The startup files are not marked as known, so there is nothing to take back");
+        }
+        std::fs::remove_file(store.root.join("baseline.json"))?;
+        return Ok(());
+    }
     let previous: Baseline = store
         .read("baseline-previous.json")
         .context("There is no earlier baseline to restore")?;
     store.write("baseline.json", &previous)?;
     std::fs::remove_file(store.root.join("baseline-previous.json"))?;
     Ok(())
+}
+/// When the startup files were last marked as known: the baseline's time.
+pub fn baseline_at(store: &Store) -> Option<u64> {
+    std::fs::metadata(store.root.join("baseline.json"))
+        .and_then(|m| m.modified())
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_secs())
 }
 pub fn has_previous_baseline(store: &Store) -> bool {
     store.root.join("baseline-previous.json").exists()
@@ -1050,7 +1069,7 @@ pub fn accept_reviewed_baseline(store: &Store, id: &str) -> Result<Report> {
     if !current.errors.is_empty()
         || original.sha256 != Some(digest(&serde_json::to_vec(&current.entries)?))
     {
-        bail!("Startup inventory changed or became unreadable after review; compare it again before accepting");
+        bail!("The startup files changed or became unreadable after this list was made; compare them again (Check now in Protect › Startup files), then mark the new list as known");
     }
     // Keep the baseline being replaced so the acceptance can be undone.
     if store.root.join("baseline.json").exists() {
@@ -1060,7 +1079,7 @@ pub fn accept_reviewed_baseline(store: &Store, id: &str) -> Result<Report> {
     store.write("baseline.json", &current)?;
     let mut r = Report::new("Baseline accepted", "Reviewed startup inventory");
     r.sha256 = original.sha256;
-    r.coverage.push(format!("Accepted exactly the inventory from report {id}. Baseline is prior state, not proof of trust."));
+    r.coverage.push(format!("Marked exactly the list from report {id} as known. It is what was there, not proof of trust."));
     store.save(&r)?;
     Ok(r)
 }

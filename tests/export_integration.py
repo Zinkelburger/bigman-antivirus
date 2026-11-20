@@ -180,7 +180,7 @@ with tempfile.TemporaryDirectory(prefix='bigman-export-', dir=runtime) as work:
         assert ('export.journald', False, True, False) in changes and ('export.file', None, str(export_file), False) in changes, changes
         beat = records('heartbeat')[0]
         assert beat['managed'] is False and 'policy_sha256' not in beat, beat
-        assert beat['interval_secs'] == 300 and set(beat['checks']) == {'check_updates', 'watch_downloads', 'watch_projects'}, beat
+        assert beat['interval_secs'] == 300 and set(beat['checks']) == {'check_updates', 'watch_downloads', 'watch_projects', 'update_signatures'}, beat
         assert any(s['name'] == 'downloads' for s in beat['sources']), beat['sources']
         first = download('First.pdf.desktop')
         assert not any(r.get('event_id') in before_ids for r in records('event')), 'history was sent'

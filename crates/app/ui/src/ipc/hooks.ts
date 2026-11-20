@@ -230,19 +230,45 @@ export function useOpenItems() {
   });
 }
 
+/**
+ * Bigman's own readiness in one answer: tools, signatures, the background
+ * service, the startup baseline, each source and sink, and when each check it
+ * runs on its own last ran. Setup's checklist, Overview and the status strip
+ * read this and nothing else.
+ */
+export function useReadiness() {
+  return useQuery({
+    queryKey: ["readiness"],
+    queryFn: () => call({ type: "readiness" }, "readiness"),
+    refetchInterval: (query) => poll(15_000)(query),
+  });
+}
+
+/** Past decisions, newest first, each with the way to take it back while it holds. */
+export function useDecisions(limit = 200) {
+  return useQuery({
+    queryKey: ["decisions", limit],
+    queryFn: () => call({ type: "decisions", limit }, "decisions"),
+    refetchInterval: (query) => poll(30_000)(query),
+  });
+}
+
 /** Mark as reviewed, or its undo: for entries with no verb of their own. */
 export function useReviewed() {
   const client = useQueryClient();
   return useMutation({
     // Closing covers entries up to the one shown, so one that arrived meanwhile stays open.
-    mutationFn: ({ event, reviewed }: { event: Event; reviewed: boolean }) =>
+    mutationFn: ({ event, reviewed }: { event: Pick<Event, "source" | "key" | "id">; reviewed: boolean }) =>
       call(
         reviewed
           ? { type: "close_item", source: event.source, key: event.key, through: event.id }
           : { type: "reopen_item", source: event.source, key: event.key },
         "attention",
       ),
-    onSuccess: () => client.invalidateQueries({ queryKey: ["open-items"] }),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ["open-items"] });
+      void client.invalidateQueries({ queryKey: ["decisions"] });
+    },
   });
 }
 

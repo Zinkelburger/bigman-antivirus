@@ -161,8 +161,8 @@ export class MockHardening {
         return { title: `Undo: ${s.title}`, verb: "Undo", summary: `Put the setting back the way it was before Bigman changed it.\n\n${who(s.fix.kind === "bigman" && s.fix.admin)}`, details: plan?.undo ?? "", undo: null, careful: false, facts: [], note: null, details_label: null };
       case "keep_setting":
         return action.keep
-          ? { title: `Stop suggesting: ${s.title}`, verb: "Stop suggesting", summary: "Bigman stops counting this suggestion and lists it under Left as it is. Nothing on this computer changes.", details: "", undo: `Suggest again… under Left as it is (bigman harden ${s.id} --suggest-again).`, careful: false, facts: [], note: null, details_label: null }
-          : { title: `Suggest again: ${s.title}`, verb: "Suggest again", summary: "Bigman counts this suggestion again. Nothing on this computer changes.", details: "", undo: `Leave as it is… on the suggestion (bigman harden ${s.id} --keep).`, careful: false, facts: [], note: null, details_label: null };
+          ? { title: `Leave as it is: ${s.title}`, verb: "Leave as it is", summary: "Bigman stops counting this suggestion and lists it under Left as it is. Nothing on this computer changes.", details: "", undo: `Take back… under Left as it is, or in Protect › Decisions (bigman harden ${s.id} --suggest-again).`, careful: false, facts: [], note: null, details_label: null }
+          : { title: `Take back: ${s.title}`, verb: "Take back", summary: "Bigman suggests this again and counts it until you make the change or leave it as it is. Nothing on this computer changes.", details: "", undo: `Leave as it is… on the suggestion (bigman harden ${s.id} --keep).`, careful: false, facts: [], note: null, details_label: null };
     }
   }
 

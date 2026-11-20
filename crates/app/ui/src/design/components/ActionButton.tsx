@@ -11,7 +11,7 @@ interface ActionButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 const VARIANT = {
   primary: "bg-accent text-accent-ink border-accent hover:brightness-110",
   secondary: "bg-surface text-ink border-rule-strong hover:bg-ground",
-  quiet: "bg-transparent text-ink border-transparent hover:bg-sunken",
+  quiet: "bg-transparent text-accent border-transparent hover:bg-sunken",
 };
 
 /** Every action control. Names its action; shows progress inline while busy. */

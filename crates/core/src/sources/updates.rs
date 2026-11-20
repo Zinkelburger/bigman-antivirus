@@ -24,7 +24,7 @@ const LAST: &str = "advisories.last_run";
 const POSTED: &str = "advisories.posted";
 
 /// What makes two rated findings the same update.
-fn identities(r: &Report) -> BTreeSet<String> {
+pub(super) fn identities(r: &Report) -> BTreeSet<String> {
     r.findings
         .iter()
         .filter(|f| f.severity != Severity::Info)

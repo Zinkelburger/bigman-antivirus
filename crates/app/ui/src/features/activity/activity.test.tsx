@@ -66,7 +66,7 @@ describe("Activity timeline", () => {
     expect(await screen.findByRole("option", { name: /Read the PDF \/home\/sam\/Downloads\/statement\.pdf/ })).toBeInTheDocument();
   });
 
-  it("filters to entries to review, and Mark as reviewed closes one with Undo", async () => {
+  it("filters to entries to review, and Mark as reviewed closes one with Take back", async () => {
     const { user } = renderWithDaemon(
       <>
         <Live />
@@ -74,7 +74,7 @@ describe("Activity timeline", () => {
       </>,
     );
     const toReview = await screen.findByRole("button", { name: /To review/ });
-    await waitFor(() => expect(toReview).toHaveTextContent("10"));
+    await waitFor(() => expect(toReview).toHaveTextContent("11"));
     await user.click(toReview);
     const list = screen.getByRole("listbox", { name: "Activity" });
     expect(within(list).getAllByRole("option").every((r) => r.textContent.includes("To review:"))).toBe(true);
@@ -82,9 +82,9 @@ describe("Activity timeline", () => {
     const panel = await screen.findByRole("dialog", { name: "The container API is reachable on port 2375" });
     await user.click(within(panel).getByRole("button", { name: "Mark as reviewed" }));
     expect(await screen.findByText("Marked as reviewed.")).toBeInTheDocument();
-    await waitFor(() => expect(toReview).toHaveTextContent("9"));
-    await user.click(screen.getByRole("button", { name: "Undo" }));
     await waitFor(() => expect(toReview).toHaveTextContent("10"));
+    await user.click(screen.getByRole("button", { name: "Take back" }));
+    await waitFor(() => expect(toReview).toHaveTextContent("11"));
   });
 
   it("keeps 10,000 entries scrollable by rendering only what is visible", async () => {

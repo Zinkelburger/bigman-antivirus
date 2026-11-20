@@ -15,7 +15,7 @@ describe("Hardening", () => {
     expect(rows[0]).toHaveTextContent("Turn off the SSH server");
     expect(within(rows[0] as HTMLElement).getByRole("button", { name: "Turn off…" })).toBeInTheDocument();
     expect(within(screen.getByRole("list", { name: "Optional" })).getAllByRole("listitem")).toHaveLength(2);
-    expect(screen.getByRole("tab", { name: "Hardening 3" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "Hardening, 3 to review" })).toHaveAttribute("aria-selected", "true");
   });
 
   it("gives every suggestion a heading under its group, and says which changes ask for a password", async () => {
@@ -55,7 +55,7 @@ describe("Hardening", () => {
     await user.click(await within(dialog).findByRole("button", { name: "Change" }));
     await within(dialog).findByText(/done\./);
     await user.keyboard("{Escape}");
-    const changed = await screen.findByRole("list", { name: "Changed by Bigman" });
+    const changed = await screen.findByRole("list", { name: "Changes Bigman made" });
     await user.click(within(changed).getByRole("button", { name: "Undo…" }));
     const undo = await screen.findByRole("dialog", { name: "Undo: Stop programs from reading each other's memory" });
     expect(await within(undo).findByText(/rm -f -- \/etc\/sysctl\.d\/90-bigman-ptrace-scope\.conf/)).toBeInTheDocument();
@@ -82,10 +82,10 @@ describe("Hardening", () => {
     expect(within(panel).getByText(/mokutil --import/)).toBeInTheDocument();
     await user.click(within(panel).getByRole("button", { name: "Leave as it is…" }));
     // The dialog names the setting and changes nothing on the computer, so it lists no commands.
-    const dialog = await screen.findByRole("dialog", { name: "Stop suggesting: Turn on Secure Boot" });
+    const dialog = await screen.findByRole("dialog", { name: "Leave as it is: Turn on Secure Boot" });
     expect(await within(dialog).findByText(/Nothing on this computer changes/)).toBeInTheDocument();
     expect(within(dialog).queryByText("Exactly what changes")).not.toBeInTheDocument();
-    await user.click(within(dialog).getByRole("button", { name: "Stop suggesting" }));
+    await user.click(within(dialog).getByRole("button", { name: "Leave as it is" }));
     expect(await within(dialog).findByText(/no longer counts it/)).toBeInTheDocument();
     await user.keyboard("{Escape}");
     const kept = await screen.findByRole("list", { name: "Left as it is" });

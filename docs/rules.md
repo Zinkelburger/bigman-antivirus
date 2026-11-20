@@ -45,7 +45,7 @@ Every finding Bigman shows comes from one of these rules. Each has a synthetic f
 | `persistence.privilege` | High | A startup file gained elevated privileges | HI-17, HI-18 |
 | `persistence.metadata` | Review | A startup file changed permissions or owner | HI-01, HI-05, HI-19 |
 | `persistence.removed` | Review | A startup file was removed | HI-01, HI-02, HI-03, HI-04, HI-05 |
-| `persistence.initial` | Info | Startup file recorded for the first baseline | HI-01, HI-02, HI-03, HI-04, HI-05 |
+| `persistence.initial` | Info | Startup file recorded for the first list | HI-01, HI-02, HI-03, HI-04, HI-05 |
 | `receipt.hook.sensitive_path` | Review | An install script writes to a startup or authentication path | DP-09, DP-11, HI-05 |
 | `receipt.hook.download` | High | An install script downloads something | DP-09, DP-11, DP-18 |
 | `receipt.hook.obfuscation` | Review | An install script contains encoded or hidden code | DP-01, DP-09, DP-11 |
@@ -93,8 +93,8 @@ Every finding Bigman shows comes from one of these rules. Each has a synthetic f
 | `skill.memory-write` | Review | A skill changes agent memory or settings files | SC-25, SC-21, HI-05 |
 | `skill.html-comment` | Review | A skill has text hidden in an HTML comment | SC-25, SC-21 |
 | `skill.script-exfil` | High | A skill's code reads credentials and connects out | SC-25, SC-23 |
-| `skill.changed` | Review | An approved skill or plugin changed | SC-25, SC-05, DS-06 |
-| `skill.unreviewed` | Info | Skills and plugins not reviewed yet | SC-25 |
+| `skill.changed` | Review | A skill or plugin you marked as known changed | SC-25, SC-05, DS-06 |
+| `skill.unreviewed` | Info | Skills and plugins not marked as known yet | SC-25 |
 | `lockfile.non-registry` | Review | A dependency comes from outside the registry | SC-02, SC-13 |
 | `lockfile.missing-integrity` | Review | A dependency has no integrity hash | SC-13 |
 | `lockfile.install-hook` | Info | A dependency runs an install script | SC-01 |
@@ -420,9 +420,9 @@ What you can do: Switch to your desktop keyring's credential helper and revoke t
 
 **A startup file changed** (Review)
 
-A file that starts programs for you (a systemd unit, autostart entry, shell profile, cron file), a file that starts one on an event (a D-Bus service file, a systemd generator, a network dispatcher script), or a program in a developer tool folder (npm's global prefix, nvm, pnpm, ~/.cargo/bin, ~/go/bin), is new or different from the baseline you accepted.
+A file that starts programs for you (a systemd unit, autostart entry, shell profile, cron file), a file that starts one on an event (a D-Bus service file, a systemd generator, a network dispatcher script), or a program in a developer tool folder (npm's global prefix, nvm, pnpm, ~/.cargo/bin, ~/go/bin), is new or different from the list you marked as known.
 
-What you can do: Review the file and the package that owns it before accepting it into the baseline.
+What you can do: Review the file and the package that owns it before you mark the list as known.
 
 ## `persistence.owned_modified`
 
@@ -460,7 +460,7 @@ What you can do: Read the file. If you did not put it there, delete it and check
 
 **A new editor extension** (Review)
 
-An extension appeared in VS Code, VSCodium, Cursor or Windsurf since the baseline. Extensions run with your permissions whenever the editor starts, and a project's setup step or a stolen publisher account can install one.
+An extension appeared in VS Code, VSCodium, Cursor or Windsurf since you marked the startup files as known. Extensions run with your permissions whenever the editor starts, and a project's setup step or a stolen publisher account can install one.
 
 What you can do: If you did not install it, remove it in the editor and check what ran just before it appeared.
 
@@ -468,7 +468,7 @@ What you can do: If you did not install it, remove it in the editor and check wh
 
 **An editor extension was updated** (Info)
 
-An extension's version changed since the baseline, which is what the editor's own updates do.
+An extension's version changed since you marked the startup files as known, which is what the editor's own updates do.
 
 What you can do: Nothing to do if the editor updates its extensions.
 
@@ -494,23 +494,23 @@ What you can do: Remove the setuid bit or capability unless you know why it is t
 
 A startup or configuration file has the same content as before but a different mode or owner.
 
-What you can do: Check why before accepting the new baseline; a writable startup file lets other users change what runs for you.
+What you can do: Check why before you mark the list as known; a writable startup file lets other users change what runs for you.
 
 ## `persistence.removed`
 
 **A startup file was removed** (Review)
 
-A startup file in your baseline is gone.
+A startup file in the list you marked as known is gone.
 
 What you can do: Check whether an update or your own change explains it.
 
 ## `persistence.initial`
 
-**Startup file recorded for the first baseline** (Info)
+**Startup file recorded for the first list** (Info)
 
-There is no baseline yet, so every startup file is listed for review.
+Nothing is marked as known yet, so every startup file is listed for you to look through.
 
-What you can do: Review the list, then accept it as the baseline to compare future changes against.
+What you can do: Look through the list, then mark it as known; later comparisons show only what changes after that.
 
 ## `receipt.hook.sensitive_path`
 
@@ -890,19 +890,19 @@ What you can do: Read what it reads and where it sends it before running it.
 
 ## `skill.changed`
 
-**An approved skill or plugin changed** (Review)
+**A skill or plugin you marked as known changed** (Review)
 
-A file of a skill or plugin you approved was added, removed or changed since your approval. Updates are usually ordinary; a trusted skill turning malicious in an update looks exactly the same.
+A file of a skill or plugin you marked as known was added, removed or changed since you marked it. Updates are usually ordinary; a trusted skill turning malicious in an update looks exactly the same.
 
-What you can do: Read the changed files, then approve the new version in Protect > AI skills.
+What you can do: Read the changed files, then mark the new version as known in Protect > AI skills.
 
 ## `skill.unreviewed`
 
-**Skills and plugins not reviewed yet** (Info)
+**Skills and plugins not marked as known yet** (Info)
 
-Installed skills and plugins you have not approved. Approving records the exact files you read so a later change is reported; it is not a verdict on the skill.
+Installed skills and plugins you have not marked as known. Marking one records the exact files you read so a later change is reported; it is not a verdict on the skill.
 
-What you can do: Read each one in Protect > AI skills and approve the version you read.
+What you can do: Read each one in Protect > AI skills and mark the version you read as known.
 
 ## `lockfile.non-registry`
 

@@ -380,3 +380,87 @@ fn approving_a_skill_closes_its_entries_and_taking_the_approval_back_reopens_the
         [(Verb::Approve, false), (Verb::TakeBackApproval, true)]
     );
 }
+
+fn decisions(daemon: &Daemon) -> Vec<bigman_core::model::PastDecision> {
+    match daemon.handle(Request::Decisions { limit: 50 }, &runner::cancel()) {
+        Response::Decisions(d) => d,
+        other => panic!("decisions: {other:?}"),
+    }
+}
+
+#[test]
+fn past_decisions_list_every_closing_with_the_way_to_take_it_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = Daemon::new(store(&dir)).unwrap();
+    let t = &daemon.timeline;
+    let mut source = Queued::default();
+    source.0.lock().unwrap().extend([
+        finding("listener:a", Severity::Review, 100),
+        finding("listener:b", Severity::High, 100),
+    ]);
+    t.run_source(&mut source, &daemon.store, 100);
+    assert!(decisions(&daemon).is_empty(), "nothing decided yet");
+
+    // Mark as reviewed: listed, with its sentence, and reopenable while it holds.
+    t.close_shown(SourceId::Listener, "listener:a", i64::MAX);
+    let list = decisions(&daemon);
+    assert_eq!(list.len(), 1, "{list:?}");
+    assert_eq!(list[0].verb, Verb::Looked);
+    assert!(list[0].reopenable && list[0].undo.is_none());
+    assert_eq!(
+        list[0].items[0].summary.as_deref(),
+        Some("listener:a listens on every network interface")
+    );
+
+    // Bigman's own closing is listed too, and is never offered back.
+    t.record_closings(
+        &[(SourceId::Listener, "listener:b".into())],
+        Verb::NoLongerApplies,
+        bigman_core::model::BY_BIGMAND,
+        "later check",
+    );
+    let list = decisions(&daemon);
+    assert_eq!(list[0].verb, Verb::NoLongerApplies, "newest first");
+    assert!(!list[0].reopenable && list[0].undo.is_none());
+
+    // Taking a decision back is a decision of its own; the one it undid no
+    // longer offers to be taken back.
+    let Response::Attention(_) = daemon.handle(
+        Request::ReopenItem {
+            source: SourceId::Listener,
+            key: "listener:a".into(),
+        },
+        &runner::cancel(),
+    ) else {
+        panic!("reopen")
+    };
+    let list = decisions(&daemon);
+    assert_eq!(list[0].verb, Verb::Reopen);
+    assert!(list[0].reopen && !list[0].reopenable);
+    let looked = list.iter().find(|d| d.verb == Verb::Looked).unwrap();
+    assert!(!looked.reopenable, "it no longer holds");
+}
+
+#[test]
+fn readiness_lists_every_scheduled_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = Daemon::new(store(&dir)).unwrap();
+    let Response::Readiness(r) = daemon.handle(Request::Readiness, &runner::cancel()) else {
+        panic!("readiness")
+    };
+    let names: Vec<&str> = r.checks.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "running",
+            "skills",
+            "hardening",
+            "updates",
+            "startup",
+            "package_sources",
+            "signatures"
+        ]
+    );
+    assert!(r.checks.iter().all(|c| c.last.is_none() && !c.off), "{r:?}");
+    assert_eq!(r.baseline, None, "nobody marked the startup files as known");
+}

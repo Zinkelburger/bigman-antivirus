@@ -83,7 +83,7 @@ export function WaitingIndicator() {
     <span className="inline-flex items-center gap-2 font-semibold text-ink">
       {hidden.waiting.receipt.manager} is waiting for you
       <ActionButton variant="quiet" onClick={() => show(hidden.waiting.receipt.id)}>
-        Open
+        Show it
       </ActionButton>
     </span>
   );

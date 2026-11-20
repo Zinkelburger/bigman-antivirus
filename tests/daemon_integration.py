@@ -428,7 +428,7 @@ sys.exit(1 if detected else 0)
 
         # Leave as it is changes nothing on the computer, and its own outcome offers the reverse.
         keep = {'kind': 'keep_setting', 'id': 'harden.screen_lock', 'keep': True}
-        assert value({'type': 'preview', 'action': keep}, 'plan')['title'] == 'Stop suggesting: Lock the screen when you step away'
+        assert value({'type': 'preview', 'action': keep}, 'plan')['title'] == 'Leave as it is: Lock the screen when you step away'
         left = value({'type': 'apply', 'action': keep}, 'done')
         assert left['undo'] == {'kind': 'keep_setting', 'id': 'harden.screen_lock', 'keep': False}
         assert next(s for s in value({'type': 'hardening'}, 'hardening')['suggestions'] if s['id'] == 'harden.screen_lock')['kept']

@@ -5,19 +5,34 @@ import { ProtectPage } from "./ProtectPage";
 import { useShell } from "@/shell/store";
 
 describe("Protect startup files", () => {
-  it("says a baseline is a starting point and points at the rated entries before accepting", async () => {
+  it("shows the list the schedule made, for you to look through and mark as known", async () => {
     useShell.setState({ protectView: "startup" });
     const { user } = renderWithDaemon(<ProtectPage />);
-    await user.click(await screen.findByRole("button", { name: "Compare startup files" }));
-    expect(await screen.findByText(/It does not mark anything as trustworthy/)).toBeInTheDocument();
-    expect(screen.getByText(/2 entries are rated 1 High and 1 Review/)).toBeInTheDocument();
-    expect(screen.queryByText(/saves this list as normal/)).not.toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Look through your 8 startup entries, then mark them as known" })).toBeInTheDocument();
+    expect(screen.getByText(/Compared .* ago\. Bigman compares them every six hours/)).toBeInTheDocument();
+    expect(await screen.findByText(/It does not say anything in it is trustworthy/)).toBeInTheDocument();
+    expect(screen.getByText(/1 entry is rated 1 Review/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Mark as known…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Mark the startup files as known" });
+    await user.click(await within(dialog).findByRole("button", { name: "Mark as known" }));
+    expect(await within(dialog).findByText(/Later comparisons show only what changes/)).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Undo" })).toBeInTheDocument();
+  });
+
+  it("compares a changed list on demand after the startup files were marked as known", async () => {
+    useShell.setState({ protectView: "startup" });
+    const { user } = renderWithDaemon(<ProtectPage />, "calm");
+    expect(await screen.findByText(/^Marked as known on/)).toBeInTheDocument();
+    expect(screen.getByText(/^No findings from these checks\. Ran at/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Check now" }));
+    expect(await screen.findByRole("heading", { name: /to review since you marked the startup files as known/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Take back the mark…" })).toBeInTheDocument();
   });
 });
 
 describe("Protect", () => {
   it("scans the Downloads folder and shows the result", async () => {
-    useShell.setState({ protectView: "scans" });
+    useShell.setState({ protectView: "files" });
     const { user } = renderWithDaemon(<ProtectPage />, "calm");
     await user.click(await screen.findByRole("button", { name: "Scan with ClamAV" }));
     const result = await screen.findByRole("region", { name: "Result" });
@@ -26,9 +41,10 @@ describe("Protect", () => {
   });
 
   it("quarantines a flagged file after a preview, with Undo in the result", async () => {
-    useShell.setState({ protectView: "scans" });
+    useShell.setState({ protectView: "files" });
     const { user } = renderWithDaemon(<ProtectPage />);
-    await user.click(await screen.findByRole("button", { name: "Open" }));
+    // The flagged file is decided right in the view, under what the last scan found.
+    expect(await screen.findByRole("heading", { name: /1 file to review from the scan of/ })).toBeInTheDocument();
     await user.click(await screen.findByRole("button", { name: "Quarantine…" }));
     const dialog = await screen.findByRole("dialog", { name: "Quarantine a file" });
     expect(await within(dialog).findByText(/invoice-copy\.zip/)).toBeInTheDocument();
@@ -39,7 +55,7 @@ describe("Protect", () => {
   });
 
   it("restores from quarantine", async () => {
-    useShell.setState({ protectView: "quarantine" });
+    useShell.setState({ protectView: "files" });
     const { user } = renderWithDaemon(<ProtectPage />);
     await user.click(await screen.findByRole("row", { name: /old-installer\.run/ }));
     await user.click(await screen.findByRole("button", { name: "Restore…" }));
@@ -188,8 +204,8 @@ describe("Protect updates", () => {
   it("checks for security updates and lists the exploited one first", async () => {
     useShell.setState({ protectView: "updates" });
     const { user } = renderWithDaemon(<ProtectPage />);
-    expect(await screen.findByText("Security updates have not been checked yet.")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Check for updates" }));
+    expect(await screen.findByText("Bigman has not checked for security updates yet.")).toBeInTheDocument();
+    await user.click(screen.getAllByRole("button", { name: "Check now" })[0] as HTMLElement);
     const result = await screen.findByRole("region", { name: "Result" });
     const rows = within(within(result).getByRole("grid", { name: "Findings" })).getAllByRole("row").slice(1);
     expect(rows[0]).toHaveTextContent("fixes a vulnerability known to be exploited");
@@ -202,23 +218,23 @@ describe("Protect updates", () => {
     useShell.setState({ protectView: "updates" });
     const { user } = renderWithDaemon(<ProtectPage />);
     const sources = await screen.findByRole("region", { name: "Package sources" });
-    expect(within(sources).getByText("Package sources have not been checked yet.")).toBeInTheDocument();
-    await user.click(within(sources).getByRole("button", { name: "Check package sources" }));
+    expect(within(sources).getByText("Bigman has not read your package sources yet.")).toBeInTheDocument();
+    await user.click(within(sources).getByRole("button", { name: "Check now" }));
     const result = await within(sources).findByRole("region", { name: "Result" });
     expect(within(result).getAllByText(/outranks the distribution/).length).toBeGreaterThan(0);
   });
 });
 
 describe("Protect AI skills", () => {
-  it("lists skills and plugins, opens one with what it runs, and approves the version read", async () => {
+  it("lists skills and plugins, opens one with what it runs, and marks the version read as known", async () => {
     useShell.setState({ protectView: "skills" });
     const { user } = renderWithDaemon(<ProtectPage />);
-    await user.click(await screen.findByRole("button", { name: "Check skills and plugins" }));
-    expect(await screen.findByRole("heading", { name: "4 skills and plugins · 1 changed since you approved them · 2 not reviewed · 3 with findings" })).toBeInTheDocument();
+    await user.click(await screen.findByRole("button", { name: "Check now" }));
+    expect(await screen.findByRole("heading", { name: "4 skills and plugins · 1 changed since you marked them as known · 2 not marked as known yet · 3 with findings" })).toBeInTheDocument();
     const grid = screen.getByRole("grid", { name: "Skills and plugins" });
     const rows = within(grid).getAllByRole("row").slice(1);
     expect(rows[0]).toHaveTextContent("deploy-helper");
-    expect(rows[0]).toHaveTextContent("Changedsince you approved it 12 days ago");
+    expect(rows[0]).toHaveTextContent("Changedsince you marked it as known 12 days ago");
     // Focus moves to the result, and the badge never stands for the count.
     expect(screen.getByRole("heading", { name: /^4 skills and plugins/ })).toHaveFocus();
     expect(within(grid).getByRole("row", { name: /repo-setup/ })).toHaveTextContent("High3 findings");
@@ -233,11 +249,11 @@ describe("Protect AI skills", () => {
     // The SKILL.md is shown with the cited line marked.
     expect(within(panel).getAllByText("skill.download-and-run").length).toBeGreaterThan(0);
 
-    await user.click(within(panel).getByRole("button", { name: "Approve…" }));
-    const dialog = await screen.findByRole("dialog", { name: "Approve this version" });
+    await user.click(within(panel).getByRole("button", { name: "Mark as known…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Mark this version as known" });
     expect(await within(dialog).findByText(/It has a High finding, "Its instructions download and run a program", and 2 more to review/)).toBeInTheDocument();
-    await user.click(within(dialog).getByRole("button", { name: "Approve" }));
-    expect(await within(dialog).findByText("repo-setup is approved as it is now.")).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Mark as known" }));
+    expect(await within(dialog).findByText("repo-setup is marked as known as it is now.")).toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: "Undo" })).toBeInTheDocument();
   });
 });
@@ -246,10 +262,12 @@ describe("Protect Running system", () => {
   it("lists what the two views disagree about first, and marks a row as known after a preview", async () => {
     useShell.setState({ protectView: "running" });
     const { user } = renderWithDaemon(<ProtectPage />);
-    // Before the first check: what it does, in words that need no glossary.
-    expect(await screen.findByText(/asks your system three questions in two different ways/)).toBeInTheDocument();
-    await user.click(await screen.findByRole("button", { name: "Check the running system" }));
-    const heading = await screen.findByRole("heading", { name: "4 to review · 2 listed for information · 1 marked as known" });
+    // The schedule has checked already; checking now is one quiet button.
+    await screen.findByRole("grid", { name: "Running system" });
+    expect(screen.getByText(/asks your system three questions in two different ways/)).toBeInTheDocument();
+    expect(screen.getByText(/^Checked .* ago\. Bigman checks every ten minutes\.$/)).toBeInTheDocument();
+    await user.click(await screen.findByRole("button", { name: "Check now" }));
+    const heading = await screen.findByRole("heading", { name: "4 rated Review or High, not marked as known · 2 listed for information · 1 marked as known" });
     expect(heading).toHaveFocus();
     const grid = screen.getByRole("grid", { name: "Running system" });
     const rows = within(grid).getAllByRole("row").slice(1);
@@ -278,14 +296,14 @@ describe("Protect Running system", () => {
     await user.click(within(dialog).getByRole("button", { name: "Close dialog" }));
     // The panel follows the mark without losing its place, and focus stays in it.
     const taken = await within(panel).findByRole("button", { name: "Take back the mark…" });
-    expect(await screen.findByRole("heading", { name: "3 to review · 2 listed for information · 2 marked as known" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "3 rated Review or High, not marked as known · 2 listed for information · 2 marked as known" })).toBeInTheDocument();
     expect(taken).toHaveFocus();
   });
 
   it("gives a command to copy instead of one written into a sentence", async () => {
     useShell.setState({ protectView: "running" });
     const { user } = renderWithDaemon(<ProtectPage />);
-    await user.click(await screen.findByRole("button", { name: "Check the running system" }));
+    await user.click(await screen.findByRole("button", { name: "Check now" }));
     const grid = await screen.findByRole("grid", { name: "Running system" });
     await user.click(within(grid).getByRole("row", { name: /updater is running/ }));
     const panel = await screen.findByRole("dialog", { name: "updater is running and its file was deleted" });
@@ -295,7 +313,7 @@ describe("Protect Running system", () => {
   it("shows the one calm result on a quiet computer, and still lists what it saw", async () => {
     useShell.setState({ protectView: "running" });
     const { user } = renderWithDaemon(<ProtectPage />, "calm");
-    await user.click(await screen.findByRole("button", { name: "Check the running system" }));
+    await user.click(await screen.findByRole("button", { name: "Check now" }));
     expect(await screen.findByRole("heading", { name: "2 listed for information · 1 marked as known" })).toBeInTheDocument();
     expect(screen.getByText(/^No findings from these checks\. Ran at/)).toBeInTheDocument();
     expect(within(screen.getByRole("grid", { name: "Running system" })).getAllByRole("row")).toHaveLength(4);
@@ -304,7 +322,7 @@ describe("Protect Running system", () => {
   it("leads with Incomplete when part of the system could not be read", async () => {
     useShell.setState({ protectView: "running" });
     const { user } = renderWithDaemon(<ProtectPage />, "incomplete");
-    await user.click(await screen.findByRole("button", { name: "Check the running system" }));
+    await user.click(await screen.findByRole("button", { name: "Check now" }));
     expect(await screen.findByText("Some of the running system could not be read")).toBeInTheDocument();
     expect(screen.queryByText(/^No findings from these checks/)).not.toBeInTheDocument();
   });
@@ -312,14 +330,14 @@ describe("Protect Running system", () => {
   it("offers no mark on a row where two views disagree, and offers to check again instead", async () => {
     useShell.setState({ protectView: "running" });
     const { user } = renderWithDaemon(<ProtectPage />);
-    await user.click(await screen.findByRole("button", { name: "Check the running system" }));
+    await user.click(await screen.findByRole("button", { name: "Check now" }));
     const grid = await screen.findByRole("grid", { name: "Running system" });
     await user.click(within(grid).getByRole("row", { name: /0\.0\.0\.0:4444/ }));
     const panel = await screen.findByRole("dialog", { name: /0\.0\.0\.0:4444/ });
     expect(within(panel).queryByRole("button", { name: "Mark as known…" })).not.toBeInTheDocument();
     expect(within(panel).getByText("Cannot be marked as known")).toBeInTheDocument();
     expect(within(panel).queryByText("A mark holds while these stay the same")).not.toBeInTheDocument();
-    const again = within(panel).getByRole("button", { name: "Check again" });
+    const again = within(panel).getByRole("button", { name: "Check now" });
     await user.click(again);
     expect(await within(panel).findByText(/^Checked .*\. Still listed\.$/)).toBeInTheDocument();
     expect(again).toHaveFocus();
@@ -378,7 +396,7 @@ describe("Protect Running system", () => {
   it("offers Stop and watch on a program row, and says when it cannot be started again", async () => {
     useShell.setState({ protectView: "running" });
     const { user } = renderWithDaemon(<ProtectPage />);
-    await user.click(await screen.findByRole("button", { name: "Check the running system" }));
+    await user.click(await screen.findByRole("button", { name: "Check now" }));
     const grid = await screen.findByRole("grid", { name: "Running system" });
     await user.click(within(grid).getByRole("row", { name: /updater is running/ }));
     const panel = await screen.findByRole("dialog", { name: "updater is running and its file was deleted" });
@@ -390,9 +408,44 @@ describe("Protect Running system", () => {
   it("says so plainly when nothing is listed", async () => {
     useShell.setState({ protectView: "running" });
     const { user } = renderWithDaemon(<ProtectPage />, "empty");
-    await user.click(await screen.findByRole("button", { name: "Check the running system" }));
+    await user.click(await screen.findByRole("button", { name: "Check now" }));
     expect(await screen.findByRole("heading", { name: "Nothing is listed from the parts that were read" })).toBeInTheDocument();
     expect(screen.getByText(/^No findings from these checks\. Ran at/)).toBeInTheDocument();
     expect(screen.queryByRole("grid", { name: "Running system" })).not.toBeInTheDocument();
+  });
+});
+
+describe("Protect groups and decisions", () => {
+  it("groups the views by the question they answer, and opens where something waits", async () => {
+    useShell.setState({ protectView: null });
+    renderWithDaemon(<ProtectPage />);
+    const tabs = await screen.findByRole("tablist", { name: "Protect" });
+    expect(within(tabs).getByText("To review")).toBeInTheDocument();
+    expect(within(tabs).getByText("Records and tools")).toBeInTheDocument();
+    expect(await within(tabs).findByRole("tab", { name: "Running, 2 to review" })).toHaveAttribute("aria-selected", "true");
+    expect(within(tabs).getAllByRole("tab").map((t) => t.textContent)).toEqual([
+      "Running2",
+      "Startup files1",
+      "AI skills1",
+      "Files1",
+      "Hardening3",
+      "Updates",
+      "Decisions",
+      "Canaries",
+      "Audits",
+    ]);
+  });
+
+  it("lists past decisions with who made them and takes one back", async () => {
+    useShell.setState({ protectView: "decisions" });
+    const { user } = renderWithDaemon(<ProtectPage />);
+    const list = await screen.findByRole("list", { name: "Decisions" });
+    const row = within(list).getByText("Marked as reviewed").closest("li");
+    if (!row) throw new Error("decision missing");
+    expect(row).toHaveTextContent("beam.smp listens on every network interface");
+    expect(row).toHaveTextContent("By you (sam)");
+    await user.click(within(row).getByRole("button", { name: "Take back" }));
+    expect(await screen.findByText("Taken back. It counts as an entry to review again.")).toBeInTheDocument();
+    expect(await within(list).findByText("Took back Mark as reviewed")).toBeInTheDocument();
   });
 });

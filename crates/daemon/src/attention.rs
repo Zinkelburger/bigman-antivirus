@@ -11,7 +11,10 @@ use crate::{timeline::Timeline, Daemon};
 use bigman_core::{
     actions::Action,
     checks::{known, running, scan, skills},
-    model::{Closing, Event, Link, OpenItem, Report, Severity, SourceId, Verb, BY_BIGMAND},
+    model::{
+        Closing, DecidedItem, Event, Link, OpenItem, PastDecision, Report, Severity, SourceId,
+        Verb, BY_BIGMAND,
+    },
     sources::{hardening_key, open_suggestions},
     store::Store,
 };
@@ -318,10 +321,13 @@ pub fn after_action(daemon: &Daemon, action: &Action) {
         }
         Action::AcceptBaseline { report } => {
             t.record_closings(&startup_items(daemon), Verb::AcceptBaseline, by, report);
+            // Compare against the new list on the next pass, not six hours later.
+            bigman_core::sources::run_soon(&t.db, "startup");
         }
         Action::RestorePreviousBaseline => {
             let items = closed_by(daemon, startup_items(daemon), Verb::AcceptBaseline);
             t.record_closings(&items, Verb::RestoreBaseline, by, "previous baseline");
+            bigman_core::sources::run_soon(&t.db, "startup");
         }
         Action::Harden { id } => {
             t.record_closings(
@@ -463,6 +469,94 @@ pub fn open_items(daemon: &Daemon) -> anyhow::Result<Vec<OpenItem>> {
             report_kind: report.map(|r| r.kind.clone()),
             event,
             decide,
+        });
+    }
+    Ok(out)
+}
+
+/// Past decisions for Protect > Decisions, newest first: the closings and
+/// reopenings recorded together (same verb, account, moment and subject) as
+/// one decision, with the action that takes it back while it is still the
+/// last word on every item it covered.
+pub fn past_decisions(daemon: &Daemon, limit: u32) -> anyhow::Result<Vec<PastDecision>> {
+    let db = &daemon.timeline.db;
+    // Several items per decision: read enough rows to fill `limit` groups.
+    let rows = db.recent_closings(limit.saturating_mul(8).clamp(1, 4_000))?;
+    let mut out: Vec<PastDecision> = vec![];
+    let mut groups: Vec<Vec<Closing>> = vec![];
+    for c in rows {
+        match groups.last_mut() {
+            Some(g)
+                if g[0].at == c.at
+                    && g[0].verb == c.verb
+                    && g[0].by == c.by
+                    && g[0].subject == c.subject
+                    && g[0].reopen == c.reopen =>
+            {
+                g.push(c)
+            }
+            _ => {
+                if groups.len() as u32 == limit {
+                    break;
+                }
+                groups.push(vec![c]);
+            }
+        }
+    }
+    // Only the newest acceptance can be taken back: undo puts back the one before.
+    let mut newest_baseline = true;
+    for g in groups {
+        let first = &g[0];
+        let holds = g.iter().all(|c| {
+            db.last_closing(c.source, &c.key)
+                .ok()
+                .flatten()
+                .is_some_and(|last| last.id == c.id)
+        });
+        let decided = !first.reopen && first.by != BY_BIGMAND && holds;
+        let undo = match first.verb {
+            _ if !decided => None,
+            Verb::MarkKnown => Some(Action::ForgetKnown {
+                key: first.subject.clone(),
+            }),
+            Verb::Approve => Some(Action::RevokeSkillApproval {
+                key: first.subject.clone(),
+            }),
+            Verb::AcceptBaseline if newest_baseline => Some(Action::RestorePreviousBaseline),
+            Verb::LeaveAsIs => Some(Action::KeepSetting {
+                id: first.subject.clone(),
+                keep: false,
+            }),
+            Verb::Harden => Some(Action::UndoHardening {
+                id: first.subject.clone(),
+            }),
+            _ => None,
+        };
+        if first.verb == Verb::AcceptBaseline && !first.reopen {
+            newest_baseline = false;
+        }
+        let items = g
+            .iter()
+            .map(|c| {
+                let entry = db.item_entry(c.source, &c.key, c.through).ok().flatten();
+                DecidedItem {
+                    source: c.source,
+                    key: c.key.clone(),
+                    summary: entry.as_ref().map(|e| e.summary.clone()),
+                    severity: entry.map(|e| e.severity),
+                }
+            })
+            .collect();
+        out.push(PastDecision {
+            id: first.id,
+            at: first.at,
+            verb: first.verb,
+            reopen: first.reopen,
+            by: first.by.clone(),
+            subject: first.subject.clone(),
+            items,
+            undo,
+            reopenable: decided && first.verb == Verb::Looked,
         });
     }
     Ok(out)

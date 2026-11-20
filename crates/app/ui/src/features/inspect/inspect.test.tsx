@@ -79,12 +79,13 @@ describe("Inspect", () => {
     expect(within(section).getByText(/holds a copy of this file/)).toBeInTheDocument();
   });
 
-  it("offers to install Podman instead when it is missing", async () => {
+  it("sends you to Setup to install Podman when it is missing", async () => {
     const { user } = renderWithDaemon(<InspectPage />, "empty");
     await user.type(await screen.findByLabelText("File, folder or HTTPS URL"), "/home/sam/Projects/take-home");
     await user.click(screen.getByRole("button", { name: "Inspect" }));
     const section = within(await screen.findByRole("region", { name: "Result" })).getByRole("region", { name: "Run it in a disposable container" });
-    expect(await within(section).findByRole("button", { name: "Install Podman…" })).toBeInTheDocument();
+    expect(await within(section).findByText(/This needs Podman, which is not installed/)).toBeInTheDocument();
+    expect(within(section).getByRole("button", { name: "Open Setup" })).toBeInTheDocument();
     expect(within(section).queryByRole("button", { name: "Open in a disposable container…" })).toBeNull();
   });
 

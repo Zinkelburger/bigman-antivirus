@@ -8,6 +8,7 @@ mod hardening;
 mod heartbeat;
 mod listeners;
 mod packages;
+mod periodic;
 mod preferences;
 mod projects;
 mod reports;
@@ -26,6 +27,9 @@ pub use hardening::{hardening_key, open_suggestions, Hardening};
 pub use heartbeat::{Heartbeat, DAEMON_STOPPED};
 pub use listeners::Listeners;
 pub use packages::{transaction_summary, Packages};
+pub use periodic::{
+    last_run as scheduled_last_run, period as scheduled_period, run_soon, Periodic,
+};
 pub use preferences::Preferences;
 pub use projects::Projects;
 pub use reports::Reports;
@@ -123,6 +127,9 @@ pub fn label(name: &str) -> &'static str {
         "export_journald" => "Sending records to the system journal",
         "export_file" => "Sending records to a file",
         "hardening" => "Hardening suggestions, every ten minutes",
+        "startup" => "Startup files, compared every six hours and after package changes",
+        "package_sources" => "Package sources, read daily and after package changes",
+        "signatures" => "Malware signatures, downloaded daily",
         _ => "Other",
     }
 }
@@ -218,6 +225,9 @@ pub fn linux_sources(stop: crate::runner::Cancel) -> Vec<Box<dyn Source>> {
         Box::new(Skills::new(crate::checks::skills::Places::current())),
         Box::new(Running::new(stop.clone())),
         Box::new(Hardening::new(stop.clone())),
+        Box::new(Periodic::startup(stop.clone())),
+        Box::new(Periodic::package_sources(stop.clone())),
+        Box::new(Periodic::signatures(stop.clone())),
     ];
     if let Some(history) = linux::package_history() {
         sources.push(Box::new(Packages::new(

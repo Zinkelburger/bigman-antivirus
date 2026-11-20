@@ -43,7 +43,9 @@ describe("Setup notifications", () => {
 
   it("shows which sources cannot read and why", async () => {
     renderWithDaemon(<SetupPage />);
-    expect(await screen.findByText(/not collected \(no permission to read\)/)).toBeInTheDocument();
+    expect((await screen.findAllByText(/not collected \(no permission to read\)/)).length).toBeGreaterThan(0);
+    expect(screen.getByRole("heading", { name: "Every source can read (not done)" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Join systemd-journal…" })).toBeInTheDocument();
   });
 });
 
@@ -52,7 +54,7 @@ describe("Setup checks that run on their own", () => {
     const { user } = renderWithDaemon(<SetupPage />);
     const row = (await screen.findByText("New files in Downloads")).closest("li");
     if (!row) throw new Error("Downloads source missing");
-    expect(within(row).getByText(/read /)).toBeInTheDocument();
+    expect(within(row).getByText(/ran /)).toBeInTheDocument();
     await user.click(screen.getByRole("switch", { name: /Check new downloads/ }));
     expect(await within(row).findByText(/· off/)).toBeInTheDocument();
   });
@@ -111,9 +113,10 @@ describe("Setup sending records", () => {
 
   it("shows a sink that cannot write as not sending, with its error, beside the sources", async () => {
     renderWithDaemon(<SetupPage />, "incomplete");
-    // Once under the export section and once among the sources, each with the error verbatim.
+    // Under the export section with the error verbatim, among the sources, and as a readiness item not done.
     await waitFor(() => expect(screen.getAllByText(/not sending; records wait and are retried/)).toHaveLength(2));
-    expect(screen.getAllByText(/Cannot write to the journal at \/run\/systemd\/journal\/socket/)).toHaveLength(2);
+    expect(screen.getAllByText(/Cannot write to the journal at \/run\/systemd\/journal\/socket/).length).toBeGreaterThan(0);
+    expect(screen.getByRole("heading", { name: "Records are being written for your log collector (not done)" })).toBeInTheDocument();
     const row = screen.getByText("Sending records to the system journal").closest("li");
     if (!row) throw new Error("export source missing");
     expect(within(row).getByText(/not sending/)).toBeInTheDocument();
@@ -131,10 +134,12 @@ describe("Setup when an organization manages Bigman", () => {
   it("says first that Bigman is managed, what is fixed, what is sent and where, who to ask, and that it runs as you", async () => {
     renderWithDaemon(<SetupPage />, "managed");
     const panel = (await screen.findByRole("heading", { name: "Managed by your organization" })).closest("li");
+    // The details sit in a disclosure under the statement: present, one click away.
     if (!panel) throw new Error("managed panel missing");
     expect(panel.parentElement?.firstElementChild).toBe(panel);
     const text = panel.textContent;
-    expect(text).toMatch(/Your organization manages Bigman on this computer\./);
+    // One plain statement first: who manages it, how much it decides, what it receives.
+    expect(text).toMatch(/IT Security manages Bigman on this computer\. It decides 5 settings, shown below as set by your organization, and receives every Activity entry and a heartbeat every 5 minutes\. Everything else is yours to decide\./);
     expect(text).toMatch(/Checks that run on their own: it keeps Check new downloads and Check for security updates on\./);
     expect(text).toMatch(/Notifications: it keeps Findings to review on\./);
     expect(await within(panel).findByText(/What is sent: every Activity entry, with its evidence/)).toBeInTheDocument();
@@ -142,18 +147,18 @@ describe("Setup when an organization manages Bigman", () => {
     expect(text).toMatch(/Whole files and Bigman's reports are not sent\./);
     expect(text).toMatch(/Your organization fixes sending to the system journal and whether evidence is included\./);
     expect(text).toMatch(/checks\.watch_everything \(not something this version of Bigman knows\)/);
-    expect(text).toMatch(/Bigman still runs as you\. .*you can stop it under Background checks; your organization then sees a last record saying it stopped/);
+    expect(text).toMatch(/Bigman still runs as you, and you can stop it; your organization then sees that it stopped\./);
+    expect(text).toMatch(/You can stop it under Bigman's readiness; your organization then sees a last record saying it stopped/);
     expect(text).toMatch(/Who to ask about these settings: IT Security · security@example\.com · https:\/\/intranet\.example\/security\./);
     expect(text).toMatch(/The settings come from \/etc\/bigman\/policy\.toml/);
   });
 
-  it("shows each locked switch in its real state, disabled, and still lets you change the others", async () => {
+  it("shows each locked setting as its state, not as a switch, and still lets you change the others", async () => {
     const { user } = renderWithDaemon(<SetupPage />, "managed");
-    const downloads = await screen.findByRole("switch", { name: "Check new downloads" });
-    expect(downloads).toBeDisabled();
-    expect(downloads).toHaveAttribute("aria-checked", "true");
-    expect(downloads).toHaveAccessibleDescription(/Set by your organization/);
-    expect(screen.getByRole("switch", { name: /Findings to review/ })).toBeDisabled();
+    expect(await screen.findByText("Check for security updates")).toBeInTheDocument();
+    expect(screen.queryByRole("switch", { name: "Check new downloads" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("switch", { name: /Findings to review/ })).not.toBeInTheDocument();
+    expect(screen.getAllByText("On. Set by your organization.").length).toBe(3);
     const projects = screen.getByRole("switch", { name: "Check new project folders" });
     expect(projects).toBeEnabled();
     await user.click(projects);
@@ -166,7 +171,7 @@ describe("Setup when an organization manages Bigman", () => {
     renderWithDaemon(<SetupPage />, "managed");
     expect(await screen.findByText("On: every Activity entry, and a heartbeat every 5 minutes, go to the system journal.")).toBeInTheDocument();
     expect(screen.getByText("Set by your organization: sending to the system journal and whether evidence is included.")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Turn off…" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Turn off…" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Also write a file…" })).toBeEnabled();
   });
 

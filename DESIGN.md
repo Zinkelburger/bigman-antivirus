@@ -309,7 +309,7 @@ Two radii and a pill. Controls (buttons, inputs, selects, badges, focus rings, s
 ### Buttons (ActionButton)
 Every action control; it names its action and shows progress inline.
 - **Shape:** 32 px tall, 12 px horizontal padding, 4 px radius, 1 px border, body 600, optional 15 px leading icon, 6 px gap.
-- **Primary:** accent fill and border, `accent-ink` text. One per page header (e.g. "Run checkup"), plus the confirm and close buttons in dialogs.
+- **Primary:** accent fill and border, `accent-ink` text. At most one per view (e.g. "Look through the list" in Overview's steps left), plus the confirm and close buttons in dialogs. A scheduled check's "Check now" is always quiet.
 - **Secondary (default):** `surface` fill, `rule-strong` border, `ink` text.
 - **Quiet:** transparent, no visible border, `ink` text; Cancel, "Open the latest", inline actions.
 - **Hover / Focus:** primary brightens (`brightness(1.1)`), secondary fills `ground`, quiet fills `sunken`, 150 ms. Focus is the global violet ring.
@@ -330,12 +330,13 @@ Every action control; it names its action and shows progress inline.
 ### Inputs / Fields
 - **Style:** TextField, SearchField and Select are 32 px, `surface`, `rule-strong` border, 4 px radius, 12 px padding; labels sit above (small 600, `ink-muted`), hints below (small). SearchField is 16rem wide with a 14 px search glyph, a "/" hint in the placeholder and a clear button; Esc clears it. Select is the native control with a custom chevron. TextField can switch to mono for IDs and URLs.
 - **Focus:** the global violet ring.
-- **Toggle:** a 36 x 20 px pill switch; on is an accent track with an `accent-ink` knob, off is a `sunken` track with an `ink-muted` knob; 150 ms slide.
+- **Toggle:** a 36 x 20 px pill switch; on is an accent track with an `accent-ink` knob, off is a `sunken` track with an `ink-muted` knob; 150 ms slide. A setting decided elsewhere (an organization's policy) is not a disabled switch: the label, then a lock icon and "On. Set by your organization." as text.
 
 ### Navigation
 - **Rail tabs:** graphite rail, `rail-ink-muted` text and 1.75-stroke icons at rest; hover and current fill `rail-active`, current is `rail-ink` 600 with a 2.25-stroke icon and `aria-current="page"`. An accent pill on Overview shows the number of entries to review (open items), the same number as the tray and notifications.
-- **SegmentedTabs** (Protect, Inspect sub-views): 40 px text tabs on a hairline, selected has a 2 px `ink` underline and 600 weight; WAI-ARIA tabs with arrow-key movement.
-- **Status strip:** 32 px, `surface`, hairline above, small `ink-muted` text, 20 px between items: daemon state with its dot (calm when running, hollow ring when down, `rule-strong` while connecting), canary state, signature age, last entry time. It is a polite live region.
+- **SegmentedTabs** (Protect, Inspect sub-views): 40 px text tabs on a hairline, selected has a 2 px `ink` underline and 600 weight; WAI-ARIA tabs with arrow-key movement across every tab. Grouped tabs (Protect) sit one group to a row, each row led by its group name in `small` `ink-muted` in an 8rem column ("To review", "Records and tools"), rows divided by a hairline; a tab's count follows its label and is part of its accessible name ("Running, 2 to review").
+- **Readiness checklist** (Setup): the checklist rows (circle or circle-check, title, one sentence, one action), required items first, then an "Optional" heading whose undone items use a neutral dot. The same items, as numbered steps with an imperative title, are Overview's steps left.
+- **Status strip:** 32 px, `surface`, hairline above, small `ink-muted` text, 20 px between items: daemon state with its dot (calm when running, hollow ring when down, `rule-strong` while connecting), Ready or the things left to set up and, under a policy, Managed by … (both quiet buttons that open Setup), last entry time. Signatures, tools and the canary monitor are readiness and live in Setup. It is a polite live region.
 
 ### Life List (Timeline, FirstSeenMarker, Tally)
 The signature component. A virtualized listbox inside a 6 px `surface` frame.
