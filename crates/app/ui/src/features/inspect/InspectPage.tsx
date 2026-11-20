@@ -22,8 +22,9 @@ import {
   useDrilldown,
 } from "@/design";
 import { desktopShell, useCheck, useHistory, type Report } from "@/ipc";
+import { AuditsView } from "./AuditsView";
 
-const KINDS = new Set(["Installer inspection", "Restricted installer rehearsal", "Package script inventory", "Project inspection", "Repository check", "Lockfile check", "Archive check", "Launcher check", "Package file", "Package archive", "PKGBUILD check", "AppImage check", "Skill check", "PDF triage", "YARA-X scan", "osv integration"]);
+const KINDS = new Set(["Installer inspection", "Restricted installer rehearsal", "Package script inventory", "Project inspection", "Repository check", "Lockfile check", "Archive check", "Launcher check", "Package file", "Package archive", "PKGBUILD check", "AppImage check", "Skill check", "PDF triage", "YARA-X scan", "osv integration", "lynis integration", "osquery integration"]);
 
 const columns = (now: number): ColumnDef<Report>[] => [
   { id: "when", header: "When", accessorFn: (r) => r.created, cell: ({ row }) => ago(row.original.created, now), meta: { width: "9rem" } },
@@ -202,6 +203,11 @@ export function InspectPage() {
                 );
               }}
             />
+          )}
+          {showForm && (
+            <Disclosure summary="System audits by other tools: Lynis and osquery">
+              <AuditsView />
+            </Disclosure>
           )}
           {recent.length > 0 && (
             <section aria-labelledby="recent-inspections" className="flex flex-col gap-2">

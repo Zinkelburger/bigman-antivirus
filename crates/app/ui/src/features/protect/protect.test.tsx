@@ -422,37 +422,21 @@ describe("Protect Running system", () => {
   });
 });
 
-describe("Protect groups and decisions", () => {
-  it("groups the views by the question they answer, and opens where something waits", async () => {
+describe("Protect views", () => {
+  it("lists its seven views in one row, and opens where something waits", async () => {
     useShell.setState({ protectView: null });
     renderWithDaemon(<ProtectPage />);
     const tabs = await screen.findByRole("tablist", { name: "Protect" });
-    expect(within(tabs).getByText("To review")).toBeInTheDocument();
-    expect(within(tabs).getByText("Records and tools")).toBeInTheDocument();
-    expect(await within(tabs).findByRole("tab", { name: "Running, 2 to review" })).toHaveAttribute("aria-selected", "true");
+    expect(await within(tabs).findByRole("tab", { name: "Running, 4 to review" })).toHaveAttribute("aria-selected", "true");
+    // Each count is the entries to review decided in that view: the same items Overview counts.
     expect(within(tabs).getAllByRole("tab").map((t) => t.textContent)).toEqual([
-      "Running2",
+      "Running4",
       "Startup files1",
-      "AI skills1",
+      "AI skills3",
       "Files1",
       "Hardening3",
       "Updates",
-      "Decisions",
       "Canaries",
-      "Audits",
     ]);
-  });
-
-  it("lists past decisions with who made them and takes one back", async () => {
-    useShell.setState({ protectView: "decisions" });
-    const { user } = renderWithDaemon(<ProtectPage />);
-    const list = await screen.findByRole("list", { name: "Decisions" });
-    const row = within(list).getByText("Marked as reviewed").closest("li");
-    if (!row) throw new Error("decision missing");
-    expect(row).toHaveTextContent("beam.smp listens on every network interface");
-    expect(row).toHaveTextContent("By you (sam)");
-    await user.click(within(row).getByRole("button", { name: "Take back" }));
-    expect(await screen.findByText("Taken back. It counts as an entry to review again.")).toBeInTheDocument();
-    expect(await within(list).findByText("Took back Mark as reviewed")).toBeInTheDocument();
   });
 });

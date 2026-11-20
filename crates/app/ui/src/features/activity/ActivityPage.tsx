@@ -10,7 +10,9 @@ import {
   IncompleteNotice,
   nowSeconds,
   PageHeader,
+  sameItem,
   SearchField,
+  SegmentedTabs,
   Skeleton,
   SourceGapLine,
   Timeline,
@@ -18,6 +20,7 @@ import {
 } from "@/design";
 import { useEvents, useOpenItems, type Event, type Severity } from "@/ipc";
 import { useShell } from "@/shell/store";
+import { DecisionsView } from "./DecisionsView";
 
 const TO_REVIEW = [{ value: "open", label: "To review" }] as const;
 
@@ -27,7 +30,36 @@ const SEVERITIES: readonly { value: Severity; label: string }[] = [
   { value: "info", label: "Info" },
 ];
 
+const VIEWS = [
+  { id: "entries", label: "Entries" },
+  { id: "decisions", label: "Decisions" },
+] as const;
+
+/**
+ * Two lists: everything Bigman entered, by day; and what was decided about
+ * the entries that needed a decision, with the way to take each one back.
+ */
 export function ActivityPage() {
+  const { activityView, setActivityView } = useShell();
+  return (
+    <>
+      {activityView === "entries" ? <Entries /> : <PageHeader title="Activity" />}
+      {activityView === "decisions" && (
+        <>
+          <SegmentedTabs label="Activity" tabs={VIEWS} active={activityView} onSelect={setActivityView} />
+          <div role="tabpanel" aria-label="Decisions" className="px-6 py-5">
+            <DaemonGate>
+              <DecisionsView />
+            </DaemonGate>
+          </div>
+        </>
+      )}
+    </>
+  );
+}
+
+function Entries() {
+  const { activityView, setActivityView } = useShell();
   const events = useEvents(0);
   const openItems = useOpenItems();
   const open = useDrilldown((s) => s.open);
@@ -82,7 +114,8 @@ export function ActivityPage() {
         title="Activity"
         controls={<SearchField value={search} onChange={setSearch} label="Search activity" />}
       />
-      <div className="flex flex-col gap-4 px-6 py-5">
+      <SegmentedTabs label="Activity" tabs={VIEWS} active={activityView} onSelect={setActivityView} />
+      <div role="tabpanel" aria-label="Entries" className="flex flex-col gap-4 px-6 py-5">
         <DaemonGate>
           <SourceGapLine />
           {events.isError ? (
@@ -116,7 +149,10 @@ export function ActivityPage() {
                 height={560}
                 onOpen={(entry) => {
                   const event = byId.get(entry.id);
-                  if (event) open({ title: entry.summary, content: <EventPanel event={event} onDecide={openProtect} /> });
+                  if (!event) return;
+                  // An entry to review is titled by what was found, as Overview titles it.
+                  const item = openItems.data?.find((i) => sameItem(i.event, event));
+                  open({ title: item?.headline ?? entry.summary, content: <EventPanel event={event} onDecide={openProtect} /> });
                 }}
                 empty={
                   filtering ? (

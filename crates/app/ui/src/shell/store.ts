@@ -1,11 +1,11 @@
 import { create } from "zustand";
 import { useDrilldown } from "@/design";
 
-/**
- * Protect's sub-views, in two groups: where entries to review are decided
- * (running … updates), then records and tools (decisions, canaries, audits).
- */
-export type ProtectView = "running" | "startup" | "skills" | "files" | "hardening" | "updates" | "decisions" | "canaries" | "audits";
+/** Protect's sub-views: where each kind of entry to review is decided. */
+export type ProtectView = "running" | "startup" | "skills" | "files" | "hardening" | "updates" | "canaries";
+
+/** Activity's two lists: what Bigman entered, and what was decided about it. */
+export type ActivityView = "entries" | "decisions";
 
 export const TAB_IDS = ["overview", "network", "traffic", "activity", "inspect", "protect", "setup"] as const;
 export type TabId = (typeof TAB_IDS)[number];
@@ -18,6 +18,9 @@ interface ShellStore {
   range: Range;
   /** Activity shows only entries to review (open items). */
   openOnly: boolean;
+  /** Which of Activity's lists is open; it survives switching tabs. */
+  activityView: ActivityView;
+  setActivityView: (view: ActivityView) => void;
   /**
    * The open Protect sub-view; it survives switching tabs. Null until one is
    * chosen: Protect then opens the first view with entries to review.
@@ -43,6 +46,11 @@ export const useShell = create<ShellStore>((set) => ({
   tab: "overview",
   range: "24h",
   openOnly: false,
+  activityView: "entries",
+  setActivityView: (activityView) => {
+    useDrilldown.getState().close();
+    set({ activityView });
+  },
   protectView: null,
   protectDetail: null,
   // Moving on by hand drops a drill-down another tab asked for and was not shown yet.
@@ -57,7 +65,8 @@ export const useShell = create<ShellStore>((set) => ({
     set({ tab: "setup", protectDetail: null });
     requestAnimationFrame(() => document.getElementById("readiness")?.focus());
   },
-  setOpenOnly: (openOnly) => set({ openOnly }),
+  // Asking for the entries to review means the entries list, whichever was open.
+  setOpenOnly: (openOnly) => set(openOnly ? { openOnly, activityView: "entries" } : { openOnly }),
   setTab: (tab) => {
     // A drill-down belongs to the tab that opened it.
     useDrilldown.getState().close();

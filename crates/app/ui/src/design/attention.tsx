@@ -9,7 +9,7 @@ import { useOpenItems, useReviewed, type Event, type OpenItem, type Verb } from 
 import { ActionButton } from "./components/ActionButton";
 
 /** The Protect sub-views that hold decisions. */
-export type DecisionPlace = "hardening" | "files" | "updates" | "startup" | "running" | "skills" | "canaries" | "audits";
+export type DecisionPlace = "hardening" | "files" | "updates" | "startup" | "running" | "skills" | "canaries";
 
 export const PLACE_LABEL: Record<DecisionPlace, string> = {
   hardening: "Hardening",
@@ -19,7 +19,6 @@ export const PLACE_LABEL: Record<DecisionPlace, string> = {
   running: "Running",
   skills: "AI skills",
   canaries: "Canaries",
-  audits: "Audits",
 };
 
 /** The Protect sub-view an open item belongs to, if any. */
@@ -38,7 +37,8 @@ export function placeOf(item: OpenItem): DecisionPlace | null {
     case "Persistence changes":
       return "startup";
     default:
-      return item.report_kind?.endsWith(" integration") ? "audits" : null;
+      // An audit by another tool, an inspection, a receipt: decided in its own panel.
+      return null;
   }
 }
 

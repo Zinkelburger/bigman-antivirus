@@ -1,4 +1,4 @@
-// Protect > Decisions: every closing and reopening Bigman recorded, newest
+// Activity > Decisions: every closing and reopening Bigman recorded, newest
 // first, who made it, what it covered, and Take back while it still holds.
 // The same record goes to an organization's log collector when sending is on.
 import { useMemo, useState } from "react";
@@ -90,7 +90,7 @@ export function DecisionsView() {
   if (decisions.isError) return <IncompleteNotice title="Decisions could not be listed" errors={[decisions.error.message]} />;
   return (
     <div className="flex flex-col gap-4">
-      <p className="m-0 max-w-[64ch] text-ink-muted">
+      <p className="m-0 max-w-[56ch] text-ink-muted">
         Every entry to review that was dealt with, newest first: what was decided, by whom, and when. Take back undoes a decision while it is
         still the last word on its entries; the entry then counts again. Undo reverses a change Bigman made to this computer.
       </p>

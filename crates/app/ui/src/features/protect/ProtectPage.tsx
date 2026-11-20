@@ -1,8 +1,6 @@
 import { countByPlace, DaemonGate, PageHeader, SegmentedTabs } from "@/design";
 import { useOpenItems } from "@/ipc";
-import { AuditsView } from "./AuditsView";
 import { CanariesView } from "./CanariesView";
-import { DecisionsView } from "./DecisionsView";
 import { FilesView } from "./FilesView";
 import { HardeningView } from "./HardeningView";
 import { RunningView } from "./RunningView";
@@ -11,26 +9,22 @@ import { StartupView } from "./StartupView";
 import { UpdatesView } from "./UpdatesView";
 import { useProtectView, type ProtectView } from "./store";
 
-const TO_REVIEW = "To review";
-const RECORDS = "Records and tools";
-
 /**
- * Two groups, by the question each view answers. "To review": what runs on
- * this computer (Running, Startup files, AI skills), the files a scan flagged,
- * and settings and software (Hardening, Updates); each says how many entries
- * wait there and is where they are decided. "Records and tools": what was
- * decided, decoys, and upstream audits; nothing there waits for you.
+ * One row of views, each a kind of thing Bigman checks and the place its
+ * entries to review are decided: what runs on this computer (Running, Startup
+ * files, AI skills), the files a scan flagged, settings and software
+ * (Hardening, Updates), and the decoy files that say when something reads
+ * them. Each tab says how many entries wait there. What was decided is a
+ * record, so it is in Activity; audits by other tools are run from Inspect.
  */
-const VIEWS: readonly { id: ProtectView; label: string; group: string }[] = [
-  { id: "running", label: "Running", group: TO_REVIEW },
-  { id: "startup", label: "Startup files", group: TO_REVIEW },
-  { id: "skills", label: "AI skills", group: TO_REVIEW },
-  { id: "files", label: "Files", group: TO_REVIEW },
-  { id: "hardening", label: "Hardening", group: TO_REVIEW },
-  { id: "updates", label: "Updates", group: TO_REVIEW },
-  { id: "decisions", label: "Decisions", group: RECORDS },
-  { id: "canaries", label: "Canaries", group: RECORDS },
-  { id: "audits", label: "Audits", group: RECORDS },
+const VIEWS: readonly { id: ProtectView; label: string }[] = [
+  { id: "running", label: "Running" },
+  { id: "startup", label: "Startup files" },
+  { id: "skills", label: "AI skills" },
+  { id: "files", label: "Files" },
+  { id: "hardening", label: "Hardening" },
+  { id: "updates", label: "Updates" },
+  { id: "canaries", label: "Canaries" },
 ];
 
 const BODY: Record<ProtectView, () => React.JSX.Element> = {
@@ -40,9 +34,7 @@ const BODY: Record<ProtectView, () => React.JSX.Element> = {
   files: FilesView,
   hardening: HardeningView,
   updates: UpdatesView,
-  decisions: DecisionsView,
   canaries: CanariesView,
-  audits: AuditsView,
 };
 
 export function ProtectPage() {

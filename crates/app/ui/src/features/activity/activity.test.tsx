@@ -1,9 +1,33 @@
 import { screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { useLive } from "@/ipc";
 import { call } from "@/ipc/transport";
+import { useShell } from "@/shell/store";
 import { renderWithDaemon } from "@/test-utils";
 import { ActivityPage } from "./ActivityPage";
+
+beforeEach(() => useShell.setState({ activityView: "entries", openOnly: false }));
+
+describe("Activity decisions", () => {
+  it("lists past decisions with who made them and takes one back", async () => {
+    const { user } = renderWithDaemon(<ActivityPage />);
+    await user.click(await screen.findByRole("tab", { name: "Decisions" }));
+    const list = await screen.findByRole("list", { name: "Decisions" });
+    const row = within(list).getByText("Marked as reviewed").closest("li");
+    if (!row) throw new Error("decision missing");
+    expect(row).toHaveTextContent("beam.smp listens on every network interface");
+    expect(row).toHaveTextContent("By you (sam)");
+    await user.click(within(row).getByRole("button", { name: "Take back" }));
+    expect(await screen.findByText("Taken back. It counts as an entry to review again.")).toBeInTheDocument();
+    expect(await within(list).findByText("Took back Mark as reviewed")).toBeInTheDocument();
+  });
+
+  it("goes back to the entries when the entries to review are asked for", () => {
+    useShell.setState({ activityView: "decisions" });
+    useShell.getState().setOpenOnly(true);
+    expect(useShell.getState()).toMatchObject({ activityView: "entries", openOnly: true });
+  });
+});
 
 describe("Activity", () => {
   it("folds repeated scans and filters by severity", async () => {
@@ -74,7 +98,7 @@ describe("Activity timeline", () => {
       </>,
     );
     const toReview = await screen.findByRole("button", { name: /To review/ });
-    await waitFor(() => expect(toReview).toHaveTextContent("11"));
+    await waitFor(() => expect(toReview).toHaveTextContent("15"));
     await user.click(toReview);
     const list = screen.getByRole("listbox", { name: "Activity" });
     expect(within(list).getAllByRole("option").every((r) => r.textContent.includes("To review:"))).toBe(true);
@@ -82,9 +106,9 @@ describe("Activity timeline", () => {
     const panel = await screen.findByRole("dialog", { name: "The container API is reachable on port 2375" });
     await user.click(within(panel).getByRole("button", { name: "Mark as reviewed" }));
     expect(await within(panel).findByRole("status")).toHaveTextContent("Marked as reviewed. It no longer counts.");
-    await waitFor(() => expect(toReview).toHaveTextContent("10"));
+    await waitFor(() => expect(toReview).toHaveTextContent("14"));
     await user.click(within(panel).getByRole("button", { name: "Take back" }));
-    await waitFor(() => expect(toReview).toHaveTextContent("11"));
+    await waitFor(() => expect(toReview).toHaveTextContent("15"));
   });
 
   it("keeps 10,000 entries scrollable by rendering only what is visible", async () => {

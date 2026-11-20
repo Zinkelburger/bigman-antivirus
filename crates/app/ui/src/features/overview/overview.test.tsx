@@ -69,17 +69,18 @@ describe("Overview entries to review", () => {
     const { user } = renderWithDaemon(<OverviewPage />);
     const list = await screen.findByRole("listbox", { name: "Entries to review, then the last 24 hours" });
     const rows = within(list).getAllByRole("option").map((r) => r.textContent);
-    // Seven of the eleven, High before Review; the row after them opens the rest.
+    // Seven of the fifteen, High before Review; the row after them opens the rest.
     expect(rows[0]).toContain("The container API is reachable on port 2375");
-    expect(rows.slice(0, 5).every((t) => t.includes("High"))).toBe(true);
-    expect(rows[7]).toContain("4 more entries to review, in Activity");
+    expect(rows.slice(0, 6).every((t) => t.includes("High"))).toBe(true);
+    expect(rows[6]).toContain("Review");
+    expect(rows[7]).toContain("8 more entries to review, in Activity");
     // The sentence is the finding; the check that found it is the line under it.
     const inspected = within(list).getByRole("option", { name: /Downloads and executes code/ });
     expect(inspected).toHaveTextContent("Inspected /home/sam/Downloads/install-tool.sh");
     expect(inspected).not.toHaveTextContent("finding to review");
     // An entry to review is listed once: not again under its day.
     expect(within(list).getAllByRole("option", { name: /container API is reachable/ })).toHaveLength(1);
-    await user.click(within(list).getByRole("option", { name: /4 more entries to review/ }));
+    await user.click(within(list).getByRole("option", { name: /8 more entries to review/ }));
     expect(useShell.getState()).toMatchObject({ tab: "activity", openOnly: true });
   });
 

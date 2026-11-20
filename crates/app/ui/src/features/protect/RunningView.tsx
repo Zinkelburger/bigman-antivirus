@@ -94,7 +94,7 @@ const columns = (now: number): ColumnDef<RunningItem>[] => [
     accessorFn: (i) => standing(i, now),
     sortingFn: (a, b) => STANDING_ORDER[a.original.standing] - STANDING_ORDER[b.original.standing],
     cell: ({ row }) => <span className="line-clamp-2 whitespace-normal text-ink">{standing(row.original, now)}</span>,
-    meta: { width: "11rem" },
+    meta: { width: "13rem" },
   },
   {
     id: "severity",
