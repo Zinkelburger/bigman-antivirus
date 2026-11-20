@@ -208,6 +208,13 @@ elif cmd == 'helper-idle':
 PY
 chmod 0644 /srv/client.py
 ask() { as_user "$1" python3 /srv/client.py ask "$2"; }
+# A change made as root runs only as previewed: preview it, then apply with
+# the preview's fingerprint, as the app does.
+apply_previewed() {
+  local fp
+  fp=$(ask "$1" "{\"type\":\"preview\",\"action\":$2}" | python3 -c 'import json,sys; print(json.load(sys.stdin)["value"].get("fingerprint", ""))' 2> /dev/null)
+  ask "$1" "{\"type\":\"apply\",\"action\":$2,\"fingerprint\":\"$fp\"}"
+}
 json() { python3 -c "import json,sys; d=json.load(sys.stdin); print(eval(sys.argv[1], {'d': d}))" "$1"; }
 
 # ------------------------------------------------------------- packages
@@ -268,9 +275,14 @@ installed_checks() { # [helper-on]: reader identification was on before
     /usr/lib/systemd/system/bigman-canary-helper.service /usr/lib/systemd/user/bigmand.service \
     /usr/lib/systemd/user/bigman-update.service /usr/lib/systemd/user/bigman-update.timer \
     /usr/lib/systemd/user-preset/90-bigman.preset /usr/share/doc/bigman/policy.example.toml \
-    /usr/share/doc/bigman/bigman-app-autostart.desktop; do
+    /usr/share/doc/bigman/bigman-app-autostart.desktop /usr/libexec/bigman/bigman-admin \
+    /usr/share/polkit-1/actions/org.bigman.admin.policy; do
     check "$f is installed" test -f "$f"
   done
+  # The administrator entry point at the path its polkit policy names, root's alone.
+  check "bigman-admin is root's and executable" bash -c '[[ $(stat -c %U:%a /usr/libexec/bigman/bigman-admin) == root:755 ]]'
+  check "the polkit policy names /usr/libexec/bigman/bigman-admin" grep -q '<annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/bigman/bigman-admin</annotate>' /usr/share/polkit-1/actions/org.bigman.admin.policy
+  check "and bigman-admin prints that same policy" bash -c 'cmp -s <(/usr/libexec/bigman/bigman-admin --policy) /usr/share/polkit-1/actions/org.bigman.admin.policy'
   check "the user unit runs /usr/bin/bigmand" grep -qx 'ExecStart=/usr/bin/bigmand' /usr/lib/systemd/user/bigmand.service
   check "installing created no /etc/bigman" test ! -e /etc/bigman
   check "no autostart entry was installed" test ! -e /etc/xdg/autostart/bigman-app.desktop
@@ -320,7 +332,7 @@ if [[ -n $OLD ]]; then
   check "systemd agrees: alice's bigmand.service comes from ~/.config" test "$(ustl alice show -p FragmentPath --value bigmand.service)" = /home/alice/.config/systemd/user/bigmand.service
   # The older Setup's unit sets NoNewPrivileges=true: pkexec, which bigmand
   # runs for the changes alice approves, refuses to work under it.
-  nnp=$(ask alice '{"type":"apply","action":{"kind":"journal_access","remove":false}}')
+  nnp=$(apply_previewed alice '{"kind":"journal_access","remove":false}')
   info "a change through polkit with the older unit: $(cut -c1-300 <<< "$nnp")"
   check "under the older unit pkexec refuses (NoNewPrivileges)" grep -q 'must be setuid root' <<< "$nnp"
   as_user alice bigman services --apply > /tmp/services.txt 2>&1
@@ -332,7 +344,7 @@ if [[ -n $OLD ]]; then
   login_state=$(ask alice '{"type":"status"}' | json "d['value']['login']")
   check "Setup's view: alice turned on the packaged units, none of her own" test "$login_state" = "{'daemon': 'you', 'update': 'you', 'packaged': True, 'own_units': False}"
   check "a single bigmand runs for alice" wait_for 20 one_daemon alice
-  nnp=$(ask alice '{"type":"apply","action":{"kind":"journal_access","remove":false}}')
+  nnp=$(apply_previewed alice '{"kind":"journal_access","remove":false}')
   info "the same change with the packaged unit: $(cut -c1-300 <<< "$nnp")"
   check "with the packaged unit pkexec runs (it gets as far as polkit)" bash -c '[[ -n $1 && $1 != *"must be setuid root"* ]]' _ "$nnp"
   pid=$(daemon_pid alice)
@@ -436,6 +448,45 @@ loginctl list-users --no-legend | while read -r uid user _; do
 done
 check "the documented loop started alice's" wait_for 20 running alice
 check "one bigmand per account" bash -c '[[ $(pgrep -x bigmand | wc -l) == 2 ]]'
+
+# ------------------------------------------------------------- 1: a change through the entry point
+step "1. A change made as root from bob's bigmand, started by the packaged unit at login"
+# As on a laptop: bigmand (from the packaged user unit, no sandboxing) runs
+# pkexec of /usr/libexec/bigman/bigman-admin, polkit asks the agent registered
+# for bigmand (pkexec's subject is its parent), and the administrator's
+# password is typed into polkit's text agent.
+echo 'root:rootpw' | chpasswd
+cat > /srv/auth.exp << 'EXP'
+set timeout 120
+set password [lindex $argv 0]
+set cmd [lrange $argv 1 end]
+set tries 0
+eval spawn -noecho $cmd
+expect {
+  -re "Password: ?$" {
+    incr tries
+    if {$tries > 3} { send "\003"; exp_continue }
+    # polkit's text agent flushes the terminal when it turns echo off.
+    sleep 1
+    send "$password\r"; exp_continue
+  }
+  timeout { exec kill -9 [exp_pid] }
+  eof
+}
+EXP
+chmod 0644 /srv/auth.exp
+pid=$(daemon_pid bob)
+plan=$(ask bob '{"type":"preview","action":{"kind":"journal_access","remove":false}}')
+check "the preview names the entry point's polkit action" grep -q 'org.bigman.admin.journal-join' <<< "$plan"
+check "and the command line runs /usr/libexec/bigman/bigman-admin" grep -q '/usr/libexec/bigman/bigman-admin journal-join --expect=' <<< "$plan"
+systemd-run --user -M bob@ --unit=bigman-test-agent --collect --quiet -- expect /srv/auth.exp rootpw pkttyagent --process "$pid"
+sleep 3
+applied=$(apply_previewed bob '{"kind":"journal_access","remove":false}')
+info "the change through polkit's text agent: $(cut -c1-300 <<< "$applied")"
+check "it was made" grep -q '"type": "done"' <<< "$applied"
+check "bob is in systemd-journal" bash -c 'id -nG bob | tr " " "\n" | grep -qx systemd-journal'
+check "polkit authorized org.bigman.admin.journal-join for bob's bigmand" bash -c "journalctl -q --no-pager -u polkit.service | grep -q 'org.bigman.admin.journal-join'"
+systemctl --user -M bob@ stop bigman-test-agent.service 2> /dev/null || true
 
 # ------------------------------------------------------------- 2: the policy file
 step "2. A root-owned /etc/bigman/policy.toml"

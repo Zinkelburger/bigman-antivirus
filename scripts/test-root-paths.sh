@@ -37,11 +37,12 @@ distros=("$@")
 logs="$(mkdir -p "${BIGMAN_ROOT_TEST_LOGS:-root-test-logs}" && cd "${BIGMAN_ROOT_TEST_LOGS:-root-test-logs}" && pwd)"
 
 # What each image adds to the distribution: systemd as init, logind sessions
-# (machinectl), polkit's pkexec, sudo, sqlite3 to prepare a store, the desktop
+# (machinectl), polkit's pkexec and text agent with expect to answer it, sudo,
+# sqlite3 to prepare a store, the desktop
 # app's libraries (so installing works offline), tools to build a small package
 # for the receipt-hook transactions, and two ordinary accounts.
 containerfile() {
-  local apt='systemd systemd-sysv systemd-container dbus dbus-user-session pkexec sqlite3 procps python3 libwebkit2gtk-4.1-0 libgtk-3-0 libayatana-appindicator3-1 ca-certificates'
+  local apt='systemd systemd-sysv systemd-container dbus dbus-user-session pkexec sqlite3 procps python3 expect libwebkit2gtk-4.1-0 libgtk-3-0 libayatana-appindicator3-1 ca-certificates'
   case $1 in
     debian12 | ubuntu2204 | ubuntu2404)
       local base=${1/debian12/debian:12}
@@ -60,7 +61,7 @@ EOF
     fedora44)
       cat <<'EOF'
 FROM registry.fedoraproject.org/fedora:44
-RUN dnf install -y -q systemd systemd-container polkit dbus-broker sqlite procps-ng util-linux webkit2gtk4.1 libappindicator-gtk3 python3 findutils && dnf clean all
+RUN dnf install -y -q systemd systemd-container polkit dbus-broker sqlite procps-ng util-linux webkit2gtk4.1 libappindicator-gtk3 python3 findutils expect && dnf clean all
 RUN useradd -m -u 1000 alice && useradd -m -u 1001 bob
 RUN dnf install -y -q sudo rpm-build libdnf5-plugin-actions libayatana-appindicator-gtk3 && dnf clean all
 EOF
@@ -68,7 +69,7 @@ EOF
     arch)
       cat <<'EOF'
 FROM docker.io/library/archlinux:latest
-RUN pacman -Syu --noconfirm --needed -q base-devel polkit sqlite procps-ng python webkit2gtk-4.1 gtk3 libsoup3 >/dev/null && pacman -Scc --noconfirm >/dev/null
+RUN pacman -Syu --noconfirm --needed -q base-devel polkit sqlite procps-ng python expect webkit2gtk-4.1 gtk3 libsoup3 >/dev/null && pacman -Scc --noconfirm >/dev/null
 RUN useradd -m -u 1000 alice && useradd -m -u 1001 bob && useradd -m builder
 # The image leaves out /usr/share/doc, where the package puts the policy
 # example, and ships no machine ID, without which dbus-broker and machined do
