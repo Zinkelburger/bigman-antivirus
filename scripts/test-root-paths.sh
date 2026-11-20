@@ -98,8 +98,11 @@ for d in "${distros[@]}"; do
   # advisory download simply fails. No published ports. CAP_SYS_PTRACE, which
   # journald has on a computer, lets it read a sender's /proc/PID/exe for _EXE;
   # a tmpfs gives the canary helper a filesystem fanotify can mark.
+  # CAP_SYS_ADMIN, only within the container's user namespace, which systemd
+  # has on a computer too: without it systemd cannot start polkit 121 and later
+  # as its polkitd user (Fedora 44, Ubuntu 24.04, Arch), and step 1 needs polkit.
   "${podman[@]}" run -d --name "$name" --systemd=always --network none --hostname "bigman-$d" \
-    --cap-add SYS_PTRACE --tmpfs /srv/decoys:rw,mode=0755 \
+    --cap-add SYS_PTRACE,SYS_ADMIN --tmpfs /srv/decoys:rw,mode=0755 \
     --security-opt label=disable "${mounts[@]}" "$image" > /dev/null
   set +e
   "${podman[@]}" exec "$name" bash /scripts/test-root-paths-inside.sh > "$log" 2>&1

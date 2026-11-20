@@ -487,16 +487,18 @@ systemd-run --user -M bob@ --unit=bigman-test-agent --collect --quiet -- expect 
 sleep 3
 applied=$(apply_previewed bob '{"kind":"journal_access","remove":false}')
 info "the change through polkit's text agent: $(cut -c1-300 <<< "$applied")"
-if [[ $fam == pacman ]]; then
-  # In a rootless Arch container polkit's helper refuses even root's right
+if [[ $fam == pacman ]] && ! grep -q '"type": "done"' <<< "$applied"; then
+  # In a rootless Arch container polkit's helper can refuse even root's right
   # password ("AUTHENTICATION FAILED"; tests/admin_containers.py sees the same),
-  # so here this only shows that polkit was asked for the entry point's action.
-  info "Arch: polkit's password check fails in this container; the change is not expected to be made: $(cut -c1-200 <<< "$applied")"
-  check "polkit was asked for org.bigman.admin.journal-join from bob's bigmand" bash -c "journalctl -q --no-pager -u polkit.service | grep -q 'org.bigman.admin.journal-join'"
+  # so then this only shows that polkit was asked for the entry point's action.
+  info "Arch: polkit's password check failed in this container, so the change was not made"
+  check "polkit was asked for org.bigman.admin.journal-join from bob's bigmand" bash -c "journalctl -q --no-pager | grep -q 'org.bigman.admin.journal-join'"
 else
   check "it was made" grep -q '"type": "done"' <<< "$applied"
   check "bob is in systemd-journal" bash -c 'id -nG bob | tr " " "\n" | grep -qx systemd-journal'
-  check "polkit authorized org.bigman.admin.journal-join for bob's bigmand" bash -c "journalctl -q --no-pager -u polkit.service | grep -q 'org.bigman.admin.journal-join'"
+  # polkit logs the action it authorized, or pkexec what it ran once polkit
+  # said yes (Ubuntu 22.04's polkit 0.105 logs neither under polkit.service).
+  check "the journal shows the entry point's journal-join approved for bob" bash -c "journalctl -q --no-pager | grep -Eq 'org.bigman.admin.journal-join|bigman-admin journal-join'"
 fi
 systemctl --user -M bob@ stop bigman-test-agent.service 2> /dev/null || true
 rm -f /etc/polkit-1/rules.d/40-bigman-test-admin.rules
@@ -859,6 +861,19 @@ left=$(find /etc /usr /opt /run -path /run/user -prune -o -name '*bigman*' -prin
 info "files named bigman left: ${left:-none}"
 check "no unit, link, hook, preset or program left" test -z "$left"
 check "no bigmand running" bash -c '! pgrep -x bigmand > /dev/null'
+
+# ------------------------------------------------------------- 8: the tarball as root
+step "8. The release tarball's install.sh as root, then --uninstall"
+tar_dir=$(mktemp -d /tmp/tarball-XXXX)
+tar -xzf /dist/bigman-"$new_version"-x86_64-linux.tar.gz -C "$tar_dir"
+"$tar_dir/bigman-$new_version/install.sh" /usr/local > /tmp/tarball.txt 2>&1 && pass "sudo ./install.sh /usr/local" || fail "sudo ./install.sh /usr/local: $(cat /tmp/tarball.txt)"
+check "it installed /usr/libexec/bigman/bigman-admin, root:root 755" test "$(stat -c '%U:%G %a' /usr/libexec/bigman/bigman-admin 2> /dev/null)" = "root:root 755"
+check "and the polkit policy the entry point prints" bash -c 'cmp -s <(/usr/libexec/bigman/bigman-admin --policy) /usr/share/polkit-1/actions/org.bigman.admin.policy'
+"$tar_dir/bigman-$new_version/install.sh" --uninstall /usr/local > /tmp/tarball.txt 2>&1 && pass "sudo ./install.sh --uninstall /usr/local" || fail "--uninstall: $(cat /tmp/tarball.txt)"
+rm -rf "$tar_dir"
+left=$(find /etc /usr /opt /run -path /run/user -prune -o -name '*bigman*' -print 2> /dev/null | grep -v -e '^/run/user' -e 'bigman-test-dummy' | sort)
+info "files named bigman left: ${left:-none}"
+check "--uninstall left no program, entry point or policy" test -z "$left"
 
 echo
 echo "$failures failed"
