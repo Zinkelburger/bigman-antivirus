@@ -2,8 +2,6 @@ import type { ColumnDef } from "@tanstack/react-table";
 import { useMemo } from "react";
 import {
   ActionButton,
-  CoverageList,
-  DaemonGate,
   DataTable,
   EmptyState,
   formatBytes,
@@ -11,8 +9,6 @@ import {
   IncompleteNotice,
   KeyValue,
   nowSeconds,
-  PageHeader,
-  Select,
   seriesColor,
   ShareKey,
   ShareList,
@@ -25,7 +21,7 @@ import {
   type ShareRow,
 } from "@/design";
 import { useLiveSamples, useSamples, useTraffic, type Flow, type TrafficReport } from "@/ipc";
-import { useShell, type Range } from "@/shell/store";
+import type { Range } from "@/shell/store";
 import { buildSeries, byTraffic, RANGES } from "./throughput";
 import {
   chartData,
@@ -43,7 +39,7 @@ import {
   typeRows,
 } from "./traffic";
 
-const RANGE_OPTIONS = (Object.keys(RANGES) as Range[]).map((value) => ({ value, label: RANGES[value].label }));
+export const RANGE_OPTIONS = (Object.keys(RANGES) as Range[]).map((value) => ({ value, label: RANGES[value].label }));
 
 type Kind = "program" | "address" | "type";
 
@@ -191,21 +187,20 @@ function ByProgram({ report, ranking, rangeLabel }: { report: TrafficReport; ran
   const lead = programs[0];
   const gaps = gapSentence(unrecorded(chart.at, chart.recorded, chart.bucket));
   return (
-    <>
-      {lead && (
-        <p className="m-0 text-body text-ink">
-          <span className="font-semibold">{lead.name}</span> moved the most data over TCP in the {rangeLabel.toLowerCase()}:{" "}
-          {formatBytes(lead.received)} received, {formatBytes(lead.sent)} sent.
-        </p>
-      )}
-      <section aria-labelledby="by-program" className="flex flex-col gap-4">
+    <section aria-labelledby="by-program" className="flex flex-col gap-4">
         <div className="flex flex-col gap-1">
           <h2 id="by-program" className="m-0 text-body font-semibold text-ink">
-            By program
+            {rangeLabel}, by program
           </h2>
-          <p className="m-0 text-small text-ink-muted">
+          {lead && (
+            <p className="m-0 text-body text-ink">
+              <span className="font-semibold">{lead.name}</span> moved the most data over TCP in the {rangeLabel.toLowerCase()}:{" "}
+              {formatBytes(lead.received)} received, {formatBytes(lead.sent)} sent.
+            </p>
+          )}
+          <p className="m-0 max-w-[56ch] text-small text-ink-muted">
             TCP only: {formatBytes(all.rx)} received, {formatBytes(all.tx)} sent. Video calls, streaming over QUIC, VPN tunnels and DNS
-            use UDP and are counted only in the interface charts below.
+            use UDP and are counted only under All traffic, by network interface, below.
           </p>
         </div>
         <figure className="m-0 flex flex-col gap-2">
@@ -249,13 +244,12 @@ function ByProgram({ report, ranking, rangeLabel }: { report: TrafficReport; ran
             {formatCount(report.flows_omitted)} smaller connections are not in the address and traffic-type lists.
           </p>
         )}
-        <CoverageList coverage={report.coverage} />
-      </section>
-    </>
+    </section>
   );
 }
 
-function Programs({ range }: { range: Range }) {
+/** TCP traffic over the range, by program, address and traffic type. What it covers is in the page's one coverage list. */
+export function TrafficByProgram({ range }: { range: Range }) {
   const r = TRAFFIC_RANGES[range];
   const traffic = useTraffic(r.seconds, r.points, r.reload * 1_000);
   // One interval is enough: only the ranking is used, to deal hues that hold across ranges.
@@ -267,16 +261,14 @@ function Programs({ range }: { range: Range }) {
     return report.coverage.skipped.length > 0 ? (
       <IncompleteNotice title="Traffic by program is not being counted" coverage={report.coverage} />
     ) : (
-      <>
-        <EmptyState>No TCP traffic was recorded in this range. Bigman counts it while background checks run.</EmptyState>
-        <CoverageList coverage={report.coverage} />
-      </>
+      <EmptyState>No TCP traffic was recorded in this range. Bigman counts it while background checks run.</EmptyState>
     );
   }
   return <ByProgram report={report} ranking={week.data ?? report} rangeLabel={RANGES[range].label} />;
 }
 
-function Interfaces({ range }: { range: Range }) {
+/** Everything that crossed each interface, whatever program or protocol it was. */
+export function Interfaces({ range }: { range: Range }) {
   const r = RANGES[range];
   const now = nowSeconds();
   // Stored history reloads on a fixed step; between reloads the 5-minute view adds live samples.
@@ -300,28 +292,5 @@ function Interfaces({ range }: { range: Range }) {
       ))}
       <p className="m-0 text-small text-ink-muted">A break in a line is time Bigman was not running.</p>
     </div>
-  );
-}
-
-export function TrafficPage() {
-  const { range, setRange } = useShell();
-  return (
-    <>
-      <PageHeader title="Traffic" controls={<Select label="Time range" hideLabel value={range} options={RANGE_OPTIONS} onChange={setRange} />} />
-      <div className="flex flex-col gap-5 px-6 py-5">
-        <DaemonGate>
-          <Programs range={range} />
-          <section aria-labelledby="interfaces" className="flex flex-col gap-3 border-t border-rule pt-5">
-            <h2 id="interfaces" className="m-0 text-body font-semibold text-ink">
-              All traffic, by network interface
-            </h2>
-            <p className="m-0 max-w-[56ch] text-small text-ink-muted">
-              Everything that crossed each interface, including UDP and anything Bigman cannot match to a program.
-            </p>
-            <Interfaces range={range} />
-          </section>
-        </DaemonGate>
-      </div>
-    </>
   );
 }

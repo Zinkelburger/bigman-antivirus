@@ -180,6 +180,18 @@ export function MarkReviewed({ event }: { event: Event }) {
   );
 }
 
+/**
+ * Mark as reviewed for a thing listed outside the timeline (a listening
+ * program on Network): shown while its item is open, and kept after it was
+ * closed here so the bar can say so and offer Take back.
+ */
+export function ReviewBar({ source, itemKey }: { source: Event["source"]; itemKey: string }) {
+  const item = useOpenItems().data?.find((i) => i.event.source === source && i.event.key === itemKey);
+  const [event, setEvent] = useState<Event | null>(null);
+  if (item?.decide === "looked" && event === null) setEvent(item.event);
+  return event ? <MarkReviewed event={event} /> : null;
+}
+
 const VERB_HINT: Partial<Record<OpenItem["decide"], string>> = {
   mark_known: "I recognise this, in Protect › Running, closes this entry.",
   approve: "I recognise this, in Protect › AI skills, closes this entry.",

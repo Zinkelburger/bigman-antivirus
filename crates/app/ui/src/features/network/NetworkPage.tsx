@@ -6,6 +6,7 @@ import {
   CoverageList,
   DaemonGate,
   DataTable,
+  Disclosure,
   EmptyState,
   FindingEvidence,
   FirstSeenMarker,
@@ -15,12 +16,18 @@ import {
   nowSeconds,
   PageHeader,
   plural,
+  ReviewBar,
+  Select,
   SEVERITY_RANK,
   SeverityBadge,
   Skeleton,
   useDrilldown,
 } from "@/design";
-import { useNetwork, type ConnectionRow, type ListenerRow } from "@/ipc";
+import { useNetwork, useOpenItems, useTraffic, type ConnectionRow, type Coverage, type ListenerRow } from "@/ipc";
+import { useShell } from "@/shell/store";
+import { RANGES } from "./throughput";
+import { TRAFFIC_RANGES } from "./traffic";
+import { Interfaces, RANGE_OPTIONS, TrafficByProgram } from "./TrafficSection";
 
 /** Table wording for the daemon's reach sentence; the drill-down keeps the full one. */
 const REACH_SHORT: Partial<Record<string, string>> = {
@@ -87,10 +94,13 @@ function listenerColumns(now: number): ColumnDef<ListenerRow>[] {
   ];
 }
 
+/** The key the daemon files a listener's entries under: its program and where it listens. */
+const listenerKey = (l: ListenerRow) => `listener:${program(l)}:${l.socket.local}`;
+
 function ListenerPanel({ listener, now }: { listener: ListenerRow; now: number }) {
   const p = listener.socket.process;
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex min-h-full flex-col gap-4">
       <KeyValue
         items={[
           { label: "Program", value: p ? `${p.name} (pid ${String(p.pid)})` : "Run by another user; the optional helper can name it" },
@@ -102,7 +112,7 @@ function ListenerPanel({ listener, now }: { listener: ListenerRow; now: number }
       />
       {listener.findings.length === 0 ? (
         <p className="m-0 max-w-[56ch] text-ink-muted">
-          No listener rule applies: it is reachable from {listener.reach} and is not a known risky service.
+          No listener rule applies to it: it is reachable from {listener.reach}, and it is not one of the services the rules name.
         </p>
       ) : (
         // Few findings per listener, each with its evidence and what to do, worst first.
@@ -114,26 +124,48 @@ function ListenerPanel({ listener, now }: { listener: ListenerRow; now: number }
             </section>
           ))
       )}
+      {/* A listener with an entry to review is decided here, where it is listed. */}
+      <ReviewBar source="listener" itemKey={listenerKey(listener)} />
     </div>
   );
 }
 
-/** The one sentence the eye lands on: which listener to look at, or that none needs it. */
+/**
+ * The one sentence the eye lands on: how many listeners have an entry to
+ * review (the same open items Overview counts), or that none does. A listener
+ * a rule still rates whose entry no longer waits (you marked it as reviewed,
+ * or it was entered longer ago than Activity keeps) is said after it, not
+ * counted again.
+ */
 function ExposureLine({ listeners, onOpen }: { listeners: ListenerRow[]; onOpen: (l: ListenerRow) => void }) {
+  const openItems = useOpenItems().data;
   const flagged = listeners.filter((l) => l.findings.some((f) => f.severity !== "info"));
-  const first = flagged[0];
+  const openKeys = new Set((openItems ?? []).filter((i) => i.event.source === "listener").map((i) => i.event.key));
+  const toReview = flagged.filter((l) => openKeys.has(listenerKey(l)));
+  const reviewed = flagged.length - toReview.length;
+  const first = toReview[0];
+  // Until the open items are in, nothing is claimed either way.
+  if (!openItems) return null;
   if (!first) {
     return (
       <p className="m-0 flex items-center gap-2 text-body text-ink">
         <span aria-hidden className="size-2 shrink-0 rounded-full bg-calm" />
-        No findings from the listener rules. {plural(listeners.length, "program")} listening right now.
+        {reviewed > 0
+          ? `Nothing here waits for review. ${plural(reviewed, "listening program")} rated Review or High ${reviewed === 1 ? "was" : "were"} dealt with before.`
+          : `No findings from the listener rules. ${plural(listeners.length, "program")} listening right now.`}
       </p>
     );
   }
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-      <p className="m-0 text-body font-semibold text-ink">
-        Findings to review: {plural(flagged.length, "listening program")}.
+      <p className="m-0 text-body text-ink">
+        <span className="font-semibold">Findings to review: {plural(toReview.length, "listening program")}.</span>
+        {reviewed > 0 && (
+          <span className="text-ink-muted">
+            {" "}
+            {String(reviewed)} more rated Review or High {reviewed === 1 ? "was" : "were"} dealt with before.
+          </span>
+        )}
       </p>
       <ActionButton variant="quiet" onClick={() => onOpen(first)}>
         Open {program(first)} on port {first.socket.local.split(":").at(-1)}
@@ -167,51 +199,67 @@ function ConnectionPanel({ connection, now }: { connection: ConnectionRow; now: 
   );
 }
 
+/** What both halves of the page could and could not read, as one list. */
+function together(...parts: (Coverage | undefined)[]): Coverage {
+  const all = parts.filter((c): c is Coverage => c !== undefined);
+  return { checked: all.flatMap((c) => c.checked), skipped: all.flatMap((c) => c.skipped), notes: all.flatMap((c) => c.notes) };
+}
+
+const ROW = 36;
+/** A table as tall as its rows, up to `most`: no empty frame under a short list. */
+const fit = (rows: number, most: number) => Math.min(most, 34 + rows * ROW);
+
+/**
+ * What this computer is talking to. Right now: the programs accepting
+ * connections, rated by the listener rules, and the connections your programs
+ * hold open. Over the chosen range: how much each program moved, to where and
+ * as what. The range only governs the second half, and each half says its time.
+ */
 export function NetworkPage() {
   const network = useNetwork();
+  const { range, setRange } = useShell();
+  const r = TRAFFIC_RANGES[range];
+  // The same query the traffic section makes, so its coverage can join the page's one list.
+  const traffic = useTraffic(r.seconds, r.points, r.reload * 1_000);
   const open = useDrilldown((s) => s.open);
   const now = nowSeconds();
   const connections = useMemo(() => connectionColumns(now), [now]);
   const listeners = useMemo(() => listenerColumns(now), [now]);
   const data = network.data;
+  const openListener = (l: ListenerRow) =>
+    open({ title: `${program(l)} on port ${l.socket.local.split(":").at(-1) ?? ""}`, content: <ListenerPanel listener={l} now={now} /> });
 
   return (
     <>
-      <PageHeader title="Network" />
+      <PageHeader title="Network" controls={<Select label="Time range for traffic" hideLabel value={range} options={RANGE_OPTIONS} onChange={setRange} />} />
       <div className="flex flex-col gap-6 px-6 py-5">
         <DaemonGate>
-          {data && <ExposureLine listeners={data.listeners} onOpen={(l) => open({ title: `${program(l)} on port ${l.socket.local.split(":").at(-1) ?? ""}`, content: <ListenerPanel listener={l} now={now} /> })} />}
+          {data && <ExposureLine listeners={data.listeners} onOpen={openListener} />}
           {network.isError ? (
             <IncompleteNotice title="Connections could not be listed" errors={[network.error.message]} />
           ) : !data ? (
             <Skeleton shape="rows" count={6} />
           ) : (
-            <>
-              <section aria-labelledby="listeners" className="flex flex-col gap-3">
-                <h2 id="listeners" className="m-0 text-body font-semibold text-ink">
-                  Listening programs
-                </h2>
-                {data.listeners.length === 0 ? (
-                  <EmptyState>No program is listening for connections.</EmptyState>
-                ) : (
-                  <DataTable
-                    label="Listening programs"
-                    columns={listeners}
-                    data={data.listeners}
-                    getRowId={(l) => `${l.socket.local}-${String(l.socket.process?.pid ?? l.socket.uid)}`}
-                    initialSorting={[{ id: "severity", desc: true }]}
-                    onOpen={(l) => open({ title: `${program(l)} on port ${l.socket.local.split(":").at(-1) ?? ""}`, content: <ListenerPanel listener={l} now={now} /> })}
-                    height={300}
-                  />
-                )}
-              </section>
-
-              <section aria-labelledby="connections" className="flex flex-col gap-3">
-                <h2 id="connections" className="m-0 text-body font-semibold text-ink">
-                  Your programs&apos; connections
-                </h2>
+            <section aria-labelledby="listeners" className="flex flex-col gap-3">
+              <h2 id="listeners" className="m-0 text-body font-semibold text-ink">
+                Listening right now
+              </h2>
+              {data.listeners.length === 0 ? (
+                <EmptyState>No program is listening for connections.</EmptyState>
+              ) : (
+                <DataTable
+                  label="Listening programs"
+                  columns={listeners}
+                  data={data.listeners}
+                  getRowId={(l) => `${l.socket.local}-${String(l.socket.process?.pid ?? l.socket.uid)}`}
+                  initialSorting={[{ id: "severity", desc: true }]}
+                  onOpen={openListener}
+                  height={fit(data.listeners.length, 250)}
+                />
+              )}
+              <Disclosure panel={false} summary={<span className="text-ink">Connections your programs have open right now ({String(data.connections.length)})</span>}>
                 {data.connections.length === 0 ? (
-                  <EmptyState>None of your programs has a connection to another computer open right now.</EmptyState>
+                  <p className="m-0 text-ink-muted">None of your programs has a connection to another computer open right now.</p>
                 ) : (
                   <DataTable
                     label="Your programs' connections"
@@ -220,13 +268,28 @@ export function NetworkPage() {
                     getRowId={(c) => `${String(c.socket.process?.pid ?? 0)}-${c.socket.local}-${c.socket.remote ?? ""}`}
                     initialSorting={[{ id: "first", desc: true }]}
                     onOpen={(c) => open({ title: `${program(c)} to ${c.socket.remote ?? ""}`, content: <ConnectionPanel connection={c} now={now} /> })}
-                    height={320}
+                    height={fit(data.connections.length, 320)}
                   />
                 )}
-              </section>
-              <CoverageList coverage={data.coverage} />
-            </>
+              </Disclosure>
+            </section>
           )}
+
+          <div className="flex flex-col gap-5 border-t border-rule pt-5">
+            <TrafficByProgram range={range} />
+            <Disclosure panel={false} summary={<span className="text-ink">All traffic, by network interface</span>}>
+              <div className="flex flex-col gap-3">
+                <p className="m-0 max-w-[56ch] text-small text-ink-muted">
+                  Everything that crossed each interface in the {RANGES[range].label.toLowerCase()}, including UDP and anything Bigman cannot
+                  match to a program.
+                </p>
+                <Interfaces range={range} />
+              </div>
+            </Disclosure>
+          </div>
+
+          {/* A traffic collector that cannot count says so in its own notice, above; it is not said twice. */}
+          {(data ?? traffic.data) && <CoverageList coverage={together(data?.coverage, traffic.data?.programs.length ? traffic.data.coverage : undefined)} />}
         </DaemonGate>
       </div>
     </>

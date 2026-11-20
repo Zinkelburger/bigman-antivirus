@@ -72,6 +72,7 @@ export {
   PLACE_LABEL,
   placeOf,
   provideDecision,
+  ReviewBar,
   sameItem,
   useOpenItemFor,
   VERB_LABEL,
