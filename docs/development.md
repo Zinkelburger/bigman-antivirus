@@ -27,7 +27,7 @@ cargo build --locked
 python3 tests/admin_containers.py target/debug          # fedora, debian and arch; or name some
 ```
 
-On a desktop you are logged in to, run the tests under `setpriv --no-new-privs` (for example `setpriv --no-new-privs cargo test --locked`). The kernel then ignores setuid bits, so a test that reached the real `pkexec` or `sudo` by mistake fails with an error instead of putting a password prompt on the screen. A test that fails only under it has found a path to a real privileged program: fix that, not the guard.
+On a desktop you are logged in to, run the tests under `setpriv --no-new-privs` (for example `setpriv --no-new-privs cargo test --locked`). The kernel then ignores setuid bits, so a test that reached the real `pkexec` or `sudo` by mistake fails with an error instead of putting a password prompt on the screen. A test that fails only under it has found a path to a real privileged program: fix that, not the guard. It does not stop a request over D-Bus that makes polkit ask (a `firewall-cmd --permanent` read, `systemctl start` of a system unit): tests and previews read system services only without interactive authorization (`busctl --allow-interactive-authorization=no`), and after a run `journalctl --since -1h | grep -i polkit` should show nothing from it.
 
 ### Desktop app
 
