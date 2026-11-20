@@ -83,6 +83,8 @@ export interface ReadyItem {
   step: boolean;
   /** The step as something to do, for Overview's guided sequence. */
   todo: string;
+  /** What is missing while it is not done, as a plain fact. */
+  pending: string;
 }
 
 const sourceGaps = (sources: readonly SourceStatus[]) => sources.filter((s) => !s.ok && !s.off && !s.name.startsWith("export_"));
@@ -100,8 +102,8 @@ export function readinessItems(r: Readiness): ReadyItem[] {
   const gaps = sourceGaps(r.sources);
   const sending = sinks(r.sources);
   const items: ReadyItem[] = [
-    { id: "background", title: "Background checks are running", done: true, required: true, step: false, todo: "Start background checks" },
-    { id: "clamav", title: "ClamAV is installed", done: r.clamav, required: true, step: !r.clamav, todo: "Install ClamAV" },
+    { id: "background", title: "Background checks are running", done: true, required: true, step: false, todo: "Start background checks", pending: "Background checks are not running" },
+    { id: "clamav", title: "ClamAV is installed", done: r.clamav, required: true, step: !r.clamav, todo: "Install ClamAV", pending: "ClamAV is not installed" },
     {
       id: "signatures",
       title: "Malware signatures are up to date",
@@ -110,34 +112,37 @@ export function readinessItems(r: Readiness): ReadyItem[] {
       // Bigman downloads them itself; only a switched-off download is a step.
       step: !signaturesOk && r.clamav && signaturesOff,
       todo: "Download malware signatures",
+      pending: r.signatures === null ? "Malware signatures are not downloaded yet" : "Malware signatures are out of date",
     },
     {
       id: "baseline",
-      title: "Startup files are marked as known",
+      title: "You recognise your startup files",
       done: r.baseline !== null,
       required: true,
       step: r.baseline === null,
-      todo: "Look through your startup files and mark them as known",
+      todo: "Look through your startup files",
+      pending: "Nobody has looked through the startup files yet",
     },
     {
       id: "sources",
-      title: "Every source can read",
+      title: "Bigman can read everything it checks",
       done: gaps.length === 0,
       required: true,
       step: gaps.some((g) => g.name === "denials" && g.why === "permission_denied"),
       todo: "Let Bigman read SELinux and AppArmor denials",
+      pending: gaps.length === 1 ? `${gaps[0]?.label ?? "One source"} cannot be read` : `${String(gaps.length)} of the things Bigman checks cannot be read`,
     },
   ];
   if (sending.length > 0) {
-    items.push({ id: "sending", title: "Records are being written for your log collector", done: sending.every((s) => s.ok), required: true, step: false, todo: "" });
+    items.push({ id: "sending", title: "Records are being written for your log collector", done: sending.every((s) => s.ok), required: true, step: false, todo: "", pending: "Records are not reaching your log collector" });
   }
   if (r.monitor_expected) {
-    items.push({ id: "canaries", title: "Canary files are watched", done: r.monitor, required: true, step: !r.monitor, todo: "Start watching your canary files again" });
+    items.push({ id: "canaries", title: "Canary files are watched", done: r.monitor, required: true, step: !r.monitor, todo: "Start watching your canary files again", pending: "Canary files are not being watched" });
   }
   const installed = r.tools.filter((t) => t.installed).length;
   items.push(
-    { id: "services", title: "Bigman starts when you log in", done: r.services, required: false, step: false, todo: "" },
-    { id: "hook", title: "Package changes are shown before they run", done: r.receipt_hook, required: false, step: false, todo: "" },
+    { id: "services", title: "Bigman starts when you log in", done: r.services, required: false, step: false, todo: "", pending: "" },
+    { id: "hook", title: "Package changes are shown before they run", done: r.receipt_hook, required: false, step: false, todo: "", pending: "" },
     {
       id: "tools",
       title: `Optional tools: ${String(installed)} of ${String(r.tools.length)} installed`,
@@ -145,6 +150,7 @@ export function readinessItems(r: Readiness): ReadyItem[] {
       required: false,
       step: false,
       todo: "",
+      pending: "",
     },
   );
   return items;

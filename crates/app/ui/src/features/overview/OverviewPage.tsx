@@ -1,9 +1,6 @@
-import type { ColumnDef } from "@tanstack/react-table";
-import { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   ActionButton,
-  DataTable,
-  detailKey,
   EventPanel,
   eventOccurrence,
   fold,
@@ -15,7 +12,6 @@ import {
   maxSeverity,
   nowSeconds,
   PageHeader,
-  placeOf,
   plural,
   readinessItems,
   readinessLeft,
@@ -26,14 +22,14 @@ import {
   reportStatus,
   Select,
   SEVERITY_RANK,
-  SeverityBadge,
-  sourceLabel,
   Skeleton,
   StatusLine,
   StatusTile,
   Timeline,
   useDrilldown,
   type DecisionPlace,
+  type Pinned,
+  type TimelineEntry,
   type TileState,
 } from "@/design";
 import {
@@ -59,92 +55,54 @@ const RANGES = [
 ] as const satisfies readonly { value: Range; label: string }[];
 const RANGE_SECONDS: Partial<Record<Range, number>> = { "24h": 86_400, "7d": 7 * 86_400 };
 
-const openColumns = (now: number): ColumnDef<OpenItem>[] => [
-  {
-    id: "what",
-    header: "What",
-    accessorFn: (i) => i.event.summary,
-    // The sentence is the finding: it wraps to two lines rather than being cut.
-    cell: ({ row }) => <span className="line-clamp-2 whitespace-normal text-ink">{row.original.event.summary}</span>,
-  },
-  { id: "where", header: "Noticed by", accessorFn: (i) => sourceLabel(i.event.source), meta: { width: "9rem" } },
-  {
-    id: "when",
-    header: "When",
-    accessorFn: (i) => i.event.at,
-    cell: ({ row }) => ago(row.original.event.at, now),
-    meta: { width: "9.5rem" },
-  },
-  {
-    id: "seen",
-    header: "Seen",
-    accessorFn: (i) => i.event.seen_before + 1,
-    cell: ({ row }) => (row.original.event.seen_before === 0 ? "Once" : plural(row.original.event.seen_before + 1, "time")),
-    meta: { width: "6rem", align: "right" },
-  },
-  {
-    id: "severity",
-    header: "Severity",
-    accessorFn: (i) => SEVERITY_RANK[i.event.severity],
-    cell: ({ row }) => <SeverityBadge severity={row.original.event.severity} />,
-    meta: { width: "7rem", align: "right" },
-  },
-];
+/** Entries to review the list shows before the row that opens the rest; one more is shown rather than hidden. */
+const PINNED_SHOWN = 7;
 
-const OPEN_ROW_HEIGHT = 56;
-/** The table's header row and its outer border, above the rows. */
-const OPEN_TABLE_CHROME = 35;
-/** Rows Overview shows before "Show all": always whole rows, so none is cut off. */
-const OPEN_ROWS_SHOWN = 6;
+const itemKey = (i: Pick<OpenItem, "event">) => `${i.event.source}\0${i.event.key}`;
+
+/** Highest rating first, then newest: the order entries are worked through. */
+function ranked(items: readonly OpenItem[]): OpenItem[] {
+  return [...items].sort((a, b) => SEVERITY_RANK[b.event.severity] - SEVERITY_RANK[a.event.severity] || b.event.at - a.event.at || b.event.id - a.event.id);
+}
+
+/** What an entry to review says in a list: what was found, never just which check ran. */
+const sentence = (item: OpenItem) => item.headline ?? item.event.summary;
 
 /**
- * The one sentence the eye lands on, then the entries to review themselves, or
- * the calm status line. The count is the open items: the number on the rail,
+ * The line under it, when the sentence is the finding: which check found it
+ * and where (the entry's own sentence, without its count), and how many more
+ * findings that check holds.
+ */
+function context(item: OpenItem): string | undefined {
+  if (item.headline === null) return undefined;
+  if (item.event.source === "hardening") return "A setting Bigman suggests changing";
+  const [check] = item.event.summary.split(" · ");
+  return item.more > 0 ? `${check ?? ""} · ${plural(item.more, "more finding")}` : check;
+}
+
+/** An entry to review as a life-list row. */
+function pinnedEntry(item: OpenItem): TimelineEntry {
+  const [entry] = fold([eventOccurrence(item.event)]);
+  return { ...(entry as TimelineEntry), id: itemKey(item), summary: sentence(item), detail: context(item), open: true };
+}
+
+/**
+ * The one sentence the eye lands on: how many entries wait for you, an
+ * incomplete last scan, or the calm status line. The entries themselves lead
+ * the life list below. The count is the open items: the number on the rail,
  * the tray and in notifications.
  */
-function ResultLine({
-  items,
-  status,
-  now,
-  onOpen,
-}: {
-  items: OpenItem[];
-  status: ProtectionStatus;
-  now: number;
-  onOpen: (item: OpenItem) => void;
-}) {
+function ResultLine({ items, status, now }: { items: OpenItem[]; status: ProtectionStatus; now: number }) {
   const scan = status.last_scan;
   const incomplete = scan && reportStatus(scan) === "Incomplete" ? scan : null;
   const high = items.filter((i) => i.event.severity === "high").length;
-  const [all, setAll] = useState(false);
-  // One more row than the cap is shown rather than hidden behind a button.
-  const folds = items.length > OPEN_ROWS_SHOWN + 1;
-  const rows = folds && !all ? OPEN_ROWS_SHOWN : items.length;
   return (
     <>
       {items.length > 0 && (
-        <section aria-labelledby="to-review" className="flex flex-col gap-3">
-          <h2 id="to-review" className="m-0 text-body font-semibold text-ink">
-            Findings to review: {plural(items.length, "entry")}
-            {high > 0 && `, ${high === items.length ? (high === 1 ? "rated" : "all rated") : `${String(high)} rated`} High`}.
-          </h2>
-          <DataTable
-            label="Entries to review"
-            columns={openColumns(now).filter((c) => c.id !== "seen" || items.some((i) => i.event.seen_before > 0))}
-            data={items}
-            getRowId={(i) => `${i.event.source}\0${i.event.key}`}
-            onOpen={onOpen}
-            rowHeight={OPEN_ROW_HEIGHT}
-            height={OPEN_TABLE_CHROME + rows * OPEN_ROW_HEIGHT}
-          />
-          {folds && (
-            <div>
-              <ActionButton variant="quiet" onClick={() => setAll(!all)} aria-expanded={all}>
-                {all ? `Show the first ${String(OPEN_ROWS_SHOWN)}` : `Show all ${plural(items.length, "entry")}`}
-              </ActionButton>
-            </div>
-          )}
-        </section>
+        <h2 className="m-0 text-body font-semibold text-ink">
+          Findings to review: {plural(items.length, "entry")}
+          {high > 0 && `, ${high === items.length ? (high === 1 ? "rated" : "all rated") : `${String(high)} rated`} High`}.
+        </h2>
       )}
       {incomplete && (
         <IncompleteNotice
@@ -199,17 +157,16 @@ function updatesTile(r: Report | undefined, now: number) {
 }
 
 /**
- * What is left before Bigman is fully working, counted as Setup, the tile and
- * the status strip count it, split by who finishes each item: numbered steps
- * for the person, then what Bigman finishes on its own and, on a managed
- * laptop, what is left to whoever looks after the computer. While entries to
- * review lead the page it folds to one line.
+ * What is left to set up, while nothing waits for review: counted as Setup, the
+ * tile and the status strip count it, and split by who finishes each item.
+ * Numbered steps for the person come first; then what Bigman finishes on its
+ * own and, on a managed laptop, what is left to whoever looks after the
+ * computer. With entries to review on the page the Readiness tile says this.
  */
-function GettingStarted({ onOpenSetup, folded }: { onOpenSetup: () => void; folded: boolean }) {
+function GettingStarted({ onOpenSetup }: { onOpenSetup: () => void }) {
   const readiness = useReadiness().data;
   const policy = usePolicy().data;
   const openProtect = useShell((s) => s.openProtect);
-  const [shown, setShown] = useState(false);
   if (!readiness) return null;
   const left = readinessItems(readiness).filter((i) => i.required && !i.done);
   if (left.length === 0) return null;
@@ -221,39 +178,19 @@ function GettingStarted({ onOpenSetup, folded }: { onOpenSetup: () => void; fold
   const forOrg = left.filter((i) => i.step && !theirs(i));
   const itself = left.filter((i) => !i.step);
   const locked = Object.keys(policy?.locks ?? {}).filter((k) => k.startsWith("checks."));
-  const title = `${left.length === 1 ? "One thing" : `${String(left.length)} things`} left before Bigman is fully working`;
+  const title = `${left.length === 1 ? "One thing" : `${String(left.length)} things`} left to set up`;
   const parts = [
     steps.length ? `${steps.length === 1 ? "one is" : `${String(steps.length)} are`} for you` : null,
     itself.length ? `${itself.length === 1 ? "one" : String(itself.length)} Bigman finishes on its own` : null,
     forOrg.length ? `${forOrg.length === 1 ? "one is" : `${String(forOrg.length)} are`} for whoever looks after this computer` : null,
   ].filter((x): x is string => x !== null);
-  if (folded && !shown) {
-    return (
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-panel border border-rule bg-surface px-4 py-2">
-        <span className="text-body text-ink">
-          <span className="font-semibold">{title}</span>
-          <span className="text-ink-muted">: {parts.join(", ")}.</span>
-        </span>
-        <ActionButton variant="quiet" onClick={() => setShown(true)}>
-          Show the steps
-        </ActionButton>
-      </div>
-    );
-  }
   return (
     <section aria-labelledby="getting-started" className="flex flex-col gap-4 rounded-panel border border-rule bg-surface p-4">
       <div className="flex flex-col gap-1">
         <h2 id="getting-started" className="m-0 text-body font-semibold text-ink">
           {title}
         </h2>
-        <p className="m-0 max-w-[60ch] text-ink-muted">
-          {parts.length ? `Of these, ${parts.join(", ")}. ` : ""}
-          While it runs, Bigman checks new downloads and project folders, compares your startup files, and downloads security data and
-          malware signatures once a day, all on its own.{" "}
-          {managed
-            ? `Your organization manages it on this computer${locked.length ? " and set which of these run" : ""}; Setup says what it set and what it receives.`
-            : "Setup turns any of these off."}
-        </p>
+        {parts.length > 0 && <p className="m-0 max-w-[56ch] text-ink-muted">Of these, {parts.join(", ")}. Bigman already checks what it can.</p>}
       </div>
       {steps.length > 0 && (
         <ol className="m-0 flex list-none flex-col gap-4 p-0">
@@ -276,20 +213,23 @@ function GettingStarted({ onOpenSetup, folded }: { onOpenSetup: () => void; fold
       {[...itself, ...forOrg].length > 0 && (
         <ul className="m-0 flex list-none flex-col gap-1 p-0 text-small text-ink-muted">
           {itself.map((i) => (
-            <li key={i.id}>
-              Bigman finishes on its own: {i.title.charAt(0).toLowerCase() + i.title.slice(1)}.
-            </li>
+            <li key={i.id}>{i.pending}. Bigman finishes this on its own.</li>
           ))}
           {forOrg.map((i) => (
-            <li key={i.id}>
-              For whoever looks after this computer: {i.title.charAt(0).toLowerCase() + i.title.slice(1)}. Setup has the details.
-            </li>
+            <li key={i.id}>{i.pending}. That is for whoever looks after this computer; Setup has the details.</li>
           ))}
         </ul>
       )}
+      <p className="m-0 max-w-[56ch] text-small text-ink-muted">
+        While it runs, Bigman checks new downloads and project folders, compares your startup files, and downloads security data and malware
+        signatures once a day, all on its own.{" "}
+        {managed
+          ? `Your organization manages it on this computer${locked.length ? " and set which of these run" : ""}; Setup says what it set and what it receives.`
+          : "Setup turns any of these off."}
+      </p>
       <div>
         <ActionButton variant="quiet" onClick={onOpenSetup}>
-          Everything Bigman needs, in Setup
+          Open Setup
         </ActionButton>
       </div>
     </section>
@@ -319,7 +259,9 @@ export function OverviewPage() {
   const readiness = useReadiness();
   const openItems = useOpenItems();
   const open = useDrilldown((s) => s.open);
-  const { range, setRange, openProtect, openSetup, setTab } = useShell();
+  const close = useDrilldown((s) => s.close);
+  const client = useQueryClient();
+  const { range, setRange, openProtect, openSetup, setTab, setOpenOnly } = useShell();
   const now = nowSeconds();
 
   const overviewRange: Range = range === "7d" ? "7d" : "24h";
@@ -331,7 +273,8 @@ export function OverviewPage() {
   const ready = tileState === "ready";
   const data = status.data;
   const left = readiness.data ? readinessLeft(readiness.data) : null;
-  const nextUp = readiness.data ? readinessItems(readiness.data).find((i) => i.required && !i.done) : undefined;
+  // The next thing the person does; with none, what is left is Bigman's own.
+  const nextUp = readiness.data ? readinessItems(readiness.data).find((i) => i.required && !i.done && i.step) : undefined;
   const scan = data?.last_scan ?? null;
   const lastUpdates = useHistory().data?.find((r) => r.kind === "Security updates");
   const updates = updatesTile(lastUpdates, now);
@@ -340,12 +283,18 @@ export function OverviewPage() {
   const flagged = useFlaggedFiles(scan);
   const inRange = (events.data ?? []).filter((e) => e.at >= since);
   const byId = new Map(inRange.map((e) => [String(e.id), e]));
-  const openKeys = new Set((openItems.data ?? []).map((i) => `${i.event.source}\0${i.event.key}`));
-  // The store's counts carry repeats from before the range, so folding needs only the range.
-  const entries = fold(inRange.map(eventOccurrence)).map((e) => {
-    const event = byId.get(e.id);
-    return { ...e, open: event !== undefined && openKeys.has(`${event.source}\0${event.key}`) };
-  });
+  const toReview = ranked(openItems.data ?? []);
+  const openKeys = new Set(toReview.map(itemKey));
+  // Entries to review lead the list whatever their age; the dated groups hold
+  // everything else in the range. The store's counts carry repeats from before
+  // the range, so folding needs only the range.
+  const entries = fold(inRange.filter((e) => !openKeys.has(itemKey({ event: e }))).map(eventOccurrence));
+  const shown = toReview.length > PINNED_SHOWN + 1 ? toReview.slice(0, PINNED_SHOWN) : toReview;
+  const pinned: Pinned = {
+    label: "To review",
+    entries: shown.map(pinnedEntry),
+    more: { count: toReview.length - shown.length, label: `${plural(toReview.length - shown.length, "more entry")} to review, in Activity` },
+  };
   const hardening = useHardening();
   const harden = hardening.data ? hardeningSummary(hardening.data) : null;
   const hardenSkipped = hardening.data?.report.coverage.skipped.length ?? 0;
@@ -356,18 +305,33 @@ export function OverviewPage() {
     openProtect("hardening");
     focusPage();
   };
-  // Where an entry to review is decided: its Protect view, at the thing itself.
+  // Where an entry to review is decided when its panel cannot hold the decision: its Protect view, at the thing itself.
   const decideAt = (place: DecisionPlace, key: string) => {
     openProtect(place, key);
     focusPage();
   };
-  const openItem = (item: OpenItem) => {
-    const place = placeOf(item);
-    if (place && (item.decide === "mark_known" || item.decide === "approve" || item.decide === "leave_as_is" || item.decide === "quarantine")) {
-      decideAt(place, detailKey(item));
-    } else {
-      open({ title: item.event.summary, content: <EventPanel event={item.event} onDecide={decideAt} /> });
-    }
+  // Every entry opens here, beside the list, with its decision at the foot of
+  // the panel. Next moves on to the entry after it in the same order; when the
+  // one shown was just closed, that is the entry now in its place.
+  const openEntry = (item: OpenItem, at: number) => {
+    const next = () => {
+      const now = ranked(client.getQueryData<OpenItem[]>(["open-items"]) ?? []);
+      const here = now.findIndex((i) => itemKey(i) === itemKey(item));
+      const to = here >= 0 ? here + 1 : at;
+      const following = now[to] ?? now.find((i) => itemKey(i) !== itemKey(item));
+      if (following) openEntry(following, now.indexOf(following));
+      else close();
+    };
+    open({
+      title: sentence(item),
+      content: <EventPanel event={item.event} onDecide={decideAt} />,
+      next: toReview.length > 1 ? { label: "Next to review", run: next } : undefined,
+    });
+  };
+  const showAllToReview = () => {
+    setOpenOnly(true);
+    setTab("activity");
+    focusPage();
   };
 
   return (
@@ -392,9 +356,9 @@ export function OverviewPage() {
         {status.isError && !disconnected && (
           <IncompleteNotice title="Bigman could not report its status" errors={[status.error.message]} />
         )}
-        {data && openItems.data && <ResultLine items={openItems.data} status={data} now={now} onOpen={openItem} />}
-        {/* Entries to review lead; what is left to set up follows them. */}
-        {!disconnected && <GettingStarted onOpenSetup={openSetup} folded={(openItems.data?.length ?? 0) > 0} />}
+        {data && openItems.data && <ResultLine items={openItems.data} status={data} now={now} />}
+        {/* With entries to review, the Readiness tile says what is left to set up. */}
+        {!disconnected && openItems.data?.length === 0 && <GettingStarted onOpenSetup={openSetup} />}
         {openItems.isError && !disconnected && (
           <IncompleteNotice title="Entries to review could not be listed" errors={[openItems.error.message]} />
         )}
@@ -404,7 +368,7 @@ export function OverviewPage() {
             label="Readiness"
             state={disconnected ? "disconnected" : readiness.isPending ? "loading" : readiness.isError ? "incomplete" : "ready"}
             value={left === null ? undefined : left === 0 ? "Ready" : left === 1 ? "1 thing left" : `${String(left)} things left`}
-            detail={left === null ? undefined : left === 0 ? "Every tool, source and check Bigman needs is working" : nextUp?.step ? `Next: ${nextUp.todo}` : "Bigman is finishing the rest on its own; Setup shows what"}
+            detail={left === null ? undefined : left === 0 ? "Everything Bigman needs for its checks is in place" : nextUp ? `Next: ${nextUp.todo}` : "Bigman is finishing the rest on its own; Setup shows what"}
             onOpen={readiness.data ? openSetup : undefined}
           />
           <StatusTile
@@ -476,21 +440,23 @@ export function OverviewPage() {
           />
         </section>
 
-        <section aria-labelledby="life-list" className="flex flex-col gap-3">
-          <h2 id="life-list" tabIndex={-1} className="m-0 text-body font-semibold text-ink">
-            {rangeLabel}
-          </h2>
+        <section aria-label="Entries" className="flex flex-col gap-3">
           {disconnected ? (
             <p className="m-0 text-body text-ink-muted">Entries appear once background checks are running again.</p>
           ) : events.isPending ? (
             <Skeleton shape="rows" count={4} />
           ) : (
             <Timeline
-              label={rangeLabel}
+              label={toReview.length > 0 ? `Entries to review, then the ${rangeLabel.toLowerCase()}` : rangeLabel}
               entries={entries}
+              pinned={pinned}
+              onMore={showAllToReview}
               now={now}
               height={560}
               onOpen={(entry) => {
+                const at = toReview.findIndex((i) => itemKey(i) === entry.id);
+                const item = toReview[at];
+                if (item) return openEntry(item, at);
                 const event = byId.get(entry.id);
                 if (event) open({ title: entry.summary, content: <EventPanel event={event} onDecide={decideAt} /> });
               }}

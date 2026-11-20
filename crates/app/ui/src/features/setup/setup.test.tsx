@@ -83,7 +83,7 @@ describe("Setup notifications", () => {
   it("shows which sources cannot read and why", async () => {
     renderWithDaemon(<SetupPage />);
     expect((await screen.findAllByText(/not collected \(no permission to read\)/)).length).toBeGreaterThan(0);
-    expect(screen.getByRole("heading", { name: "Every source can read (not done)" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Bigman can read everything it checks (not done)" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Join systemd-journal…" })).toBeInTheDocument();
   });
 });

@@ -26,7 +26,8 @@ import { EvidenceBlock } from "./components/EvidenceBlock";
 import { KeyValue } from "./components/KeyValue";
 import { SeverityBadge } from "./components/SeverityBadge";
 import { formatDate, formatTime, plural } from "./format";
-import { DecisionFor, useOpenItemFor, type OnDecide } from "./attention";
+import { useState } from "react";
+import { decisionOwner, decisionPanel, DecisionFor, MarkReviewed, useOpenItemFor, type DecisionOwner, type OnDecide } from "./attention";
 import { AboutRule } from "./report";
 import { ReceiptById } from "./receipt";
 import { ReportById } from "./report-by-id";
@@ -94,28 +95,35 @@ export function eventOccurrence(e: Event): Occurrence {
 }
 
 /**
- * One event's evidence: its report when it has one, otherwise what was seen.
- * While its item is open, what closes it comes first: Mark as reviewed, or
- * where its own verb is (`onDecide` opens that view).
+ * One event: what was found and its evidence (its report when it has one,
+ * otherwise what was seen), then, while its item is open, what closes it, in
+ * the bar at the foot. A Protect view's own panel for the thing takes the
+ * whole panel when that view has provided one, so the decision is made here
+ * rather than a tab away.
  */
 export function EventPanel({ event, onDecide }: { event: Event; onDecide?: OnDecide | undefined }) {
   const rule = useRules().data?.find((r) => r.id === event.rule);
   const item = useOpenItemFor(event);
-  const decision = item && <DecisionFor item={item} onDecide={onDecide} />;
+  const [reviewable, setReviewable] = useState(false);
+  if (item?.decide === "looked" && !reviewable) setReviewable(true);
+  // The thing's own panel stays once shown: after its decision the item is no
+  // longer open, and the panel is what says the decision was made.
+  const [owner, setOwner] = useState<DecisionOwner | null>(null);
+  const found = owner === null && item ? decisionOwner(item) : null;
+  if (found) setOwner(found);
+  if (owner) return decisionPanel(owner);
+  // Once Mark as reviewed was offered here its bar stays, to say it was done and offer Take back.
+  const decision = item && item.decide !== "looked" ? <DecisionFor item={item} onDecide={onDecide} /> : reviewable ? <MarkReviewed event={event} /> : null;
   if (event.link?.kind === "report" || event.link?.kind === "receipt") {
-    const linked = event.link.kind === "report" ? <ReportById id={event.link.id} /> : <ReceiptById id={event.link.id} />;
-    return decision ? (
-      <div className="flex flex-col gap-5">
+    return (
+      <div className="flex min-h-full flex-col gap-5">
+        {event.link.kind === "report" ? <ReportById id={event.link.id} /> : <ReceiptById id={event.link.id} />}
         {decision}
-        {linked}
       </div>
-    ) : (
-      linked
     );
   }
   return (
-    <div className="flex flex-col gap-4">
-      {decision}
+    <div className="flex min-h-full flex-col gap-4">
       {/* The panel title is the entry's sentence; the badge says how it is rated. */}
       {event.severity !== "info" && (
         <div>
@@ -143,6 +151,7 @@ export function EventPanel({ event, onDecide }: { event: Event; onDecide?: OnDec
         </section>
       )}
       {event.rule && <AboutRule id={event.rule} />}
+      {decision}
     </div>
   );
 }

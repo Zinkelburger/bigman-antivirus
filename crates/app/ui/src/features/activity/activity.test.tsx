@@ -81,9 +81,9 @@ describe("Activity timeline", () => {
     await user.click(within(list).getByRole("option", { name: /container API is reachable/ }));
     const panel = await screen.findByRole("dialog", { name: "The container API is reachable on port 2375" });
     await user.click(within(panel).getByRole("button", { name: "Mark as reviewed" }));
-    expect(await screen.findByText("Marked as reviewed.")).toBeInTheDocument();
+    expect(await within(panel).findByRole("status")).toHaveTextContent("Marked as reviewed. It no longer counts.");
     await waitFor(() => expect(toReview).toHaveTextContent("10"));
-    await user.click(screen.getByRole("button", { name: "Take back" }));
+    await user.click(within(panel).getByRole("button", { name: "Take back" }));
     await waitFor(() => expect(toReview).toHaveTextContent("11"));
   });
 

@@ -215,7 +215,18 @@ class MockDaemon {
     open.sort((a, b) => Number(b.severity === "high") - Number(a.severity === "high") || b.at - a.at || b.id - a.id);
     return open.map((event) => {
       const report = event.link?.kind === "report" ? this.reports.find((r) => r.id === (event.link as { id: string }).id) : undefined;
-      return { event, decide: this.decide(event, report), report_kind: report?.kind ?? null };
+      // As the daemon's open_items: the linked report's highest-rated finding, or a suggestion's title.
+      const rated = (report?.findings ?? []).filter((f) => f.severity !== "info");
+      const top = rated.find((f) => f.severity === "high") ?? rated[0];
+      const suggestion = event.source === "hardening" ? this.hardening.open.find((x) => `harden:${x.id}` === event.key) : undefined;
+      const itemized = event.source === "running" || event.source === "skill";
+      return {
+        event,
+        decide: this.decide(event, report),
+        report_kind: report?.kind ?? null,
+        headline: suggestion?.title ?? (itemized ? null : (top?.summary ?? null)),
+        more: suggestion || itemized || !top ? 0 : rated.length - 1,
+      };
     });
   }
 

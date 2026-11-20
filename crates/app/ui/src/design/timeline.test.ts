@@ -33,8 +33,24 @@ describe("life-list folding", () => {
       fold([occurrence("old", now - 60, 3), occurrence("new", now - 600, 0), occurrence("yesterday", now - day, 0)]),
       now,
     );
-    const order = rows.map((r) => (r.kind === "day" ? `# ${r.label}` : r.entry.summary));
+    const order = rows.map((r) => (r.kind === "day" ? `# ${r.label}` : r.kind === "entry" ? r.entry.summary : r.label));
     expect(order).toEqual(["# Today", "new", "old", "# Yesterday", "yesterday"]);
+  });
+
+  it("holds the pinned group above the days, in the order given, with one row for the rest", () => {
+    const [first, second] = fold([occurrence("older finding", now - 3 * day, 0), occurrence("newer finding", now - 60, 0)]);
+    const rows = layout(fold([occurrence("today", now - 30, 0)]), now, {
+      label: "To review",
+      entries: [first, second].filter((e) => e !== undefined),
+      more: { count: 4, label: "4 more entries to review, in Activity" },
+    });
+    const order = rows.map((r) => (r.kind === "day" ? `# ${r.label}` : r.kind === "entry" ? r.entry.summary : `> ${r.label}`));
+    expect(order).toEqual(["# To review", "older finding", "newer finding", "> 4 more entries to review, in Activity", "# Today", "today"]);
+  });
+
+  it("shows no pinned heading when nothing is pinned", () => {
+    const rows = layout(fold([occurrence("today", now - 30, 0)]), now, { label: "To review", entries: [] });
+    expect(rows[0]).toMatchObject({ kind: "day", label: "Today" });
   });
 });
 

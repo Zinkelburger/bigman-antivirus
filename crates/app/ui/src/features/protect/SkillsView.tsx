@@ -27,6 +27,8 @@ import {
   SEVERITY_RANK,
   SeverityBadge,
   Skeleton,
+  PanelFooter,
+  provideDecision,
   useDrilldown,
   type FileTreeEntry,
   type FileTreeGroup,
@@ -219,7 +221,7 @@ function SkillDetail({ itemKey }: { itemKey: string }) {
   }
   const s = status(item, now);
   return (
-    <div className="flex flex-col gap-5">
+    <div className="flex min-h-full flex-col gap-5">
       {/* The answer first: what changed, or the most severe finding and what to do. */}
       <section aria-label="What to look at first" className="flex flex-col gap-2">
         <p className="m-0 text-ink">
@@ -323,7 +325,17 @@ function SkillDetail({ itemKey }: { itemKey: string }) {
         </section>
       )}
 
-      <div className="flex flex-wrap items-center gap-2 border-t border-rule pt-4">
+      <KeyValue
+        items={[
+          { label: "Where", value: <PathText path={item.root} className="text-small" /> },
+          ...(item.source ? [{ label: "Installed as", value: item.source, mono: true }] : []),
+          ...(item.description ? [{ label: "Says it does", value: item.description }] : []),
+          { label: "Fingerprint of its files", value: item.hash, mono: true },
+        ]}
+      />
+
+      {/* Always in view, after the skill has been read. */}
+      <PanelFooter>
         {item.status !== "approved" && (
           <ActionDialog
             action={{ kind: "approve_skill", report: report.id, key: item.key }}
@@ -339,19 +351,14 @@ function SkillDetail({ itemKey }: { itemKey: string }) {
         <span role="status" className="text-small text-ink-muted">
           {recheck.isPending ? "Checking again…" : ""}
         </span>
-      </div>
+      </PanelFooter>
 
-      <KeyValue
-        items={[
-          { label: "Where", value: <PathText path={item.root} className="text-small" /> },
-          ...(item.source ? [{ label: "Installed as", value: item.source, mono: true }] : []),
-          ...(item.description ? [{ label: "Says it does", value: item.description }] : []),
-          { label: "Fingerprint of its files", value: item.hash, mono: true },
-        ]}
-      />
     </div>
   );
 }
+
+// An entry to review about a skill opens to this panel wherever it is listed.
+provideDecision("skills", (key) => <SkillDetail itemKey={key} />);
 
 /** What the check covered, from the full report (history keeps a summary). */
 function Coverage({ id }: { id: string }) {

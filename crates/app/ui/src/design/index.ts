@@ -40,7 +40,7 @@ export { Toggle } from "./components/Toggle";
 export { useDrilldown, type Panel } from "./drilldown";
 export { useNavigate, type Navigate } from "./navigate";
 export * from "./format";
-export { fold, layout, type Occurrence, type TimelineEntry } from "./timeline";
+export { fold, layout, type Occurrence, type Pinned, type TimelineEntry } from "./timeline";
 export { applyTheme, storedTheme, type ThemeChoice } from "./theme";
 export {
   AboutRule,
@@ -68,8 +68,10 @@ export {
   DecisionFor,
   detailKey,
   MarkReviewed,
+  PanelFooter,
   PLACE_LABEL,
   placeOf,
+  provideDecision,
   sameItem,
   useOpenItemFor,
   VERB_LABEL,

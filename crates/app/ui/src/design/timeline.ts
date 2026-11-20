@@ -20,6 +20,18 @@ export interface TimelineEntry {
   firstAt: number;
   /** Its item is open: rated Review or High and not dealt with yet. */
   open?: boolean | undefined;
+  /** A second line under the sentence: which check found it and where. */
+  detail?: string | undefined;
+}
+
+/** Entries held above the dated groups: the ones waiting for a decision. */
+export interface Pinned {
+  /** The group's heading, in place of a day. */
+  label: string;
+  /** In the order to show them. */
+  entries: readonly TimelineEntry[];
+  /** How many more there are than `entries` shows, and what the row that says so opens. */
+  more?: { count: number; label: string } | undefined;
 }
 
 /** Raw occurrences before folding; `key` says what makes two of them the same thing. */
@@ -70,10 +82,20 @@ export function fold(occurrences: readonly Occurrence[]): TimelineEntry[] {
 
 export type TimelineRow =
   | { kind: "day"; key: string; label: string }
-  | { kind: "entry"; key: string; entry: TimelineEntry; day: string };
+  | { kind: "entry"; key: string; entry: TimelineEntry; day: string; pinned?: boolean }
+  | { kind: "more"; key: string; label: string };
 
-/** Newest day first; within a day first sightings on top, then newest first. */
-export function layout(entries: readonly TimelineEntry[], now: number): TimelineRow[] {
+/**
+ * The pinned group first, when it has entries; then newest day first, and
+ * within a day first sightings on top, then newest first.
+ */
+export function layout(entries: readonly TimelineEntry[], now: number, pinned?: Pinned): TimelineRow[] {
+  const rows: TimelineRow[] = [];
+  if (pinned && pinned.entries.length > 0) {
+    rows.push({ kind: "day", key: "pinned", label: pinned.label });
+    for (const entry of pinned.entries) rows.push({ kind: "entry", key: `pinned-${entry.id}`, entry, day: pinned.label, pinned: true });
+    if (pinned.more && pinned.more.count > 0) rows.push({ kind: "more", key: "pinned-more", label: pinned.more.label });
+  }
   const days = new Map<string, TimelineEntry[]>();
   for (const e of [...entries].sort((a, b) => b.at - a.at)) {
     const label = formatDay(e.at, now);
@@ -81,7 +103,6 @@ export function layout(entries: readonly TimelineEntry[], now: number): Timeline
     list.push(e);
     days.set(label, list);
   }
-  const rows: TimelineRow[] = [];
   for (const [label, list] of days) {
     rows.push({ kind: "day", key: `day-${label}`, label });
     list.sort((a, b) => Number(b.firstSeen) - Number(a.firstSeen) || b.at - a.at);

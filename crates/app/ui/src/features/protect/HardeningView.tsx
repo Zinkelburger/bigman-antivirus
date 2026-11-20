@@ -10,7 +10,9 @@ import {
   EvidenceBlock,
   IncompleteNotice,
   nowSeconds,
+  PanelFooter,
   plural,
+  provideDecision,
   reportStatus,
   ScheduleLine,
   SeverityBadge,
@@ -87,7 +89,7 @@ function SuggestionDetail({ id }: { id: string }) {
   }
   const { fix } = s;
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex min-h-full flex-col gap-4">
       <div className="flex items-start gap-3">
         <SeverityBadge severity={s.severity} />
         <p className="m-0 max-w-[56ch] text-ink">{s.summary}</p>
@@ -102,21 +104,25 @@ function SuggestionDetail({ id }: { id: string }) {
             : "Bigman shows the exact commands first. No password is needed, and the change can be undone."}
         </p>
       )}
-      <div className="flex flex-wrap gap-2">
+      {s.evidence && <EvidenceBlock text={s.evidence} label="Evidence" />}
+      <Prose title="Why it matters">{s.why}</Prose>
+      <Prose title="What it costs">{s.tradeoff}</Prose>
+      <AboutRule id={s.rule} />
+      <PanelFooter>
         <FixControl suggestion={s} variant="primary" />
         <ActionDialog
           action={{ kind: "keep_setting", id: s.id, keep: !s.kept }}
           label={s.kept ? "Take back…" : "Leave as it is…"}
           variant="quiet"
         />
-      </div>
-      {s.evidence && <EvidenceBlock text={s.evidence} label="Evidence" />}
-      <Prose title="Why it matters">{s.why}</Prose>
-      <Prose title="What it costs">{s.tradeoff}</Prose>
-      <AboutRule id={s.rule} />
+        <NeedsPassword suggestion={s} />
+      </PanelFooter>
     </div>
   );
 }
+
+// An entry to review about a suggestion opens to this panel wherever it is listed.
+provideDecision("hardening", (id) => <SuggestionDetail id={id} />);
 
 function SuggestionRow({ suggestion: s }: { suggestion: Suggestion }) {
   const open = useDrilldown((d) => d.open);

@@ -4,9 +4,9 @@
 // list, Activity's "To review" filter and Protect's sub-tab counts all read
 // the daemon's one list of open items, so they say the same number. (Activity
 // can only mark the rows it loaded: its newest 20,000 entries.)
+import { useRef, useState, type ReactNode, type Ref } from "react";
 import { useOpenItems, useReviewed, type Event, type OpenItem, type Verb } from "@/ipc";
 import { ActionButton } from "./components/ActionButton";
-import { useToasts } from "./components/Toast";
 
 /** The Protect sub-views that hold decisions. */
 export type DecisionPlace = "hardening" | "files" | "updates" | "startup" | "running" | "skills" | "canaries" | "audits";
@@ -83,55 +83,123 @@ export function useOpenItemFor(event: Event): OpenItem | undefined {
 /** Opens the Protect sub-view where an item is decided, at the thing itself. */
 export type OnDecide = (place: DecisionPlace, key: string) => void;
 
-const Hint = ({ children }: { children: React.ReactNode }) => (
-  <p className="m-0 max-w-[56ch] text-small text-ink-muted">{children}</p>
+/**
+ * The panels the Protect views offer for one of their own things (a running
+ * row, a skill, a suggestion), by place. A view provides its panel when it
+ * loads; Overview, Activity and Network then open an entry to the same panel,
+ * decision included, without leaving the list it was opened from.
+ */
+const provided = new Map<DecisionPlace, (key: string) => ReactNode>();
+
+export function provideDecision(place: DecisionPlace, render: (key: string) => ReactNode) {
+  provided.set(place, render);
+}
+
+/** The verbs whose decision is made on the thing itself, in its Protect view. */
+const ON_THE_THING = new Set<OpenItem["decide"]>(["mark_known", "approve", "leave_as_is"]);
+
+/** The thing an open item is decided on, when its Protect view has provided a panel for it. */
+export interface DecisionOwner {
+  place: DecisionPlace;
+  key: string;
+}
+
+export function decisionOwner(item: OpenItem): DecisionOwner | null {
+  const place = placeOf(item);
+  if (!place || !ON_THE_THING.has(item.decide) || !provided.has(place)) return null;
+  return { place, key: detailKey(item) };
+}
+
+/** The Protect view's own panel for that thing: what was found, its evidence and its decision. */
+export function decisionPanel(owner: DecisionOwner): ReactNode {
+  return provided.get(owner.place)?.(owner.key) ?? null;
+}
+
+/**
+ * Where a panel's decision sits: one bar at the foot of the panel, always in
+ * view, after what was found and its evidence. Every panel that closes an
+ * entry uses it, so the decision is in the same place whatever was opened.
+ */
+export function PanelFooter({ children, ref }: { children: ReactNode; ref?: Ref<HTMLDivElement> | undefined }) {
+  return (
+    <div ref={ref} className="sticky -bottom-4 -mx-4 -mb-4 mt-auto flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-rule bg-surface px-4 py-3">
+      {children}
+    </div>
+  );
+}
+
+const Hint = ({ children }: { children: ReactNode }) => (
+  <p className="m-0 max-w-[56ch] basis-full text-pretty text-small text-ink-muted">{children}</p>
 );
 
-/** Mark as reviewed, with Undo in its toast. Only for entries with no verb of their own. */
+/**
+ * Mark as reviewed, for entries with no verb of their own. Once marked, the
+ * same bar says so and offers Take back, so the panel never shows a decision
+ * that was already made.
+ */
 export function MarkReviewed({ event }: { event: Event }) {
   const reviewed = useReviewed();
-  const toast = useToasts((s) => s.push);
-  const mark = () =>
+  const [marked, setMarked] = useState(false);
+  const bar = useRef<HTMLDivElement>(null);
+  // The button that had focus is replaced by the one that undoes it.
+  const refocus = () => requestAnimationFrame(() => bar.current?.querySelector("button")?.focus());
+  const set = (to: boolean) =>
     reviewed.mutate(
-      { event, reviewed: true },
-      { onSuccess: () => toast("Marked as reviewed.", { label: "Take back", run: () => reviewed.mutate({ event, reviewed: false }) }) },
+      { event, reviewed: to },
+      {
+        onSuccess: () => {
+          setMarked(to);
+          refocus();
+        },
+      },
     );
   return (
-    <section aria-label="To review" className="flex flex-col gap-2">
-      <Hint>
-        Marking it as reviewed records that you read it. It does not change its rating, and it counts again if Bigman sees
-        it again. Protect › Decisions can take it back.
-      </Hint>
-      <div>
-        <ActionButton busy={reviewed.isPending} onClick={mark}>
-          Mark as reviewed
-        </ActionButton>
-      </div>
-      {reviewed.isError && <p className="m-0 max-w-[56ch] text-small text-ink">{reviewed.error.message}</p>}
-    </section>
+    <PanelFooter ref={bar}>
+      {marked ? (
+        <>
+          <p role="status" className="m-0 text-ink">
+            Marked as reviewed. It no longer counts.
+          </p>
+          <ActionButton variant="quiet" busy={reviewed.isPending} onClick={() => set(false)}>
+            Take back
+          </ActionButton>
+        </>
+      ) : (
+        <>
+          <ActionButton busy={reviewed.isPending} onClick={() => set(true)}>
+            Mark as reviewed
+          </ActionButton>
+          <Hint>
+            Records that you read it. Its rating stays, and it counts again if Bigman sees it again. Activity lists what you decided and can take it
+            back.
+          </Hint>
+        </>
+      )}
+      {reviewed.isError && <p className="m-0 max-w-[56ch] basis-full text-small text-ink">{reviewed.error.message}</p>}
+    </PanelFooter>
   );
 }
 
 const VERB_HINT: Partial<Record<OpenItem["decide"], string>> = {
-  mark_known: "Mark as known, in Protect › Running, closes this entry.",
-  approve: "Mark as known, in Protect › AI skills, closes this entry.",
+  mark_known: "I recognise this, in Protect › Running, closes this entry.",
+  approve: "I recognise this, in Protect › AI skills, closes this entry.",
   leave_as_is: "Making the change or Leave as it is, in Protect › Hardening, closes this entry.",
-  quarantine: "This entry closes once every file the scan flagged is in quarantine.",
-  accept_baseline: "Mark as known, below, closes this entry.",
+  quarantine: "This entry closes once every file the scan flagged is in quarantine. Quarantine is beside each file, above.",
+  accept_baseline: "I recognise these, above, closes this entry.",
 };
 
 /**
  * What each recorded decision was, in the words the views use. Three verbs say
- * "I have dealt with this" and promise different things: Mark as known (this
- * thing as it is now; it counts again if it changes), Leave as it is (do not
- * suggest this change), Mark as reviewed (I read it; it counts again if seen
- * again). Every one of them is taken back with Take back. Undo and Restore are
- * kept for changes to the computer.
+ * "I have dealt with this" and promise different things: I recognise this
+ * (this thing as it is now; it counts again if it changes), Leave as it is (do
+ * not suggest this change), Mark as reviewed (I read it; it counts again if
+ * seen again). Every one of them is taken back with Take back. Undo and
+ * Restore are kept for changes to the computer.
  */
 export const VERB_LABEL: Record<Verb, string> = {
-  mark_known: "Marked as known",
-  approve: "Marked as known",
-  accept_baseline: "Marked the startup files as known",
+  mark_known: "Recognised",
+  approve: "Recognised",
+  accept_baseline: "Recognised the startup files",
   leave_as_is: "Left as it is",
   harden: "Made the suggested change",
   quarantine: "Quarantined every flagged file",
@@ -139,28 +207,28 @@ export const VERB_LABEL: Record<Verb, string> = {
   no_longer_applies: "No longer applies",
   seen: "Marked as seen, before this version",
   carried_over: "Decided before this version",
-  take_back_mark: "Took back the mark",
-  take_back_approval: "Took back the mark",
-  restore_baseline: "Took back the mark on the startup files",
+  take_back_mark: "Took back Recognised",
+  take_back_approval: "Took back Recognised",
+  restore_baseline: "Took back Recognised on the startup files",
   suggest_again: "Took back Leave as it is",
   undo_hardening: "Undid the change",
   restore: "Restored a quarantined file",
   reopen: "Took back Mark as reviewed",
 };
 
-/** What closes an open entry, shown at the top of its panel. */
+/**
+ * What closes an open entry, at the foot of its panel. Used when the panel
+ * shows the entry's report or what was seen; a Protect view's own panel
+ * (`decisionPanel`) carries its decision itself.
+ */
 export function DecisionFor({ item, onDecide }: { item: OpenItem; onDecide?: OnDecide | undefined }) {
   if (item.decide === "looked") return <MarkReviewed event={item.event} />;
   const place = placeOf(item);
-  const goes = (item.decide === "mark_known" || item.decide === "approve" || item.decide === "leave_as_is" || item.decide === "quarantine") && place && onDecide;
+  const goes = ON_THE_THING.has(item.decide) && place && onDecide;
   return (
-    <section aria-label="To review" className="flex flex-col gap-2">
+    <PanelFooter>
+      {goes && <ActionButton onClick={() => onDecide(place, detailKey(item))}>Open in {PLACE_LABEL[place]}</ActionButton>}
       <Hint>{VERB_HINT[item.decide]}</Hint>
-      {goes && (
-        <div>
-          <ActionButton onClick={() => onDecide(place, detailKey(item))}>Open in {PLACE_LABEL[place]}</ActionButton>
-        </div>
-      )}
-    </section>
+    </PanelFooter>
   );
 }

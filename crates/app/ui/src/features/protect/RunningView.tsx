@@ -17,7 +17,9 @@ import {
   IncompleteNotice,
   KeyValue,
   nowSeconds,
+  PanelFooter,
   ProgressRow,
+  provideDecision,
   reportStatus,
   ScheduleLine,
   SearchField,
@@ -220,7 +222,7 @@ function RunningDetail({ itemKey }: { itemKey: string }) {
       )}
 
       {/* Always in view: the panel is longer than the window at its smallest. */}
-      <div ref={actions} className="sticky -bottom-4 -mx-4 -mb-4 mt-auto flex flex-wrap items-center gap-2 border-t border-rule bg-surface px-4 py-3">
+      <PanelFooter ref={actions}>
         {!markable && (
           <>
             {/* Never disabled, so focus stays here while it runs; a second press waits for the first. */}
@@ -247,10 +249,13 @@ function RunningDetail({ itemKey }: { itemKey: string }) {
         <span role="status" className="text-small text-ink-muted">
           {recheck.isPending ? "Checking again…" : recheck.isSuccess ? `Checked ${ago(recheck.data.created, nowSeconds())}. Still listed.` : ""}
         </span>
-      </div>
+      </PanelFooter>
     </div>
   );
 }
+
+// An entry to review about a running row opens to this panel wherever it is listed.
+provideDecision("running", (key) => <RunningDetail itemKey={key} />);
 
 /** What the check covered, from the full report (history keeps a summary). */
 function Coverage({ id }: { id: string }) {

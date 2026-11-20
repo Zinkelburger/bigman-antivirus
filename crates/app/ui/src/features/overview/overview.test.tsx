@@ -24,7 +24,7 @@ describe("Overview guided steps", () => {
   it("lists only the steps a person still has to take, and says what runs on its own", async () => {
     const { user } = renderWithDaemon(<OverviewPage />, "empty");
     // One count, as the tile and the status strip count: four things, three of them yours.
-    expect(await screen.findByRole("heading", { name: "4 things left before Bigman is fully working" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "4 things left to set up" })).toBeInTheDocument();
     expect(screen.getByText(/Of these, 3 are for you, one Bigman finishes on its own\./)).toBeInTheDocument();
     expect(screen.getByText(/compares your startup files, and downloads security data and malware signatures once a day/)).toBeInTheDocument();
     const steps = screen.getAllByRole("listitem").map((li) => li.textContent);
@@ -40,40 +40,61 @@ describe("Overview guided steps", () => {
     await within(dialog).findByText(/Installed clamav/);
     await user.click(within(dialog).getByRole("button", { name: "Close dialog" }));
     await waitFor(() => expect(screen.queryByRole("button", { name: "Install ClamAV…" })).not.toBeInTheDocument());
-    expect(screen.getByRole("heading", { name: /things left before Bigman is fully working/ })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: /things left to set up/ })).toBeInTheDocument();
   });
 
   it("is gone on a computer that is set up, and the tile says Ready", async () => {
     renderWithDaemon(<OverviewPage />, "calm");
     expect(await screen.findByRole("button", { name: /^Readiness.*Ready/ })).toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: /before Bigman is fully working/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: /left to set up/ })).not.toBeInTheDocument();
   });
 
-  it("says Bigman is managed, folds under the entries to review, and asks only for what the person can decide", async () => {
-    const { user } = renderWithDaemon(<OverviewPage />, "managed");
-    expect(await screen.findByText(/one is for you, one is for whoever looks after this computer/)).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Show the steps" }));
-    expect(await screen.findByText(/Your organization manages it on this computer and set which of these run/)).toBeInTheDocument();
+  it("leaves what is left to the Readiness tile while entries wait for review", async () => {
+    renderWithDaemon(<OverviewPage />, "managed");
+    expect(await screen.findByRole("button", { name: /^Readiness.*2 things left.*Next: Look through your startup files/ })).toBeInTheDocument();
+    await screen.findByRole("listbox", { name: /^Entries to review/ });
+    expect(screen.queryByRole("heading", { name: /left to set up/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Join systemd-journal…" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Look through the list" })).toBeInTheDocument();
-    expect(screen.queryByRole("switch")).not.toBeInTheDocument();
   });
 
   it("is not shown while background checks are down, so it never claims they run", async () => {
     renderWithDaemon(<OverviewPage />, "disconnected");
     expect(await screen.findByText("Background checks are not running")).toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: /before Bigman is fully working/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: /left to set up/ })).not.toBeInTheDocument();
   });
 });
 
 describe("Overview entries to review", () => {
-  it("ends the table on a whole row and shows the rest on request", async () => {
+  it("pins them on top of the life list, highest first, saying what was found", async () => {
     const { user } = renderWithDaemon(<OverviewPage />);
-    const grid = await screen.findByRole("grid", { name: "Entries to review" });
-    // Six rows of 56 px under the 35 px header and border: no row is cut in half.
-    expect(grid.parentElement).toHaveStyle({ maxHeight: `${String(35 + 6 * 56)}px` });
-    await user.click(screen.getByRole("button", { name: "Show all 11 entries" }));
-    expect(grid.parentElement).toHaveStyle({ maxHeight: `${String(35 + 11 * 56)}px` });
-    expect(screen.getByRole("button", { name: "Show the first 6" })).toHaveAttribute("aria-expanded", "true");
+    const list = await screen.findByRole("listbox", { name: "Entries to review, then the last 24 hours" });
+    const rows = within(list).getAllByRole("option").map((r) => r.textContent);
+    // Seven of the eleven, High before Review; the row after them opens the rest.
+    expect(rows[0]).toContain("The container API is reachable on port 2375");
+    expect(rows.slice(0, 5).every((t) => t.includes("High"))).toBe(true);
+    expect(rows[7]).toContain("4 more entries to review, in Activity");
+    // The sentence is the finding; the check that found it is the line under it.
+    const inspected = within(list).getByRole("option", { name: /Downloads and executes code/ });
+    expect(inspected).toHaveTextContent("Inspected /home/sam/Downloads/install-tool.sh");
+    expect(inspected).not.toHaveTextContent("finding to review");
+    // An entry to review is listed once: not again under its day.
+    expect(within(list).getAllByRole("option", { name: /container API is reachable/ })).toHaveLength(1);
+    await user.click(within(list).getByRole("option", { name: /4 more entries to review/ }));
+    expect(useShell.getState()).toMatchObject({ tab: "activity", openOnly: true });
+  });
+
+  it("opens an entry beside the list, with Next to move through them", async () => {
+    useShell.setState({ tab: "overview", openOnly: false });
+    const { user } = renderWithDaemon(<OverviewPage />);
+    const list = await screen.findByRole("listbox", { name: /^Entries to review/ });
+    await user.click(within(list).getByRole("option", { name: /container API is reachable/ }));
+    const panel = await screen.findByRole("dialog", { name: "The container API is reachable on port 2375" });
+    // The decision is at the foot of the panel, after the evidence.
+    const evidence = within(panel).getByText("Evidence");
+    const mark = within(panel).getByRole("button", { name: "Mark as reviewed" });
+    expect(evidence.compareDocumentPosition(mark) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await user.click(within(panel).getByRole("button", { name: "Next to review" }));
+    expect(await screen.findByRole("dialog", { name: "Downloads and executes code" })).toBeInTheDocument();
+    expect(useShell.getState().tab).toBe("overview");
   });
 });

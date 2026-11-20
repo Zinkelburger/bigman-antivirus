@@ -39,25 +39,24 @@ describe("Entries to review", () => {
     const { user } = renderApp();
     // Eleven open items: repeats fold into one, Info entries are not counted, the one already reviewed is not either.
     expect(await screen.findByRole("heading", { name: "Findings to review: 11 entries, 5 rated High." })).toBeInTheDocument();
-    const list = screen.getByRole("grid", { name: "Entries to review" });
-    expect(within(list).getAllByRole("row").slice(1)).toHaveLength(11);
-    const docker = within(list).getByRole("row", { name: /container API is reachable/ });
+    const list = screen.getByRole("listbox", { name: /^Entries to review/ });
+    const docker = within(list).getByRole("option", { name: /container API is reachable/ });
     expect(docker).toHaveTextContent("Listeners");
-    // Every entry here was seen once, so there is no Seen column to read.
-    expect(within(list).queryByRole("columnheader", { name: /Seen/ })).not.toBeInTheDocument();
-    expect(within(list).queryByRole("row", { name: /beam\.smp/ })).not.toBeInTheDocument();
+    // Seven lead the list and one row stands for the other four.
+    expect(within(list).getByRole("option", { name: /4 more entries to review, in Activity/ })).toBeInTheDocument();
     await waitFor(() => expect(tab(/^Overview 11 to review/)).toBeInTheDocument());
 
     // A listener has no verb of its own: its panel offers Mark as reviewed.
     await user.click(docker);
     const panel = await screen.findByRole("dialog", { name: "The container API is reachable on port 2375" });
-    expect(within(panel).getByText(/does not change its rating/)).toBeInTheDocument();
+    expect(within(panel).getByText(/Its rating stays, and it counts again if Bigman sees it again/)).toBeInTheDocument();
     await user.click(within(panel).getByRole("button", { name: "Mark as reviewed" }));
     expect(await screen.findByRole("heading", { name: "Findings to review: 10 entries, 4 rated High." })).toBeInTheDocument();
     expect(tab(/^Overview 10 to review/)).toBeInTheDocument();
 
-    // Take back puts it back everywhere.
-    await user.click(await screen.findByRole("button", { name: "Take back" }));
+    // The panel says what was done, and Take back puts it back everywhere.
+    expect(within(panel).getByRole("status")).toHaveTextContent("Marked as reviewed. It no longer counts.");
+    await user.click(await within(panel).findByRole("button", { name: "Take back" }));
     expect(await screen.findByRole("heading", { name: "Findings to review: 11 entries, 5 rated High." })).toBeInTheDocument();
     expect(tab(/^Overview 11 to review/)).toBeInTheDocument();
   });
@@ -65,25 +64,19 @@ describe("Entries to review", () => {
   it("counts each Protect sub-view's open items, and a decision there closes the entry", async () => {
     const { user } = renderApp();
     await screen.findByRole("heading", { name: /^Findings to review: 11 entries/ });
-    const hardeningRow = within(screen.getByRole("grid", { name: "Entries to review" })).getByRole("row", { name: /The SSH server is on/ });
-    // Decided in Protect › Hardening: the row opens the suggestion there.
-    await user.click(hardeningRow);
-    expect(useShell.getState()).toMatchObject({ tab: "protect", protectView: "hardening" });
-    const tabs = await screen.findByRole("tablist", { name: "Protect" });
-    expect(within(tabs).getByRole("tab", { name: "Hardening, 3 to review" })).toBeInTheDocument();
-    expect(within(tabs).getByRole("tab", { name: "Files, 1 to review" })).toBeInTheDocument();
-    expect(within(tabs).getByRole("tab", { name: "Running, 2 to review" })).toBeInTheDocument();
-    expect(within(tabs).getByRole("tab", { name: "AI skills, 1 to review" })).toBeInTheDocument();
-    expect(within(tabs).getByRole("tab", { name: "Updates" })).toBeInTheDocument();
-
-    const panel = await screen.findByRole("dialog", { name: "Turn off the SSH server" });
+    // The suggestions are older than the seven Overview leads with: the row for the rest opens Activity's list of them.
+    await user.click(within(screen.getByRole("listbox", { name: /^Entries to review/ })).getByRole("option", { name: /4 more entries to review/ }));
+    expect(useShell.getState()).toMatchObject({ tab: "activity", openOnly: true });
+    // Its panel is the suggestion's own, decision included, without leaving the list.
+    await user.click(await within(await screen.findByRole("listbox", { name: "Activity" })).findByRole("option", { name: /The SSH server is on/ }));
+    const panel = await screen.findByRole("dialog", { name: /The SSH server is on/ });
     await user.click(within(panel).getByRole("button", { name: "Leave as it is…" }));
     const dialog = await screen.findByRole("dialog", { name: "Leave as it is: Turn off the SSH server" });
     await user.click(within(dialog).getByRole("button", { name: "Leave as it is" }));
     expect(await within(dialog).findByText("Left as it is. Bigman no longer counts it.")).toBeInTheDocument();
     await user.click(within(dialog).getByRole("button", { name: "Close dialog" }));
-    await waitFor(() => expect(within(tabs).getByRole("tab", { name: "Hardening, 2 to review" })).toBeInTheDocument());
-    expect(tab(/^Overview 10 to review/)).toBeInTheDocument();
+    await waitFor(() => expect(tab(/^Overview 10 to review/)).toBeInTheDocument());
+    expect(useShell.getState().tab).toBe("activity");
 
     // Taking the decision back reopens it.
     await user.click(await within(panel).findByRole("button", { name: "Take back…" }));
@@ -91,8 +84,18 @@ describe("Entries to review", () => {
     await user.click(within(again).getByRole("button", { name: "Take back" }));
     expect(await within(again).findByText("Bigman suggests it again.")).toBeInTheDocument();
     await user.click(within(again).getByRole("button", { name: "Close dialog" }));
-    await waitFor(() => expect(within(tabs).getByRole("tab", { name: "Hardening, 3 to review" })).toBeInTheDocument());
-    expect(tab(/^Overview 11 to review/)).toBeInTheDocument();
+    await waitFor(() => expect(tab(/^Overview 11 to review/)).toBeInTheDocument());
+
+    // Protect's sub-views count the same open items.
+    await user.click(within(again).queryByRole("button", { name: "Close dialog" }) ?? document.body);
+    await user.keyboard("{Escape}");
+    await user.click(tab(/^Protect/));
+    const tabs = await screen.findByRole("tablist", { name: "Protect" });
+    expect(within(tabs).getByRole("tab", { name: "Hardening, 3 to review" })).toBeInTheDocument();
+    expect(within(tabs).getByRole("tab", { name: "Files, 1 to review" })).toBeInTheDocument();
+    expect(within(tabs).getByRole("tab", { name: "Running, 2 to review" })).toBeInTheDocument();
+    expect(within(tabs).getByRole("tab", { name: "AI skills, 1 to review" })).toBeInTheDocument();
+    expect(within(tabs).getByRole("tab", { name: "Updates" })).toBeInTheDocument();
   });
 
   it("closes a running-system entry when its row is marked as known, and reopens it when the mark is taken back", async () => {

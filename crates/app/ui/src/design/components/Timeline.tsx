@@ -1,7 +1,8 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { formatDate, formatTime, plural } from "../format";
-import { layout, type TimelineEntry } from "../timeline";
+import { ChevronRight } from "lucide-react";
+import { formatDate, formatDay, formatTime, plural } from "../format";
+import { layout, type Pinned, type TimelineEntry } from "../timeline";
 import { FirstSeenMarker } from "./FirstSeenMarker";
 import { SeverityBadge } from "./SeverityBadge";
 import { Tally } from "./Tally";
@@ -9,6 +10,10 @@ import { Tally } from "./Tally";
 interface TimelineProps {
   label: string;
   entries: readonly TimelineEntry[];
+  /** Entries held above the dated groups, under their own heading: the ones waiting for a decision. */
+  pinned?: Pinned | undefined;
+  /** Opens what the pinned group's "more" row stands for. */
+  onMore?: (() => void) | undefined;
   now: number;
   onOpen?: ((entry: TimelineEntry) => void) | undefined;
   /** Shown inside the list frame when there are no entries: what would appear, and one action. */
@@ -22,10 +27,14 @@ const DAY_HEIGHT = 36;
 const ENTRY_HEIGHT = 40;
 const FOLDED_HEIGHT = 56;
 
-/** The life list: dated groups, first sightings on top, repeats folded with a tally. */
-export function Timeline({ label, entries, now, onOpen, empty, height = 420 }: TimelineProps) {
-  const rows = useMemo(() => layout(entries, now), [entries, now]);
-  const entryIndexes = useMemo(() => rows.flatMap((r, i) => (r.kind === "entry" ? [i] : [])), [rows]);
+/**
+ * The life list: entries waiting for a decision pinned on top when given, then
+ * dated groups, first sightings first, repeats folded with a tally.
+ */
+export function Timeline({ label, entries, pinned, onMore, now, onOpen, empty, height = 420 }: TimelineProps) {
+  const rows = useMemo(() => layout(entries, now, pinned), [entries, now, pinned]);
+  // Everything the arrow keys stop on: entries, and the row that opens the rest.
+  const entryIndexes = useMemo(() => rows.flatMap((r, i) => (r.kind === "day" ? [] : [i])), [rows]);
   const [active, setActive] = useState(0);
   const [focused, setFocused] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
@@ -34,11 +43,15 @@ export function Timeline({ label, entries, now, onOpen, empty, height = 420 }: T
   // eslint-disable-next-line react-hooks/incompatible-library
   const virtual = useVirtualizer({
     count: rows.length,
+    // Measured heights follow the row, not its position: an entry that leaves
+    // the list must not lend its height to the one that takes its place.
+    getItemKey: (i) => rows[i]?.key ?? i,
     getScrollElement: () => scroller.current,
     estimateSize: (i) => {
       const row = rows[i];
       if (row?.kind === "day") return DAY_HEIGHT;
-      return row && row.entry.count > 1 ? FOLDED_HEIGHT : ENTRY_HEIGHT;
+      if (row?.kind !== "entry") return ENTRY_HEIGHT;
+      return row.entry.count > 1 || row.entry.detail ? FOLDED_HEIGHT : ENTRY_HEIGHT;
     },
     overscan: 16,
     initialRect: { width: 800, height },
@@ -55,7 +68,7 @@ export function Timeline({ label, entries, now, onOpen, empty, height = 420 }: T
       ? total
       : virtual.measurementsCache.reduce((end, row) => (row.end <= inner ? Math.max(end, row.end) : end), 0) || inner;
 
-  if (entries.length === 0) {
+  if (rows.length === 0) {
     return (
       <div className="flex flex-col rounded-panel border border-rule bg-surface">
         <div className="flex flex-col items-start gap-3 px-4 py-5 text-body text-ink-muted">{empty}</div>
@@ -74,11 +87,14 @@ export function Timeline({ label, entries, now, onOpen, empty, height = 420 }: T
     else if (event.key === "ArrowUp") move(current - 1);
     else if (event.key === "Home") move(0);
     else if (event.key === "End") move(entryIndexes.length - 1);
-    else if (event.key === "Enter" && onOpen) {
+    else if (event.key === "Enter") {
       const row = rows[entryIndexes[current] ?? -1];
-      if (row?.kind === "entry") {
+      if (row?.kind === "entry" && onOpen) {
         event.preventDefault();
         onOpen(row.entry);
+      } else if (row?.kind === "more" && onMore) {
+        event.preventDefault();
+        onMore();
       }
     }
   };
@@ -114,10 +130,33 @@ export function Timeline({ label, entries, now, onOpen, empty, height = 420 }: T
               </div>
             );
           }
-          const { entry } = row;
-          const Icon = entry.icon;
           // The keyboard cursor shows only while the list has focus.
           const selected = focused && entryIndexes[current] === item.index;
+          if (row.kind === "more") {
+            return (
+              <div
+                key={row.key}
+                ref={virtual.measureElement}
+                data-index={item.index}
+                id={optionId(item.index)}
+                role="option"
+                aria-selected={selected}
+                onClick={() => {
+                  setActive(entryIndexes.indexOf(item.index));
+                  onMore?.();
+                }}
+                className={`absolute inset-x-0 flex min-h-10 cursor-pointer items-center gap-1 border-b border-rule py-2 pr-4 pl-[7.875rem] font-semibold text-ink ${selected ? "bg-sunken" : "hover:bg-ground"}`}
+                style={style}
+              >
+                {row.label}
+                <ChevronRight aria-hidden size={15} className="text-ink-muted" />
+              </div>
+            );
+          }
+          const { entry } = row;
+          const Icon = entry.icon;
+          // A pinned entry can be from an earlier day: it then shows its date.
+          const earlier = row.pinned === true && formatDay(entry.at, now) !== "Today";
           return (
             <div
               key={row.key}
@@ -134,8 +173,8 @@ export function Timeline({ label, entries, now, onOpen, empty, height = 420 }: T
               style={style}
             >
               <span className="sr-only">{row.day}, </span>
-              <time dateTime={new Date(entry.at * 1000).toISOString()} className="pt-0.5 text-right text-small text-ink-muted">
-                {formatTime(entry.at)}
+              <time dateTime={new Date(entry.at * 1000).toISOString()} className="pt-0.5 text-right text-small whitespace-nowrap text-ink-muted">
+                {earlier ? formatDate(entry.at) : formatTime(entry.at)}
               </time>
               <span className="flex justify-center pt-1">{entry.firstSeen && <FirstSeenMarker compact />}</span>
               <span className="flex justify-center pt-0.5 text-ink-muted">
@@ -143,10 +182,16 @@ export function Timeline({ label, entries, now, onOpen, empty, height = 420 }: T
                 <span className="sr-only">{entry.source}: </span>
               </span>
               <span className="flex min-w-0 flex-col">
-                <span className={`line-clamp-2 break-words text-ink ${entry.open ? "font-semibold" : ""}`} title={entry.summary}>
-                  {entry.open && <span className="sr-only">To review: </span>}
+                {/* In the pinned group every row is open, so weight would mark nothing. */}
+                <span className={`line-clamp-2 break-words text-ink ${entry.open && !row.pinned ? "font-semibold" : ""}`} title={entry.summary}>
+                  {entry.open && !row.pinned && <span className="sr-only">To review: </span>}
                   {entry.summary}
                 </span>
+                {entry.detail && (
+                  <span className="truncate text-small text-ink-muted" title={entry.detail}>
+                    {entry.detail}
+                  </span>
+                )}
                 {entry.count > 1 && (
                   <span className="flex items-center gap-2 text-small text-ink-muted">
                     <Tally count={entry.count} />

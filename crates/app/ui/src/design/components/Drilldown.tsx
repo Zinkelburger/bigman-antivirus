@@ -1,4 +1,4 @@
-import { ChevronLeft, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, X } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { useDrilldown } from "../drilldown";
 
@@ -7,7 +7,7 @@ import { useDrilldown } from "../drilldown";
  * feature opens it through `useDrilldown`; none builds its own.
  */
 export function Drilldown() {
-  const { stack, back, close } = useDrilldown();
+  const { stack, serial, back, close } = useDrilldown();
   const heading = useRef<HTMLHeadingElement>(null);
   const panel = stack[stack.length - 1];
   const depth = stack.length;
@@ -45,6 +45,16 @@ export function Drilldown() {
         <h2 id="drilldown-title" ref={heading} tabIndex={-1} className="m-0 min-w-0 flex-1 truncate px-1 text-body font-semibold text-ink outline-none">
           {panel.title}
         </h2>
+        {depth === 1 && panel.next && (
+          <button
+            type="button"
+            onClick={panel.next.run}
+            className="inline-flex shrink-0 cursor-pointer items-center gap-0.5 rounded-control py-1 pr-1 pl-2 text-small font-semibold text-ink hover:bg-sunken"
+          >
+            {panel.next.label}
+            <ChevronRight aria-hidden size={14} />
+          </button>
+        )}
         <button
           type="button"
           onClick={close}
@@ -54,7 +64,10 @@ export function Drilldown() {
           <X aria-hidden size={16} />
         </button>
       </header>
-      <div className="relative flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">{panel.content}</div>
+      {/* Keyed by the panel opened, so one entry's state never carries over to the next. */}
+      <div key={`${String(serial)}-${String(depth)}`} className="relative flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
+        {panel.content}
+      </div>
     </aside>
   );
 }
