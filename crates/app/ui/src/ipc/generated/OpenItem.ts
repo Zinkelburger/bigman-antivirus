@@ -20,4 +20,15 @@ decide: Verb,
  * The kind of report the entry links to, such as "File scan", so a client
  * can say which view holds the decision.
  */
-report_kind: string | null, };
+report_kind: string | null, 
+/**
+ * What was found, in one sentence, when the entry's own sentence names the
+ * check rather than the finding: the linked report's highest-rated finding
+ * (its `summary`), or a hardening suggestion's title. None when the entry's
+ * sentence already says what was found.
+ */
+headline: string | null, 
+/**
+ * How many other findings rated Review or High the linked report holds.
+ */
+more: number, };

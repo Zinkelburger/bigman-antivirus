@@ -12,8 +12,8 @@ use bigman_core::{
     actions::Action,
     checks::{known, running, scan, skills},
     model::{
-        Closing, DecidedItem, Event, Link, OpenItem, PastDecision, Report, Severity, SourceId,
-        Verb, BY_BIGMAND,
+        clean, Closing, DecidedItem, Event, Finding, Link, OpenItem, PastDecision, Report,
+        Severity, SourceId, Verb, BY_BIGMAND,
     },
     sources::{hardening_key, open_suggestions},
     store::Store,
@@ -471,13 +471,67 @@ pub fn open_items(daemon: &Daemon) -> anyhow::Result<Vec<OpenItem>> {
                 _ => Verb::Looked,
             },
         };
+        let (headline, more) = match (event.source, &event.link) {
+            // The entry's evidence opens with the suggestion's title, the one
+            // Protect > Hardening shows.
+            (SourceId::Hardening, _) => (
+                event
+                    .evidence
+                    .lines()
+                    .next()
+                    .filter(|title| !title.trim().is_empty())
+                    .map(str::to_string),
+                0,
+            ),
+            // These sentences already say what was found.
+            (SourceId::Running | SourceId::Skill | SourceId::Canary, _) => (None, 0),
+            (_, Some(Link::Report { id })) => match report {
+                // The history summary: most severe first, in the report's
+                // order within a rating, with the real count beside it.
+                Some(r) => headline(&r.findings, r.summary.map(|s| s.to_review)),
+                // Older than the history lists: the report itself.
+                None => store
+                    .report(id)
+                    .map_or((None, 0), |r| headline(&r.findings, None)),
+            },
+            (_, Some(Link::Receipt { id })) => daemon
+                .timeline
+                .db
+                .receipt(id)
+                .ok()
+                .flatten()
+                .map_or((None, 0), |r| headline(&r.findings, None)),
+            _ => (None, 0),
+        };
         out.push(OpenItem {
             report_kind: report.map(|r| r.kind.clone()),
             event,
             decide,
+            headline,
+            more,
         });
     }
     Ok(out)
+}
+
+/// The sentence of the highest-rated finding (the first of that rating, in
+/// the order given) and how many other findings are rated Review or High.
+/// `to_review` is the real number of those when `findings` is a shortened list.
+fn headline(findings: &[Finding], to_review: Option<u32>) -> (Option<String>, u32) {
+    let rated = || findings.iter().filter(|f| f.severity != Severity::Info);
+    let top = rated().fold(None::<&Finding>, |best, f| match best {
+        Some(b) if b.severity >= f.severity => Some(b),
+        _ => Some(f),
+    });
+    match top {
+        Some(f) => (
+            Some(clean(&f.summary)),
+            to_review
+                .unwrap_or(rated().count() as u32)
+                .saturating_sub(1),
+        ),
+        None => (None, 0),
+    }
 }
 
 /// Past decisions for Protect > Decisions, newest first: the closings and

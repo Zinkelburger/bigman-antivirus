@@ -282,6 +282,176 @@ fn a_complete_run_replaces_the_findings_of_one_that_could_not_finish() {
     assert_eq!(open(&daemon), ["report:File scan:/home/a:high"]);
 }
 
+fn open_items(daemon: &Daemon) -> Vec<bigman_core::model::OpenItem> {
+    match daemon.handle(Request::OpenItems, &runner::cancel()) {
+        Response::OpenItems(items) => items,
+        other => panic!("open items: {other:?}"),
+    }
+}
+
+#[test]
+fn an_open_item_names_what_was_found_when_its_sentence_names_the_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = Daemon::new(store(&dir)).unwrap();
+    let t = &daemon.timeline;
+    // A report with several findings, entered the way every saved report is.
+    let mut inspected = Report::new("Installer inspection", "/home/sam/Downloads/setup.sh");
+    inspected.add("shell.note", Severity::Info, "Uses sudo", "", "");
+    inspected.add(
+        "shell.review-one",
+        Severity::Review,
+        "Adds a line to your shell profile",
+        "",
+        "",
+    );
+    inspected.add(
+        "shell.download-run",
+        Severity::High,
+        "Downloads a program and runs it",
+        "",
+        "",
+    );
+    inspected.add(
+        "shell.second-high",
+        Severity::High,
+        "Turns off a firewall rule",
+        "",
+        "",
+    );
+    inspected.add(
+        "shell.review-two",
+        Severity::Review,
+        "Writes outside your home folder",
+        "",
+        "",
+    );
+    daemon.store.save(&inspected).unwrap();
+    let mut scanned = Report::new("File scan", "/home/sam/Downloads");
+    scanned.add(
+        "scan.detected",
+        Severity::Review,
+        "ClamAV flagged 1 file: eicar.com",
+        "",
+        "",
+    );
+    daemon.store.save(&scanned).unwrap();
+    let now = bigman_core::model::now();
+    let mut reports = bigman_core::sources::Reports::default();
+    assert_eq!(t.run_source(&mut reports, &daemon.store, now).len(), 2);
+    // A package receipt with one finding, and an entry that links a report
+    // the store no longer has.
+    let mut receipt: bigman_core::checks::receipt::Receipt =
+        serde_json::from_value(serde_json::json!({
+            "id": "receipt-1", "at": now, "manager": "dnf", "transaction": "42",
+            "command": "dnf install tool", "packages": [], "files": [], "scripts": [],
+            "hits": [], "services": [], "after": {"checked": true, "listeners": []},
+            "findings": [], "coverage": Report::new("x", "y").coverage, "score": 1
+        }))
+        .unwrap();
+    receipt.findings = {
+        let mut r = Report::new("x", "y");
+        r.add("receipt.info", Severity::Info, "Ships a service", "", "");
+        r.add(
+            "receipt.setuid",
+            Severity::Review,
+            "Installs a setuid program: /usr/bin/tool",
+            "",
+            "",
+        );
+        r.findings
+    };
+    t.db.save_receipt(&receipt).unwrap();
+    let mut source = Queued::default();
+    source.0.lock().unwrap().extend([
+        Observation {
+            source: SourceId::Receipt,
+            key: "receipt:dnf:42".into(),
+            summary: "dnf installed tool · 1 finding to review".into(),
+            link: Some(Link::Receipt {
+                id: "receipt-1".into(),
+            }),
+            ..finding("", Severity::Review, now)
+        },
+        Observation {
+            source: SourceId::Scan,
+            key: "report:File scan:/gone:review".into(),
+            summary: "Scanned /gone · 1 finding to review".into(),
+            link: Some(Link::Report {
+                id: "7b0e7c7e-2f0a-4c57-9d39-5a1d5f0c9e11".into(),
+            }),
+            ..finding("", Severity::Review, now)
+        },
+        // A listener's sentence is the finding itself.
+        finding("listener:dockerd:0.0.0.0:2375", Severity::High, now),
+    ]);
+    t.run_source(&mut source, &daemon.store, now);
+    // A hardening suggestion, entered by its own source.
+    let mut hardening = Hardening::reading(|_| Some(review(vec![suggestion("ssh.server", false)])));
+    t.run_source(&mut hardening, &daemon.store, now);
+
+    let items = open_items(&daemon);
+    let of = |key: &str| {
+        let item = items
+            .iter()
+            .find(|i| i.event.key.starts_with(key))
+            .unwrap_or_else(|| panic!("no open item {key}"));
+        (item.headline.as_deref(), item.more)
+    };
+    assert_eq!(
+        of("report:Installer inspection:"),
+        (Some("Downloads a program and runs it"), 3),
+        "the first of the highest rating, and the other three rated Review or High"
+    );
+    assert_eq!(
+        of("report:File scan:/home/sam/Downloads:"),
+        (Some("ClamAV flagged 1 file: eicar.com"), 0)
+    );
+    assert_eq!(
+        of("receipt:dnf:42"),
+        (Some("Installs a setuid program: /usr/bin/tool"), 0)
+    );
+    assert_eq!(
+        of("report:File scan:/gone:"),
+        (None, 0),
+        "no report to read"
+    );
+    assert_eq!(of("listener:"), (None, 0));
+    let title = suggestion("ssh.server", false).title;
+    assert_eq!(of("harden:ssh.server"), (Some(title.as_str()), 0));
+
+    // More findings than a history summary lists (20): the count is the real one.
+    let mut long = Report::new("Package script inventory", "/home/sam/project");
+    for n in 0..30 {
+        long.add(
+            "pkg.script",
+            Severity::Review,
+            &format!("Script {n}"),
+            "",
+            "",
+        );
+    }
+    long.add(
+        "pkg.worst",
+        Severity::High,
+        "Runs a download at install",
+        "",
+        "",
+    );
+    daemon.store.save(&long).unwrap();
+    // The reports source reads the folder again only once it has changed.
+    std::thread::sleep(Duration::from_millis(20));
+    t.run_source(&mut reports, &daemon.store, now + 1);
+    let items = open_items(&daemon);
+    let item = items
+        .iter()
+        .find(|i| i.event.key.starts_with("report:Package script inventory:"))
+        .expect("the long report's item");
+    assert_eq!(
+        (item.headline.as_deref(), item.more),
+        (Some("Runs a download at install"), 30)
+    );
+}
+
 fn suggestion(id: &str, kept: bool) -> Suggestion {
     Suggestion {
         id: id.into(),
