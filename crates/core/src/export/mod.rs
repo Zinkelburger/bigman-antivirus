@@ -396,6 +396,27 @@ pub fn destinations(s: &ExportSettings) -> String {
     parts.join(" and ")
 }
 
+/// The records written besides Activity entries and heartbeats, one sentence
+/// per kind (item_closed and item_reopened; settings_changed and
+/// policy_changed; started and stopped; source_changed; test), with what each
+/// carries. The export preview shows this; `record::Kind` is the list it must cover.
+pub const OTHER_RECORDS: &str = "An entry that is sent being closed or reopened: by which account, with which choice, and the entry's sentence. A change to a setting or to your organization's policy: the setting, its old and new value (the export file's path among them) and whether you, the policy or Bigman made it. Bigman starting or stopping, with when and how it last stopped. A check or a destination that stops or starts working. A test record when you run bigman export test.";
+
+/// What every record carries about the computer and the account (`host`,
+/// `host_id`, `user`, `uid`, `version`, `store_id`).
+pub const ON_EVERY_RECORD: &str = "This computer's hostname and an ID derived from its machine ID (never the machine ID itself), your account name and user ID, Bigman's version, and a random ID for Bigman's data on this computer.";
+
+/// What a heartbeat says besides that.
+pub const IN_EACH_HEARTBEAT: &str = "That Bigman is running and for how long, which checks are on, whether each check and destination is working, these export settings, the newest entry's number, and which policy is in force.";
+
+/// What records can contain, in a sentence, with and without evidence.
+pub fn contents(evidence: EvidenceMode) -> &'static str {
+    match evidence {
+        EvidenceMode::Full => "Records can contain file paths (and so user and project names), file hashes, program names and command lines, network and web addresses, package names and, in the evidence, the lines of scripts, launchers and configuration files Bigman flagged. Passwords, tokens and keys Bigman recognizes are replaced by a marker first.",
+        EvidenceMode::None => "Records can contain file paths (and so user and project names), program names, network and web addresses and package names in their one-line summaries; evidence is left out.",
+    }
+}
+
 /// The preview of a change to the export settings. `sample` is a real record
 /// as the new settings would send it: the newest entry, or a heartbeat when
 /// there is none yet.
@@ -450,14 +471,11 @@ pub fn plan(
     }
     let starting = !current.enabled();
     let summary = format!(
-        "Bigman writes {}, and a heartbeat {}, to {}. A log collector your organization runs, such as a Wazuh agent, can forward them from there; Bigman itself sends nothing over the network.\n\n{} Bigman runs as you, so you can turn this off or stop Bigman at any time; turning it off is itself written as a record.",
+        "Bigman writes {}, and a heartbeat {}, to {}. It also writes a record when one of those entries is closed or reopened, when a setting or your organization's policy changes, when Bigman starts or stops, and when a check or a destination stops or starts working. Every record names this computer and your account. A log collector your organization runs, such as a Wazuh agent, can forward them from there; Bigman itself sends nothing over the network.\n\n{} Bigman runs as you, so you can turn this off or stop Bigman at any time; turning it off is itself written as a record.",
         severity_words(new.min_severity),
         interval_words(new.heartbeat_secs),
         destinations(new),
-        match new.evidence {
-            EvidenceMode::Full => "Records can contain file paths, file hashes, program names, network addresses and, in the evidence, lines of scripts Bigman flagged.",
-            EvidenceMode::None => "Records can contain file paths, program names and network addresses in their one-line summaries; evidence is left out.",
-        }
+        contents(new.evidence)
     );
     let mut facts = vec![fact(
         "System journal",
@@ -505,6 +523,9 @@ pub fn plan(
         w[..1].make_ascii_uppercase();
         w
     }));
+    facts.push(fact("In each heartbeat", IN_EACH_HEARTBEAT.into()));
+    facts.push(fact("Other records", OTHER_RECORDS.into()));
+    facts.push(fact("On every record", ON_EVERY_RECORD.into()));
     let (details, details_label) = match sample {
         Some(r) => (
             r.to_pretty(),
@@ -727,6 +748,63 @@ mod tests {
             p.summary
         );
         assert!(p.summary.contains("lines of scripts"));
+        // Everything that is written is named: each record kind, and what
+        // every record says about the computer and the account.
+        let fact = |label: &str| {
+            p.facts
+                .iter()
+                .find(|f| f.label == label)
+                .map(|f| f.value.as_str())
+                .unwrap_or_default()
+        };
+        for said in [
+            "closed or reopened",
+            "which account",
+            "setting",
+            "policy",
+            "starting or stopping",
+            "stops or starts working",
+            "bigman export test",
+        ] {
+            assert!(fact("Other records").contains(said), "{said}");
+        }
+        for said in [
+            "hostname",
+            "machine ID",
+            "account name",
+            "user ID",
+            "version",
+            "ID for Bigman's data",
+        ] {
+            assert!(fact("On every record").contains(said), "{said}");
+        }
+        assert!(fact("In each heartbeat").contains("which checks are on"));
+        // No wildcard: a new kind of record does not compile until the
+        // preview says it is written.
+        let shown = format!("{} {}", p.summary, fact("Other records"));
+        for r in record::samples() {
+            use record::Kind;
+            let said = match r.kind {
+                Kind::Event => "every Activity entry",
+                Kind::Heartbeat => "a heartbeat every 5 minutes",
+                Kind::Started | Kind::Stopped => "Bigman starting or stopping",
+                Kind::SettingsChanged => "A change to a setting",
+                Kind::PolicyChanged => "your organization's policy",
+                Kind::SourceChanged => "A check or a destination that stops or starts working",
+                Kind::ItemClosed | Kind::ItemReopened => "being closed or reopened",
+                Kind::Test => "A test record",
+            };
+            assert!(shown.contains(said), "{:?}: {said}", r.kind);
+        }
+        for said in [
+            "closed or reopened",
+            "policy changes",
+            "starts or stops",
+            "names this computer and your account",
+            "command lines",
+        ] {
+            assert!(p.summary.contains(said), "{said}: {}", p.summary);
+        }
         let facts: Vec<(&str, &str)> = p
             .facts
             .iter()
