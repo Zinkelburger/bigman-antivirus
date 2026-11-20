@@ -1,8 +1,38 @@
 import { screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mockShell } from "@/mock/transport";
+import { useShell, type SetupView } from "@/shell/store";
 import { renderWithDaemon } from "@/test-utils";
 import { SetupPage } from "./SetupPage";
+
+beforeEach(() => useShell.setState({ setupView: "readiness" }));
+
+/** Setup at one of its three views, against a fresh fixture daemon. */
+function setup(view: SetupView, scenario?: string) {
+  useShell.setState({ setupView: view });
+  return renderWithDaemon(<SetupPage />, scenario);
+}
+
+describe("Setup views", () => {
+  it("opens on readiness with what is left first, and what works folded to a line each", async () => {
+    const { user } = setup("readiness");
+    expect(await screen.findByText("2 things left to set up; 4 in place.")).toBeInTheDocument();
+    const left = screen.getByRole("region", { name: "Left to set up" });
+    expect(within(left).getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual([
+      "Nobody has looked through the startup files yet (not done)",
+      "SELinux and AppArmor denials cannot be read (not done)",
+    ]);
+    // What is in place comes after it, and the two groups are siblings under the page's heading.
+    const inPlace = screen.getByRole("region", { name: "In place" });
+    expect(left.compareDocumentPosition(inPlace) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(inPlace).getByRole("heading", { name: "ClamAV is installed (done)", level: 3 })).toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: "Settings" }));
+    expect(await screen.findByRole("heading", { name: "Appearance", level: 2 })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Left to set up" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: "What leaves this computer" }));
+    expect(await screen.findByRole("heading", { name: "Sending records to a log collector", level: 2 })).toBeInTheDocument();
+  });
+});
 
 describe("Setup", () => {
   it("previews a tool installation before anything runs", async () => {
@@ -16,7 +46,7 @@ describe("Setup", () => {
   });
 
   it("connects Firefox without an ID, and Chrome only with a valid one", async () => {
-    const { user } = renderWithDaemon(<SetupPage />);
+    const { user } = setup("settings");
     const connect = await screen.findByRole("button", { name: "Connect…" });
     expect(connect).toBeEnabled();
     const field = screen.getByLabelText("Chrome extension ID (optional)");
@@ -71,7 +101,7 @@ describe("Setup: who starts bigmand at login", () => {
 
 describe("Setup notifications", () => {
   it("keeps findings on by default and saves a category change", async () => {
-    const { user } = renderWithDaemon(<SetupPage />);
+    const { user } = setup("settings");
     const findings = await screen.findByRole("switch", { name: /Findings to review/ });
     expect(findings).toHaveAttribute("aria-checked", "true");
     const connections = screen.getByRole("switch", { name: /New connections/ });
@@ -83,19 +113,24 @@ describe("Setup notifications", () => {
   it("shows which sources cannot read and why", async () => {
     renderWithDaemon(<SetupPage />);
     expect((await screen.findAllByText(/not collected \(no permission to read\)/)).length).toBeGreaterThan(0);
-    expect(screen.getByRole("heading", { name: "Bigman can read everything it checks (not done)" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Join systemd-journal…" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "SELinux and AppArmor denials cannot be read (not done)" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Let Bigman read denials…" })).toBeInTheDocument();
   });
 });
 
 describe("Setup checks that run on their own", () => {
   it("turns the Downloads watch off and shows it as off, not as a gap", async () => {
-    const { user } = renderWithDaemon(<SetupPage />);
-    const row = (await screen.findByText("New files in Downloads")).closest("li");
-    if (!row) throw new Error("Downloads source missing");
-    expect(within(row).getByText(/ran /)).toBeInTheDocument();
-    await user.click(screen.getByRole("switch", { name: /Check new downloads/ }));
-    expect(await within(row).findByText(/· off/)).toBeInTheDocument();
+    const { user } = setup("readiness");
+    const source = async () => {
+      const row = (await screen.findByText("New files in Downloads")).closest("li");
+      if (!row) throw new Error("Downloads source missing");
+      return row;
+    };
+    expect(within(await source()).getByText(/ran /)).toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: "Settings" }));
+    await user.click(await screen.findByRole("switch", { name: /Check new downloads/ }));
+    await user.click(screen.getByRole("tab", { name: "Readiness" }));
+    expect(await within(await source()).findByText(/· off/)).toBeInTheDocument();
   });
 
   it("stops background checks from Setup, after saying what stops and what does not", async () => {
@@ -110,9 +145,9 @@ describe("Setup checks that run on their own", () => {
     stop.mockRestore();
   });
 
-  it("does not claim the network is used only when you ask", async () => {
-    renderWithDaemon(<SetupPage />);
-    expect(await screen.findByText(/daily security-update check/)).toBeInTheDocument();
+  it("says what Bigman downloads on its own, and does not claim the network is used only when you ask", async () => {
+    setup("leaves");
+    expect(await screen.findByText(/^Public data only, once a day: your distribution's security data .* and ClamAV's malware signatures\./)).toBeInTheDocument();
     expect(screen.queryByText(/only checks you start/)).not.toBeInTheDocument();
   });
 });
@@ -131,8 +166,8 @@ describe("Setup receipt preview", () => {
 });
 
 describe("Setup sending records", () => {
-  it("says nothing is sent until you turn it on, and previews a real record first", async () => {
-    const { user } = renderWithDaemon(<SetupPage />);
+  it("says nothing is sent until you turn it on, previews a real record first, then lists every kind of record", async () => {
+    const { user } = setup("leaves");
     expect(await screen.findByText("Off: Bigman sends nothing off this computer.")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Send to the system journal…" }));
     const dialog = await screen.findByRole("dialog", { name: "Send Bigman's records to a log collector" });
@@ -143,26 +178,33 @@ describe("Setup sending records", () => {
     await user.click(within(dialog).getByRole("button", { name: "Start sending" }));
     expect(await within(dialog).findByText(/Sending to the system journal\./)).toBeInTheDocument();
     await user.click(within(dialog).getByRole("button", { name: "Close" }));
-    expect(
-      await screen.findByText("On: every Activity entry, and a heartbeat every 5 minutes, go to the system journal."),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("On: records are written to the system journal.")).toBeInTheDocument();
+    // Not only entries and a heartbeat: decisions, starts and stops, and who and where, are said too.
+    const sent = screen.getAllByRole("listitem").map((li) => li.textContent);
+    expect(sent.some((t) => /^Every Activity entry, with its evidence/.test(t))).toBe(true);
+    expect(sent.some((t) => /^What you decide about an entry .* with your account name\.$/.test(t))).toBe(true);
+    expect(sent.some((t) => /^When Bigman starts and stops, and each change to these settings/.test(t))).toBe(true);
+    expect(sent.some((t) => /^A heartbeat every 5 minutes: a short record saying Bigman is running/.test(t))).toBe(true);
+    expect(screen.getByText(/^Every record names this computer and your account\. Whole files and Bigman's reports are not sent\./)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Also write a file…" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Turn off…" })).toBeInTheDocument();
   });
 
-  it("shows a sink that cannot write as not sending, with its error, beside the sources", async () => {
-    renderWithDaemon(<SetupPage />, "incomplete");
-    // Under the export section with the error verbatim, among the sources, and as a readiness item not done.
-    await waitFor(() => expect(screen.getAllByText(/not sending; records wait and are retried/)).toHaveLength(2));
-    expect(screen.getAllByText(/Cannot write to the journal at \/run\/systemd\/journal\/socket/).length).toBeGreaterThan(0);
-    expect(screen.getByRole("heading", { name: "Records are being written for your log collector (not done)" })).toBeInTheDocument();
-    const row = screen.getByText("Sending records to the system journal").closest("li");
+  it("shows a sink that cannot write as not sending, with its error, and as a readiness item left to set up", async () => {
+    const { user } = setup("readiness", "incomplete");
+    // Among what is left, and among the sources.
+    expect(await screen.findByRole("heading", { name: "Records are not reaching your log collector (not done)" })).toBeInTheDocument();
+    const row = (await screen.findByText("Sending records to the system journal")).closest("li");
     if (!row) throw new Error("export source missing");
     expect(within(row).getByText(/not sending/)).toBeInTheDocument();
+    // Under the export section, with the error verbatim.
+    await user.click(screen.getByRole("tab", { name: "What leaves this computer" }));
+    await waitFor(() => expect(screen.getAllByText(/not sending; records wait and are retried/)).toHaveLength(1));
+    expect(screen.getAllByText(/Cannot write to the journal at \/run\/systemd\/journal\/socket/).length).toBeGreaterThan(0);
   });
 
   it("previews turning off with the destinations it stops", async () => {
-    const { user } = renderWithDaemon(<SetupPage />, "incomplete");
+    const { user } = setup("leaves", "incomplete");
     await user.click(await screen.findByRole("button", { name: "Turn off…" }));
     const dialog = await screen.findByRole("dialog", { name: "Stop sending Bigman's records" });
     expect(await within(dialog).findByText(/stops writing records to the system journal/)).toBeInTheDocument();
@@ -170,30 +212,46 @@ describe("Setup sending records", () => {
 });
 
 describe("Setup when an organization manages Bigman", () => {
-  it("says first that Bigman is managed, what is fixed, what is sent and where, who to ask, and that it runs as you", async () => {
-    renderWithDaemon(<SetupPage />, "managed");
-    const panel = (await screen.findByRole("heading", { name: "Managed by your organization" })).closest("li");
-    // The details sit in a disclosure under the statement: present, one click away.
-    if (!panel) throw new Error("managed panel missing");
-    expect(panel.parentElement?.firstElementChild).toBe(panel);
-    const text = panel.textContent;
+  it("says above every view that Bigman is managed, how much is decided, what is received and who to ask", async () => {
+    const { user } = setup("readiness", "managed");
+    const summary = await screen.findByRole("region", { name: "Managed by your organization" });
     // One plain statement first: who manages it, how much it decides, what it receives.
-    expect(text).toMatch(/IT Security manages Bigman on this computer\. It decides 5 settings, shown below as set by your organization, and receives every Activity entry and a heartbeat every 5 minutes\. Everything else is yours to decide\./);
+    expect(summary).toHaveTextContent(
+      "IT Security manages Bigman on this computer. It decides 5 settings, each shown in Settings with a lock, and receives every Activity entry, what you decide about them, and a heartbeat every 5 minutes. Everything else is yours to decide.",
+    );
+    expect(summary).toHaveTextContent("Who to ask about these settings: IT Security · security@example.com · https://intranet.example/security.");
+    expect(summary).toHaveTextContent("Bigman still runs as you, and you can stop it; your organization then sees that it stopped.");
+    // It stays there on the other views, and its button opens the full account, which is not folded away.
+    await user.click(screen.getByRole("tab", { name: "Settings" }));
+    expect(screen.getByRole("region", { name: "Managed by your organization" })).toBeInTheDocument();
+    await user.click(within(summary).getByRole("button", { name: "What it sets, and exactly what it receives" }));
+    const details = (await screen.findByRole("heading", { name: "What your organization sets and receives" })).closest("li");
+    if (!details) throw new Error("managed details missing");
+    const text = details.textContent;
     expect(text).toMatch(/Checks that run on their own: it keeps Check new downloads and Check for security updates on\./);
     expect(text).toMatch(/Notifications: it keeps Findings to review on\./);
-    expect(await within(panel).findByText(/What is sent: every Activity entry, with its evidence/)).toBeInTheDocument();
-    expect(text).toMatch(/are written to the system journal on this computer, where your organization's log collector can pick them up/);
-    expect(text).toMatch(/Whole files and Bigman's reports are not sent\./);
-    expect(text).toMatch(/Your organization fixes sending to the system journal and whether evidence is included\./);
-    expect(text).toMatch(/checks\.watch_everything \(not something this version of Bigman knows\)/);
-    expect(text).toMatch(/Bigman still runs as you, and you can stop it; your organization then sees that it stopped\./);
-    expect(text).toMatch(/You can stop it under Bigman's readiness; your organization then sees a last record saying it stopped/);
-    expect(text).toMatch(/Who to ask about these settings: IT Security · security@example\.com · https:\/\/intranet\.example\/security\./);
+    expect(text).toMatch(/Every Activity entry, with its evidence: the lines of scripts and files Bigman flagged, up to 8 KiB each\./);
+    expect(text).toMatch(/What you decide about an entry rated that way/);
+    expect(text).toMatch(/Every record names this computer and your account\. Whole files and Bigman's reports are not sent\./);
+    expect(text).toMatch(/Records are written to the system journal on this computer, where a log collector picks them up/);
+    expect(text).toMatch(/Your organization decides sending to the system journal and whether evidence is included\./);
+    // A line of the file Bigman cannot apply is named as it is written, with why, not folded into a sentence.
+    expect(text).toMatch(/1 line of the file is not used, so that setting stays yours:checks\.watch_everything · this version of Bigman does not know this setting/);
+    expect(text).toMatch(/You can stop it in Readiness; your organization then sees a last record saying it stopped/);
     expect(text).toMatch(/The settings come from \/etc\/bigman\/policy\.toml/);
+    // The list of what is sent is said once on the page.
+    expect(screen.getAllByText(/^Every record names this computer/)).toHaveLength(1);
+    expect(screen.getByText("What is sent is listed above.")).toBeInTheDocument();
+  });
+
+  it("leaves a change to your account's groups to the organization", async () => {
+    setup("readiness", "managed");
+    expect(await screen.findByText(/Reading them needs your account in the group that may read the system journal\. On this computer that is for IT Security to decide\./)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Let Bigman read denials…" })).not.toBeInTheDocument();
   });
 
   it("shows each locked setting as its state, not as a switch, and still lets you change the others", async () => {
-    const { user } = renderWithDaemon(<SetupPage />, "managed");
+    const { user } = setup("settings", "managed");
     expect(await screen.findByText("Check for security updates")).toBeInTheDocument();
     expect(screen.queryByRole("switch", { name: "Check new downloads" })).not.toBeInTheDocument();
     expect(screen.queryByRole("switch", { name: /Findings to review/ })).not.toBeInTheDocument();
@@ -207,25 +265,27 @@ describe("Setup when an organization manages Bigman", () => {
   });
 
   it("does not offer export changes the policy forbids, and says which are fixed", async () => {
-    renderWithDaemon(<SetupPage />, "managed");
-    expect(await screen.findByText("On: every Activity entry, and a heartbeat every 5 minutes, go to the system journal.")).toBeInTheDocument();
+    setup("leaves", "managed");
+    expect(await screen.findByText("On: records are written to the system journal.")).toBeInTheDocument();
     expect(screen.getByText("Set by your organization: sending to the system journal and whether evidence is included.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Turn off…" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Also write a file…" })).toBeEnabled();
   });
 
   it("says plainly when the organization's file is there but not used, and locks nothing", async () => {
-    renderWithDaemon(<SetupPage />, "managed-error");
-    const panel = (await screen.findByRole("heading", { name: "Your organization's settings file is not used" })).closest("li");
+    const { user } = setup("leaves", "managed-error");
+    const summary = await screen.findByRole("region", { name: "Your organization's settings file is not used" });
+    expect(summary).toHaveTextContent(/is there, but Bigman does not use it, because someone other than root could change it\./);
+    const panel = (await screen.findByRole("heading", { name: "Why your organization's settings file is not used" })).closest("li");
     if (!panel) throw new Error("panel missing");
-    expect(panel.textContent).toMatch(/is there, but Bigman does not use it, because someone other than root could change it\./);
     expect(within(panel).getByText(/mode 0664/)).toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: "Settings" }));
     expect(await screen.findByRole("switch", { name: "Check new downloads" })).toBeEnabled();
     expect(screen.queryByText(/Set by your organization/)).not.toBeInTheDocument();
   });
 
   it("shows no panel when there is no policy file", async () => {
-    renderWithDaemon(<SetupPage />);
+    setup("settings");
     expect(await screen.findByRole("switch", { name: "Check new downloads" })).toBeEnabled();
     expect(screen.queryByRole("heading", { name: /organization/ })).not.toBeInTheDocument();
   });

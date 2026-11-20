@@ -55,7 +55,7 @@ export function ScheduleLine({
   const last = Math.max(check?.last ?? 0, ranAt ?? 0) || null;
   const now = nowSeconds();
   const text = check?.off
-    ? `${last ? `${copy.ran} ${ago(last, now)}. ` : ""}It no longer runs on its own: ${SWITCH_OF[name] ?? "this check"} is off in Setup.`
+    ? `${last ? `${copy.ran} ${ago(last, now)}. ` : ""}It no longer runs on its own: ${SWITCH_OF[name] ?? "this check"} is off in Setup › Settings.`
     : last
       ? `${copy.ran} ${ago(last, now)}. ${copy.every}`
       : `Not run yet. ${copy.every.replace(/\.$/, "")}, the first time within ten minutes of starting.`;
@@ -232,11 +232,11 @@ export function ReadyDetail({ item, readiness, brief = false, go }: { item: Read
         </ActionButton>
       );
       if (!readiness.clamav) return p("They come once ClamAV is installed.");
-      if (item.done && s) return p(`From ${signatureAge(s.updated, now).replace(/^from /, "")}. ${off ? "Downloading them is off under Checks that run on their own." : "Bigman downloads them once a day."}`);
+      if (item.done && s) return p(`From ${signatureAge(s.updated, now).replace(/^from /, "")}. ${off ? "Downloading them is off in Settings." : "Bigman downloads them once a day."}`);
       if (off) {
         return (
           <>
-            {p(`${s ? `They are ${signatureAge(s.updated, now).replace(/^from /, "")}` : "There are none yet"}, and downloading them is off under Checks that run on their own (Update malware signatures).`)}
+            {p(`${s ? `They are ${signatureAge(s.updated, now).replace(/^from /, "")}` : "There are none yet"}, and downloading them is off in Settings (Update malware signatures).`)}
             {row(downloadNow)}
           </>
         );
@@ -285,7 +285,7 @@ export function ReadyDetail({ item, readiness, brief = false, go }: { item: Read
       );
     case "sources": {
       const gaps = sourceGaps(readiness.sources);
-      if (item.done) return p(`All ${String(readiness.sources.filter((s) => !s.name.startsWith("export_") && !s.off).length)} sources that are on can read, as you, without administrator access.`);
+      if (item.done) return p(`Bigman reads all ${String(readiness.sources.filter((s) => !s.name.startsWith("export_") && !s.off).length)} of the things it checks that are on, as you, without administrator access.`);
       return (
         <ul className="m-0 flex list-none flex-col gap-2 p-0">
           {gaps.map((g) => (
@@ -308,7 +308,7 @@ export function ReadyDetail({ item, readiness, brief = false, go }: { item: Read
       return p(
         item.done
           ? `Each record is written on this computer to ${s.map((x) => (x.name === "export_journald" ? "the system journal" : "a file")).join(" and ")}, where your organization's log collector picks it up.`
-          : "Records cannot be written right now; they wait and are written once it works again. Sending records, below, has the error.",
+          : "Records cannot be written right now; they wait and are written once it works again. What leaves this computer has the error.",
       );
     }
     case "canaries":
@@ -375,10 +375,16 @@ export function ReadyDetail({ item, readiness, brief = false, go }: { item: Read
           {readiness.tools.map((t) => (
             <li key={t.id} className="flex min-h-8 flex-wrap items-center justify-between gap-x-4 gap-y-1">
               <span className="min-w-0">
-                <span className="font-semibold text-ink">{t.label}</span>
+                <span id={`tool-${t.id}`} className="font-semibold text-ink">
+                  {t.label}
+                </span>
                 <span className="text-ink-muted"> · {t.purpose}</span>
               </span>
-              {t.installed ? <span className="text-small text-ink-muted">Installed</span> : <ActionDialog action={{ kind: "install_tool", tool: t.id }} label="Install…" variant="quiet" />}
+              {t.installed ? (
+                <span className="text-small text-ink-muted">Installed</span>
+              ) : (
+                <ActionDialog action={{ kind: "install_tool", tool: t.id }} label="Install…" variant="quiet" describedBy={`tool-${t.id}`} />
+              )}
             </li>
           ))}
         </ul>

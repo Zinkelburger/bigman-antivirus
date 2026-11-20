@@ -4,8 +4,11 @@
 import { create } from "zustand";
 
 export interface Navigate {
-  /** Setup's readiness checklist: where every tool install and "steps left" leads. */
-  openSetup: () => void;
+  /**
+   * Setup: its readiness checklist, where every tool install and "steps left"
+   * leads, or the view named ("settings", or "leaves" for what goes to anyone else).
+   */
+  openSetup: (view?: string) => void;
   /** A Protect sub-view, at one thing when `key` is given. */
   openProtect: (view: string, key?: string) => void;
 }

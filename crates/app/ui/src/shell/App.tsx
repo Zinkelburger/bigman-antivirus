@@ -9,7 +9,7 @@ import { ProtectPage } from "@/features/protect/ProtectPage";
 import { SetupPage } from "@/features/setup/SetupPage";
 import { useGlobalKeys } from "./keyboard";
 import { StatusStrip } from "./StatusStrip";
-import { useShell, type ProtectView, type TabId } from "./store";
+import { useShell, type ProtectView, type SetupView, type TabId } from "./store";
 import { TABS } from "./tabs";
 
 const PAGES: Record<TabId, () => React.JSX.Element> = {
@@ -28,7 +28,7 @@ export function App() {
   // Shared surfaces (a report's follow-up, a readiness step) reach Setup and Protect through this.
   useEffect(() => {
     const { openSetup, openProtect } = useShell.getState();
-    useNavigate.setState({ openSetup, openProtect: (view, key) => openProtect(view as ProtectView, key) });
+    useNavigate.setState({ openSetup: (view) => openSetup(view as SetupView | undefined), openProtect: (view, key) => openProtect(view as ProtectView, key) });
   }, []);
   // Entries to review: the same number as Overview's result line, the tray and notifications.
   const open = useOpenItems().data?.length ?? 0;

@@ -164,7 +164,7 @@ function OpenInContainer({ report, subject }: { report: Report; subject: "folder
       {podman && !podman.installed ? (
         <div className="flex flex-wrap items-center gap-3">
           <span className="text-small text-ink-muted">This needs Podman, which is not installed. Bigman&apos;s tools are installed from Setup.</span>
-          <ActionButton onClick={openSetup}>Open Setup</ActionButton>
+          <ActionButton onClick={() => openSetup()}>Open Setup</ActionButton>
         </div>
       ) : (
         <>

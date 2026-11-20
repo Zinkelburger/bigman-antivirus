@@ -1,4 +1,4 @@
-import { Circle, CircleCheck, Dot } from "lucide-react";
+import { ChevronRight, Circle, CircleCheck, Dot, Lock } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import {
   ActionButton,
@@ -13,6 +13,7 @@ import {
   PreviewDialog,
   readinessItems,
   ReadyDetail,
+  SegmentedTabs,
   Select,
   Skeleton,
   storedTheme,
@@ -42,22 +43,42 @@ import {
   type PolicyError,
   type SourceStatus,
 } from "@/ipc";
-import { useShell } from "@/shell/store";
+import { useShell, type SetupView } from "@/shell/store";
 
 /**
  * One line of the checklist. `done` is true or false for steps that can be
  * completed; null for settings and information, which get a neutral marker.
+ * An item that is done folds to its title: what is left is what the page is
+ * for, and the detail of what already works is one click away.
  */
-function Item({ title, done, children }: { title: string; done: boolean | null; children: ReactNode }) {
+function Item({ title, done, folded = false, children }: { title: string; done: boolean | null; folded?: boolean; children: ReactNode }) {
   const Mark = done === null ? Dot : done ? CircleCheck : Circle;
+  const mark = <Mark aria-hidden size={18} className={`shrink-0 ${done ? "text-ink" : "text-ink-muted"}`} />;
+  const heading = (
+    <h3 className="m-0 text-body font-semibold text-ink">
+      {title}
+      {done !== null && <span className="sr-only">{done ? " (done)" : " (not done)"}</span>}
+    </h3>
+  );
+  if (folded) {
+    return (
+      <li className="border-b border-rule last:border-b-0">
+        <details className="group">
+          <summary className="flex min-h-11 cursor-pointer list-none items-center gap-3 rounded-control py-2 hover:bg-ground [&::-webkit-details-marker]:hidden">
+            {mark}
+            {heading}
+            <ChevronRight aria-hidden size={14} className="ml-auto shrink-0 text-ink-muted transition-transform group-open:rotate-90 motion-reduce:transition-none" />
+          </summary>
+          <div className="flex flex-col gap-2 pb-4 pl-[2.125rem]">{children}</div>
+        </details>
+      </li>
+    );
+  }
   return (
-    <li className="grid grid-cols-[1.25rem_minmax(0,1fr)] gap-x-3 border-b border-rule py-4 last:border-b-0">
-      <Mark aria-hidden size={18} className={`mt-0.5 ${done ? "text-ink" : "text-ink-muted"}`} />
+    <li className="grid grid-cols-[1.125rem_minmax(0,1fr)] gap-x-3 border-b border-rule py-4 last:border-b-0">
+      <span className="mt-0.5">{mark}</span>
       <div className="flex min-w-0 flex-col gap-2">
-        <h2 className="m-0 text-body font-semibold text-ink">
-          {title}
-          {done !== null && <span className="sr-only">{done ? " (done)" : " (not done)"}</span>}
-        </h2>
+        {heading}
         {children}
       </div>
     </li>
@@ -137,7 +158,6 @@ function every(seconds: number): string {
   return `every ${String(seconds)} seconds`;
 }
 
-/** Whether anything goes to a log collector, where, and the previewed way to change it. */
 /** The export settings a policy can fix, as Setup names them. */
 const EXPORT_LOCKS: Record<string, string> = {
   "export.journald": "sending to the system journal",
@@ -156,7 +176,44 @@ function lockedChange(locked: ReadonlySet<string>, current: ExportSettings, next
   return (Object.keys(current) as (keyof ExportSettings)[]).some((k) => current[k] !== next[k] && locked.has(`export.${k}`));
 }
 
-function Export({ disabled }: { disabled: boolean }) {
+const places = (settings: ExportSettings) => [settings.journald ? "the system journal" : null, settings.file].filter((p): p is string => p !== null).join(" and ");
+
+/**
+ * Exactly what is written for a log collector while sending is on, one kind
+ * of record to a line, and what never is. The same list is shown to someone
+ * who turned sending on themselves and to an employee whose organization did.
+ */
+function WhatIsSent({ settings }: { settings: ExportSettings }) {
+  return (
+    <div className="flex max-w-[56ch] flex-col gap-2">
+      <ul className="m-0 flex list-disc flex-col gap-1 pl-5 text-ink">
+        <li>
+          {SENT[settings.min_severity].replace(/^./, (c) => c.toUpperCase())}
+          {settings.evidence === "none"
+            ? ", without its evidence."
+            : ", with its evidence: the lines of scripts and files Bigman flagged, up to 8 KiB each."}{" "}
+          Entries can contain file paths, program names and command lines, network addresses and package names.
+        </li>
+        <li>
+          What you decide about an entry rated that way: that you recognised it, left a suggestion as it is, marked it as reviewed, or took one of
+          those back, with your account name.
+        </li>
+        <li>When Bigman starts and stops, and each change to these settings or to the ones your organization sets.</li>
+        <li>
+          A heartbeat {every(settings.heartbeat_secs)}: a short record saying Bigman is running, which checks are on and which settings file is in
+          force.
+        </li>
+      </ul>
+      <p className="m-0 text-ink-muted">
+        Every record names this computer and your account. Whole files and Bigman&apos;s reports are not sent. Records are written to{" "}
+        {places(settings)} on this computer, where a log collector picks them up; Bigman itself connects to nothing.
+      </p>
+    </div>
+  );
+}
+
+/** Whether anything goes to a log collector, where, and the previewed way to change it. */
+function Export({ disabled, listedAbove }: { disabled: boolean; listedAbove: boolean }) {
   const state = useExport();
   const locked = useLocked();
   const now = nowSeconds();
@@ -165,7 +222,6 @@ function Export({ disabled }: { disabled: boolean }) {
   if (state.isError) return <IncompleteNotice title="Sending settings could not be loaded" errors={[state.error.message]} />;
   const { settings, sinks, default_file } = state.data;
   const on = sinks.length > 0;
-  const places = [settings.journald ? "the system journal" : null, settings.file].filter((p): p is string => p !== null).join(" and ");
   const fixed = Object.keys(EXPORT_LOCKS).filter((k) => locked.has(k));
   const offer = (next: ExportSettings) => ({ action: { kind: "export" as const, settings: next }, disabled: lockedChange(locked, settings, next) });
   const journal = offer({ ...settings, journald: true });
@@ -173,11 +229,9 @@ function Export({ disabled }: { disabled: boolean }) {
   const off = offer({ ...settings, journald: false, file: null });
   return (
     <div className="flex flex-col gap-3">
-      <p className="m-0 max-w-[56ch] text-ink">
-        {on
-          ? `On: ${SENT[settings.min_severity]}${settings.evidence === "none" ? " without its evidence" : ""}, and a heartbeat ${every(settings.heartbeat_secs)}, go to ${places}.`
-          : "Off: Bigman sends nothing off this computer."}
-      </p>
+      <p className="m-0 max-w-[56ch] font-semibold text-ink">{on ? `On: records are written to ${places(settings)}.` : "Off: Bigman sends nothing off this computer."}</p>
+      {/* Under a policy the list is in the organization's section, just above; it is not said twice. */}
+      {on && (listedAbove ? <p className="m-0 max-w-[56ch] text-ink-muted">What is sent is listed above.</p> : <WhatIsSent settings={settings} />)}
       {on && (
         <ul className="m-0 flex list-none flex-col gap-2 p-0">
           {sinks.map((sink) => (
@@ -196,8 +250,11 @@ function Export({ disabled }: { disabled: boolean }) {
         </ul>
       )}
       {fixed.length > 0 && (
-        <p className="m-0 max-w-[56ch] text-small text-ink">
-          {LOCKED_NOTE}: {joined(fixed.map((k) => EXPORT_LOCKS[k] ?? k))}.
+        <p className="m-0 flex max-w-[56ch] items-start gap-1 text-small text-ink">
+          <Lock aria-hidden size={13} strokeWidth={2} className="mt-0.5 shrink-0" />
+          <span>
+            {LOCKED_NOTE}: {joined(fixed.map((k) => EXPORT_LOCKS[k] ?? k))}.
+          </span>
         </p>
       )}
       {/* A change the organization decided is not offered; what it decided is said above. */}
@@ -228,134 +285,141 @@ function keptSentence(locks: Record<string, unknown>, group: string, labels: rea
   return `${what}: it keeps ${parts.join(", and ")}.`;
 }
 
-/**
- * Said first in Setup whenever an organization's policy file is there: that
- * Bigman is managed, what is fixed, exactly what is sent and where, who to ask,
- * and that Bigman still runs as you. Nothing about being managed is left out.
- */
-function Managed() {
-  const policy = usePolicy();
-  const state = useExport();
-  const p = policy.data;
+/** What the page says about a policy file, in one place: its state and the words for each. */
+function useManaged() {
+  const p = usePolicy().data;
+  const settings = useExport().data?.settings;
   if (!p || (p.admin && !p.in_force && p.error === null)) return null;
-  const tried = !p.admin;
-  const title = p.error !== null ? "Your organization's settings file is not used" : tried ? "A test policy file is in use" : "Managed by your organization";
-  const settings = state.data?.settings;
   const sending = settings !== undefined && (settings.journald || settings.file !== null);
-  const places = settings ? [settings.journald ? "the system journal" : null, settings.file].filter((x): x is string => x !== null).join(" and ") : "";
-  const fixedExport = Object.keys(EXPORT_LOCKS).filter((k) => k in p.locks);
   const contact = [p.contact.name, p.contact.email, p.contact.url].filter((x): x is string => x !== null);
+  return {
+    p,
+    settings,
+    sending,
+    contact,
+    /** A file bigmand was pointed at with --policy-path, not the administrator's. */
+    test: !p.admin,
+    title: p.error !== null ? "Your organization's settings file is not used" : !p.admin ? "A test policy file is in use" : "Managed by your organization",
+    org: p.contact.name ?? "Your organization",
+  };
+}
+
+const ask = (contact: string[]) =>
+  contact.length > 0 ? (
+    <>
+      Who to ask about these settings: <span className="[overflow-wrap:anywhere]">{contact.join(" · ")}</span>.
+    </>
+  ) : (
+    "The file names no one to ask; ask whoever looks after this computer."
+  );
+
+/**
+ * Said above every Setup view whenever an organization's policy file is
+ * there: that Bigman is managed, how much is decided for you, whether records
+ * leave, and who to ask. The full account is one view away and never folded.
+ */
+function ManagedSummary({ onDetails }: { onDetails: () => void }) {
+  const m = useManaged();
+  if (!m) return null;
+  const { p, settings, sending } = m;
+  const fixed = Object.keys(p.locks).length;
+  return (
+    <section aria-labelledby="managed" className="flex flex-col gap-1 border-b border-rule px-6 py-4">
+      <h2 id="managed" className="m-0 text-body font-semibold text-ink">
+        {m.title}
+      </h2>
+      <p className="m-0 max-w-[56ch] text-ink">
+        {p.error !== null ? (
+          <>
+            <span className="break-all font-mono text-small">{p.path}</span> is there, but Bigman does not use it, because {NOT_USED[p.error]}. Until
+            it is fixed, nothing is set by your organization and every setting is yours to choose.
+          </>
+        ) : m.test ? (
+          "bigmand was started with --policy-path, so it reads a test file instead of /etc/bigman/policy.toml and applies it as described here."
+        ) : (
+          `${m.org} manages Bigman on this computer. It decides ${plural(fixed, "setting")}, each shown in Settings with a lock, and ${
+            settings === undefined ? "may receive records from it" : sending ? `receives ${SENT[settings.min_severity]}, what you decide about them, and a heartbeat ${every(settings.heartbeat_secs)}` : "receives nothing from it"
+          }. Everything else is yours to decide.`
+        )}
+      </p>
+      <p className="m-0 max-w-[56ch] text-ink-muted">
+        {ask(m.contact)} Bigman still runs as you, and you can stop it{sending ? "; your organization then sees that it stopped" : ""}.
+      </p>
+      <div className="-ml-3">
+        <ActionButton variant="quiet" onClick={onDetails}>
+          {p.error !== null ? "Why it is not used" : "What it sets, and exactly what it receives"}
+        </ActionButton>
+      </div>
+    </section>
+  );
+}
+
+/** The full account of a policy: what it fixes, what is sent, what it could not apply, and where it comes from. */
+function ManagedDetails() {
+  const m = useManaged();
+  if (!m) return null;
+  const { p, settings, sending } = m;
+  const fixedExport = Object.keys(EXPORT_LOCKS).filter((k) => k in p.locks);
   const checks = keptSentence(p.locks, "checks", SWITCHES, "Checks that run on their own");
   const notes = keptSentence(p.locks, "notifications", CATEGORIES, "Notifications");
-  const fixed = Object.keys(p.locks).length;
-  const org = p.contact.name ?? "Your organization";
-  // The one plain statement: who manages it, how much it decides, and what it receives.
-  const statement =
-    p.error !== null || tried
-      ? null
-      : `${org} manages Bigman on this computer. It decides ${plural(fixed, "setting")}, shown below as set by your organization, and ${
-          settings === undefined ? "may receive records from it" : sending ? `receives ${SENT[settings.min_severity]} and a heartbeat ${every(settings.heartbeat_secs)}` : "receives nothing from it"
-        }. Everything else is yours to decide.`;
-  const ask =
-    contact.length > 0 ? (
-      <>
-        Who to ask about these settings: <span className="break-all">{contact.join(" · ")}</span>.
-      </>
-    ) : (
-      "The file names no one to ask; ask whoever looks after this computer."
-    );
-  // The statement and who to ask are always in view; the details are one click away.
-  if (statement) {
-    return (
-      <li className="flex flex-col gap-2 border-b border-rule py-4">
-        <h2 className="m-0 text-title font-semibold text-ink">{title}</h2>
-        <p className="m-0 max-w-[56ch] font-semibold text-ink">{statement}</p>
-        <p className="m-0 max-w-[56ch] text-ink-muted">
-          {ask} Bigman still runs as you, and you can stop it{sending ? "; your organization then sees that it stopped" : ""}.
-        </p>
-        <div className="max-w-[56ch]">
-          <Disclosure panel={false} summary={<span className="text-ink">What your organization sets, and exactly what it receives</span>}>
-            <div className="flex flex-col gap-2">
-              <p className="m-0 text-ink-muted">{checks ?? "It does not fix which checks run on their own."}</p>
-              {notes && <p className="m-0 text-ink-muted">{notes}</p>}
-              {settings && (
-                <p className="m-0 text-ink-muted">
-                  {sending
-                    ? `What is sent: ${SENT[settings.min_severity]}${settings.evidence === "none" ? ", without its evidence," : ", with its evidence (the lines of scripts and files Bigman flagged, up to 8 KiB each),"} and a heartbeat ${every(settings.heartbeat_secs)} are written to ${places} on this computer, where your organization's log collector can pick them up. Records can contain file paths, program names, network addresses and package names. The heartbeat says that Bigman is running, which checks are on and which settings file is in force. Whole files and Bigman's reports are not sent.`
-                    : "What is sent: nothing. Sending records is off, so your organization receives nothing from Bigman on this computer."}
-                  {fixedExport.length > 0 ? ` Your organization fixes ${joined(fixedExport.map((k) => EXPORT_LOCKS[k] ?? k))}.` : ""}
-                </p>
-              )}
-              {(p.unknown.length > 0 || p.invalid.length > 0) && (
-                <p className="m-0 text-ink-muted">
-                  Some lines of the file are not used, so those settings stay yours:{" "}
-                  {[...p.unknown.map((k) => `${k} (not something this version of Bigman knows)`), ...p.invalid.map((i) => `${i.key} (${i.message})`)].join("; ")}.
-                </p>
-              )}
-              <p className="m-0 text-ink-muted">
-                Bigman reads only what your account can read. You can stop it under Bigman&apos;s readiness
-                {sending ? "; your organization then sees a last record saying it stopped, or heartbeats that stop arriving." : "."} The settings
-                come from {p.path}, which only an administrator of this computer can change.
-              </p>
-            </div>
-          </Disclosure>
-        </div>
-      </li>
-    );
-  }
+  const skipped = [...p.unknown.map((k) => ({ key: k, why: "this version of Bigman does not know this setting" })), ...p.invalid.map((i) => ({ key: i.key, why: i.message }))];
+  const muted = "m-0 max-w-[56ch] text-ink-muted";
   return (
-    <Item title={title} done={null}>
-      {tried && (
+    <Setting title={p.error !== null ? "Why your organization's settings file is not used" : m.test ? "The test policy file" : "What your organization sets and receives"}>
+      {m.test && (
         <p className="m-0 max-w-[56ch] text-ink">
-          bigmand reads a test policy file, <span className="break-all font-mono">{p.path}</span>, instead of /etc/bigman/policy.toml,
-          because it was started with --policy-path. It applies that file as described here, but its records say a test file is in
-          use and do not report this computer as managed.
+          bigmand reads a test policy file, <span className="break-all font-mono text-small">{p.path}</span>, instead of /etc/bigman/policy.toml,
+          because it was started with --policy-path. It applies that file as described here, but its records say a test file is in use and do not
+          report this computer as managed.
         </p>
       )}
       {p.error !== null ? (
         <>
           <p className="m-0 max-w-[56ch] text-ink">
-            <span className="break-all font-mono">{p.path}</span> is there, but Bigman does not use it, because {NOT_USED[p.error]}.
-            Until it is fixed, nothing is set by your organization and every setting below is yours to choose. If records are sent,
-            every heartbeat tells your organization this.
+            <span className="break-all font-mono text-small">{p.path}</span> is there, but Bigman does not use it, because {NOT_USED[p.error]}. Until
+            it is fixed, nothing is set by your organization and every setting is yours to choose. If records are sent, every heartbeat tells your
+            organization this.
           </p>
-          {p.detail && <p className="m-0 max-w-[56ch] whitespace-pre-wrap break-all font-mono text-small text-ink-muted">{p.detail}</p>}
+          {p.detail && <p className="m-0 max-w-[56ch] whitespace-pre-wrap font-mono text-small text-ink-muted [overflow-wrap:anywhere]">{p.detail}</p>}
         </>
       ) : (
         <>
-          <p className="m-0 max-w-[56ch] text-ink-muted">{checks ?? "It does not fix which checks run on their own."}</p>
-          {notes && <p className="m-0 max-w-[56ch] text-ink-muted">{notes}</p>}
-          {settings && (
-            <p className="m-0 max-w-[56ch] text-ink-muted">
-              {sending
-                ? `What is sent: ${SENT[settings.min_severity]}${settings.evidence === "none" ? ", without its evidence," : ", with its evidence (the lines of scripts and files Bigman flagged, up to 8 KiB each),"} and a heartbeat ${every(settings.heartbeat_secs)} are written to ${places} on this computer, where your organization's log collector can pick them up. Records can contain file paths, program names, network addresses and package names. The heartbeat says that Bigman is running, which checks are on and which settings file is in force. Whole files and Bigman's reports are not sent.`
-                : "What is sent: nothing. Sending records is off, so your organization receives nothing from Bigman on this computer."}
-              {fixedExport.length > 0 ? ` Your organization fixes ${joined(fixedExport.map((k) => EXPORT_LOCKS[k] ?? k))}.` : ""}
-            </p>
-          )}
-          {(p.unknown.length > 0 || p.invalid.length > 0) && (
-            <p className="m-0 max-w-[56ch] text-ink-muted">
-              Some lines of the file are not used, so those settings stay yours:{" "}
-              {[...p.unknown.map((k) => `${k} (not something this version of Bigman knows)`), ...p.invalid.map((i) => `${i.key} (${i.message})`)].join("; ")}.
-            </p>
+          <p className={muted}>{checks ?? "It does not fix which checks run on their own."}</p>
+          {notes && <p className={muted}>{notes}</p>}
+          {settings &&
+            (sending ? (
+              <>
+                <p className="m-0 max-w-[56ch] font-semibold text-ink">What is sent</p>
+                <WhatIsSent settings={settings} />
+              </>
+            ) : (
+              <p className={muted}>What is sent: nothing. Sending records is off, so your organization receives nothing from Bigman on this computer.</p>
+            ))}
+          {fixedExport.length > 0 && <p className={muted}>Your organization decides {joined(fixedExport.map((k) => EXPORT_LOCKS[k] ?? k))}.</p>}
+          {skipped.length > 0 && (
+            <div className="flex max-w-[56ch] flex-col gap-1">
+              <p className={muted}>
+                {plural(skipped.length, "line")} of the file {skipped.length === 1 ? "is" : "are"} not used, so {skipped.length === 1 ? "that setting stays" : "those settings stay"} yours:
+              </p>
+              <ul className="m-0 flex list-none flex-col gap-1 p-0 text-small">
+                {skipped.map((k) => (
+                  <li key={k.key}>
+                    <span className="font-mono text-ink">{k.key}</span>
+                    <span className="text-ink-muted"> · {k.why}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
           )}
         </>
       )}
-      <p className="m-0 max-w-[56ch] text-ink-muted">
-        Bigman still runs as you. It reads only what your account can read, and you can stop it under Bigman&apos;s readiness
+      <p className={muted}>
+        Bigman reads only what your account can read. You can stop it in Readiness
         {sending ? "; your organization then sees a last record saying it stopped, or heartbeats that stop arriving." : "."}
+        {!m.test && p.error === null && ` The settings come from ${p.path}, which only an administrator of this computer can change.`}
       </p>
-      <p className="m-0 max-w-[56ch] text-ink-muted">
-        {contact.length > 0 ? (
-          <>
-            Who to ask about these settings: <span className="break-all">{contact.join(" · ")}</span>.
-          </>
-        ) : (
-          "The file names no one to ask; ask whoever looks after this computer."
-        )}
-        {!tried && ` The settings come from ${p.path}, which only an administrator of this computer can change.`}
-      </p>
-    </Item>
+      <p className={muted}>{ask(m.contact)}</p>
+    </Setting>
   );
 }
 
@@ -399,7 +463,11 @@ function StopChecks({ services, update }: { services: boolean; update: boolean }
   );
 }
 
-/** Bigman's own readiness: every item has a done state, so the list can read complete. */
+/**
+ * Bigman's own readiness. What is left comes first, each item with the one
+ * thing to do about it; what already works folds to a line each, and the
+ * optional items follow. None of it is a finding about the computer.
+ */
 function Readiness({ down }: { down: boolean }) {
   const health = useHealth();
   const readiness = useReadiness();
@@ -407,76 +475,110 @@ function Readiness({ down }: { down: boolean }) {
   const openProtect = useShell((s) => s.openProtect);
   const r = readiness.data;
   const items = r ? readinessItems(r) : [];
-  const required = items.filter((i) => i.required);
+  // Whether background checks run is known before the rest can be read.
+  const background = { id: "background" as const, done: health.data ? true : down ? false : null };
+  const required = items.filter((i) => i.required && i.id !== "background");
   const optional = items.filter((i) => !i.required);
-  const left = required.filter((i) => !i.done).length;
+  const left = required.filter((i) => !i.done);
+  const ready = required.filter((i) => i.done);
   const go = { openProtect: (view: "startup" | "canaries") => openProtect(view) };
-  return (
-    <section aria-labelledby="readiness" className="flex flex-col gap-1 py-4">
-      <h2 id="readiness" tabIndex={-1} className="m-0 rounded-control text-title font-semibold text-ink outline-none">
-        Bigman&apos;s readiness
-      </h2>
+  const count = left.length + (background.done === false ? 1 : 0);
+  const backgroundItem = (folded: boolean) => (
+    <Item key="background" title="Background checks are running" done={background.done} folded={folded}>
       <p className="m-0 max-w-[56ch] text-ink-muted">
-        {down
-          ? "Background checks are not running, so nothing else can be checked yet."
-          : !r
-            ? readiness.isError
-              ? "Readiness could not be read."
-              : "Checking…"
-            : left === 0
-              ? "Ready: every tool, source and check Bigman needs is working. This is about Bigman itself, not a finding about your computer."
-              : `${String(required.length - left)} of ${String(required.length)} ready. This is about Bigman itself, not a finding about your computer.`}
+        {health.data
+          ? `bigmand ${health.data.version} runs as you and keeps its data in ${health.data.state_dir}. It keeps running after you close this window, until you log out${r?.services ? "; it also starts when you log in" : ""}.`
+          : down
+            ? "bigmand is not running, so nothing else can be checked or changed yet."
+            : "Checking…"}
+      </p>
+      {health.data && (
+        <>
+          <StopChecks services={r?.services ?? false} update={(r?.login.update ?? "off") !== "off"} />
+          <p className="m-0 max-w-[56ch] text-small text-ink-muted">
+            The tray menu&apos;s Quit and stop background checks does the same, and so does <span className="font-mono">bigman daemon stop</span> in a
+            terminal.
+          </p>
+        </>
+      )}
+      {down && (
+        <div>
+          <ActionButton variant="primary" onClick={() => void client.invalidateQueries()}>
+            Start background checks
+          </ActionButton>
+        </div>
+      )}
+    </Item>
+  );
+  return (
+    <div className="flex flex-col gap-5">
+      <p className="m-0 max-w-[56ch] text-ink">
+        <span className="font-semibold">
+          {down
+            ? "Background checks are not running, so nothing else can be checked yet."
+            : !r
+              ? readiness.isError
+                ? "Readiness could not be read."
+                : "Checking…"
+              : count === 0
+                ? "Ready: everything Bigman needs for its checks is in place."
+                : `${count === 1 ? "One thing" : `${String(count)} things`} left to set up; ${String(ready.length + (background.done ? 1 : 0))} in place.`}
+        </span>{" "}
+        <span className="text-ink-muted">This is about Bigman itself, not a finding about your computer.</span>
       </p>
       {readiness.isError && !down && <IncompleteNotice title="Readiness could not be read" errors={[readiness.error.message]} />}
-      <ul className="m-0 list-none p-0">
-        <Item title="Background checks are running" done={health.data ? true : down ? false : null}>
-          <p className="m-0 max-w-[56ch] text-ink-muted">
-            {health.data
-              ? `bigmand ${health.data.version} runs as you and keeps its data in ${health.data.state_dir}. It keeps running after you close this window, until you log out${r?.services ? "; it also starts when you log in" : ""}.`
-              : down
-                ? "bigmand is not running, so nothing below can be checked or changed yet."
-                : "Checking…"}
-          </p>
-          {health.data && (
-            <>
-              <StopChecks services={r?.services ?? false} update={(r?.login.update ?? "off") !== "off"} />
-              <p className="m-0 max-w-[56ch] text-small text-ink-muted">
-                The tray menu&apos;s Quit and stop background checks does the same, and so does <span className="font-mono">bigman daemon stop</span> in a
-                terminal.
-              </p>
-            </>
-          )}
-          {down && (
-            <div>
-              <ActionButton variant="primary" onClick={() => void client.invalidateQueries()}>
-                Start background checks
-              </ActionButton>
-            </div>
-          )}
-        </Item>
-        {r &&
-          required
-            .filter((i) => i.id !== "background")
-            .map((item) => (
-              <Item key={item.id} title={item.title} done={item.done}>
-                <ReadyDetail item={item} readiness={r} go={go} />
-                {item.id === "sources" && <AllSources sources={r.sources} />}
-              </Item>
-            ))}
-      </ul>
+
+      {(count > 0 || background.done === null) && (
+        <section aria-labelledby="left" className="flex flex-col">
+          <h2 id="left" className="m-0 text-body font-semibold text-ink-muted">
+            Left to set up
+          </h2>
+          <ul className="m-0 list-none p-0">
+            {background.done !== true && backgroundItem(false)}
+            {r &&
+              left.map((item) => (
+                <Item key={item.id} title={item.pending} done={false}>
+                  <ReadyDetail item={item} readiness={r} go={go} />
+                  {item.id === "sources" && <AllSources sources={r.sources} />}
+                </Item>
+              ))}
+          </ul>
+        </section>
+      )}
+
+      {(background.done === true || ready.length > 0) && (
+        <section aria-labelledby="in-place" className="flex flex-col">
+          <h2 id="in-place" className="m-0 text-body font-semibold text-ink-muted">
+            In place
+          </h2>
+          <ul className="m-0 list-none p-0">
+            {background.done === true && backgroundItem(true)}
+            {r &&
+              ready.map((item) => (
+                <Item key={item.id} title={item.title} done folded>
+                  <ReadyDetail item={item} readiness={r} go={go} />
+                  {item.id === "sources" && <AllSources sources={r.sources} />}
+                </Item>
+              ))}
+          </ul>
+        </section>
+      )}
+
       {r && (
-        <>
-          <h3 className="m-0 mt-4 text-body font-semibold text-ink-muted">Optional</h3>
+        <section aria-labelledby="optional" className="flex flex-col">
+          <h2 id="optional" className="m-0 text-body font-semibold text-ink-muted">
+            Optional
+          </h2>
           <ul className="m-0 list-none p-0">
             {optional.map((item) => (
-              <Item key={item.id} title={item.title} done={item.done ? true : null}>
+              <Item key={item.id} title={item.title} done={item.done ? true : null} folded={item.done}>
                 <ReadyDetail item={item} readiness={r} go={go} />
               </Item>
             ))}
           </ul>
-        </>
+        </section>
       )}
-    </section>
+    </div>
   );
 }
 
@@ -519,15 +621,28 @@ function AllSources({ sources }: { sources: readonly SourceStatus[] }) {
 /** A setting: a heading, a sentence and its controls, without a done state. */
 function Setting({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <li className="flex flex-col gap-2 border-b border-rule py-4 last:border-b-0">
-      <h3 className="m-0 text-body font-semibold text-ink">{title}</h3>
+    <li className="flex flex-col gap-2 border-b border-rule py-4 first:pt-0 last:border-b-0">
+      <h2 className="m-0 text-body font-semibold text-ink">{title}</h2>
       {children}
     </li>
   );
 }
 
+const VIEWS: readonly { id: SetupView; label: string }[] = [
+  { id: "readiness", label: "Readiness" },
+  { id: "settings", label: "Settings" },
+  { id: "leaves", label: "What leaves this computer" },
+];
+
+/**
+ * Three views instead of one long page: what Bigman needs to do its checks,
+ * how it behaves, and what goes to anyone else. On a managed computer the
+ * statement of who manages it stays above all three.
+ */
 export function SetupPage() {
   const health = useHealth();
+  const { setupView, setSetupView } = useShell();
+  const managed = useManaged();
   const [extension, setExtension] = useState("");
   const [theme, setTheme] = useState<ThemeChoice>(storedTheme);
   const validExtension = extension === "" || /^[a-p]{32}$/.test(extension);
@@ -536,47 +651,36 @@ export function SetupPage() {
   return (
     <>
       <PageHeader title="Setup" />
-      <div className="flex flex-col px-6 py-2">
-        <ul className="m-0 list-none p-0">
-          <Managed />
-        </ul>
-        <Readiness down={down} />
+      <ManagedSummary onDetails={() => setSetupView("leaves")} />
+      <SegmentedTabs label="Setup" tabs={VIEWS} active={setupView} onSelect={setSetupView} />
+      <div role="tabpanel" aria-label={VIEWS.find((v) => v.id === setupView)?.label} className="px-6 py-5">
+        {setupView === "readiness" && <Readiness down={down} />}
 
-        <section aria-labelledby="settings" className="flex flex-col gap-1 border-t border-rule py-4">
-          <h2 id="settings" className="m-0 text-title font-semibold text-ink">
-            Settings
-          </h2>
+        {setupView === "settings" && (
           <ul className="m-0 list-none p-0">
             <Setting title="Checks that run on their own">
               <p className="m-0 max-w-[56ch] text-ink-muted">
-                While background checks run, these happen without you asking. The running system, AI skills, hardening suggestions,
-                startup files and package sources are also checked on a schedule; they only read this computer. Findings appear in
-                Activity, and as a desktop notification if you allow it under Notifications.
+                While background checks run, these happen without you asking. The running system, AI skills, hardening suggestions, startup files
+                and package sources are also checked on a schedule; they only read this computer. Findings appear in Activity, and as a desktop
+                notification if you allow it under Notifications.
               </p>
               <AutomaticChecks disabled={down} />
             </Setting>
 
             <Setting title="Notifications">
               <p className="m-0 max-w-[56ch] text-ink-muted">
-                Entries gather for 30 seconds into one desktop notification, at most one a minute. Activity always has everything;
-                these only choose what interrupts you.
+                Entries gather for 30 seconds into one desktop notification, at most one a minute. Activity always has everything; these only
+                choose what interrupts you.
               </p>
-              <Notifications disabled={down} />
-            </Setting>
-
-            <Setting title="Sending records to a log collector">
-              <p className="m-0 max-w-[56ch] text-ink-muted">
-                For organizations whose log collector, such as a Wazuh agent, gathers security events. Bigman writes each record on this
-                computer, to the system journal or a file, and the collector forwards it. You see a real record before anything starts. To
-                leave out evidence or lower-severity entries, use <span className="font-mono">bigman export set</span>.
-              </p>
-              <Export disabled={down} />
+              <div className="max-w-[40rem]">
+                <Notifications disabled={down} />
+              </div>
             </Setting>
 
             <Setting title="Browser extension">
               <p className="m-0 max-w-[56ch] text-ink-muted">
-                Lets the browser extension send downloads and installer links to Bigman. Firefox needs nothing more. For Chrome or
-                Chromium, load the extension unpacked, then paste its ID from the Extensions page.
+                Lets the browser extension send downloads and installer links to Bigman. Firefox needs nothing more. For Chrome or Chromium, load
+                the extension unpacked, then paste its ID from the Extensions page.
               </p>
               <div className="flex max-w-md flex-col gap-2">
                 <TextField label="Chrome extension ID (optional)" value={extension} onChange={(v) => setExtension(v.trim())} mono hint="32 letters from a to p. Leave empty for Firefox only." />
@@ -598,20 +702,36 @@ export function SetupPage() {
               />
             </Setting>
           </ul>
-        </section>
+        )}
 
-        <section aria-labelledby="your-data" className="flex flex-col gap-2 border-t border-rule py-4">
-          <h2 id="your-data" className="m-0 text-title font-semibold text-ink">
-            Your data
-          </h2>
-          <p className="m-0 max-w-[56ch] text-ink-muted">
-            Reports stay on this computer in a private folder (mode 0700) and leave it only when you export one. A report can contain local
-            paths, file hashes and the source of scripts you inspected. Bigman sends no telemetry. If sending records to a log collector is
-            on, each Activity entry is also written to the system journal or a file for that collector. Bigman downloads public data for the
-            daily security-update check and ClamAV signatures once a day; turn either off under Checks that run on their own. Checks you
-            start use the network only when they say so, such as fetching an installer from an HTTPS address.
-          </p>
-        </section>
+        {setupView === "leaves" && (
+          <ul className="m-0 list-none p-0">
+            <ManagedDetails />
+            <Setting title="Sending records to a log collector">
+              <p className="m-0 max-w-[56ch] text-ink-muted">
+                For organizations whose log collector, such as a Wazuh agent, gathers security events. Bigman writes each record on this computer,
+                to the system journal or a file, and the collector forwards it. You see a real record before anything starts. To leave out evidence
+                or lower-rated entries, use <span className="font-mono text-small">bigman export set</span> in a terminal.
+              </p>
+              <Export disabled={down} listedAbove={managed !== null && managed.sending && managed.p.error === null} />
+            </Setting>
+
+            <Setting title="What Bigman downloads">
+              <p className="m-0 max-w-[56ch] text-ink-muted">
+                Public data only, once a day: your distribution&apos;s security data and the list of exploited vulnerabilities for the update check,
+                and ClamAV&apos;s malware signatures. No list of your packages or files is sent to get them. Settings turns either off. A check you
+                start uses the network only when it says so, such as fetching an installer from an HTTPS address.
+              </p>
+            </Setting>
+
+            <Setting title="Your data">
+              <p className="m-0 max-w-[56ch] text-ink-muted">
+                Reports stay on this computer in a private folder (mode 0700) and leave it only when you export one. A report can contain local
+                paths, file hashes and the source of scripts you inspected. Bigman sends no telemetry.
+              </p>
+            </Setting>
+          </ul>
+        )}
       </div>
     </>
   );

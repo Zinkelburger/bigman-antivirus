@@ -115,7 +115,7 @@ function LastScan({ last, now }: { last: Report | undefined; now: number }) {
         <div className="flex gap-2">
           {last && <ActionButton onClick={() => open({ title: "File scan", content: <ReportById id={last.id} /> })}>Open the report</ActionButton>}
           {(!signatures || signatures.stale) && (
-            <ActionButton variant="quiet" onClick={openSetup}>
+            <ActionButton variant="quiet" onClick={() => openSetup()}>
               Signatures in Setup
             </ActionButton>
           )}

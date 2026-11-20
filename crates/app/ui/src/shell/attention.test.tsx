@@ -31,7 +31,7 @@ const tab = (name: RegExp) => within(rail()).getByRole("button", { name });
 
 beforeEach(() => {
   localStorage.clear();
-  useShell.setState({ tab: "overview", protectView: "hardening", openOnly: false, protectDetail: null });
+  useShell.setState({ tab: "overview", protectView: "hardening", openOnly: false, protectDetail: null, setupView: "readiness", activityView: "entries", range: "24h" });
 });
 
 describe("Entries to review", () => {
@@ -154,7 +154,7 @@ describe("Calm when set up", () => {
   it("still says when canaries are set up and not watched, in Setup's one checklist", async () => {
     const { user } = renderApp("incomplete");
     await user.click(await screen.findByRole("button", { name: /things left to set up/ }));
-    expect(await screen.findByRole("heading", { name: "Canary files are watched (not done)" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Canary files are not being watched (not done)" })).toBeInTheDocument();
     expect(screen.getByText(/reads of your decoy files are not noticed/)).toBeInTheDocument();
   });
 

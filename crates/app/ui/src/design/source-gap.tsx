@@ -1,17 +1,30 @@
 // A live source that cannot read: one line where the gap shows, the details and
 // the fix in the drill-down, so the gap is stated without taking over the page.
 import { CircleSlash } from "lucide-react";
-import { useSources, type SourceStatus } from "@/ipc";
+import { usePolicy, useSources, type SourceStatus } from "@/ipc";
 import { ActionDialog } from "./action";
 import { ActionButton } from "./components/ActionButton";
 import { CoverageList, SKIP_REASON } from "./components/CoverageList";
 import { useDrilldown } from "./drilldown";
 import { formatTime } from "./format";
 
-/** The fix Bigman can offer for a gap, when it has one. */
+/**
+ * The fix Bigman can offer for a gap, when it has one. On a managed computer a
+ * change to your account's groups is the organization's to make, so it is
+ * named and not offered.
+ */
 export function SourceRemedy({ source }: { source: SourceStatus }) {
+  const policy = usePolicy().data;
   if (source.name === "denials" && source.why === "permission_denied") {
-    return <ActionDialog action={{ kind: "journal_access", remove: false }} label="Join systemd-journal…" />;
+    if (policy?.managed) {
+      return (
+        <p className="m-0 max-w-[56ch] text-small text-ink-muted">
+          Reading them needs your account in the group that may read the system journal. On this computer that is for{" "}
+          {policy.contact.name ?? "whoever looks after it"} to decide.
+        </p>
+      );
+    }
+    return <ActionDialog action={{ kind: "journal_access", remove: false }} label="Let Bigman read denials…" />;
   }
   return null;
 }

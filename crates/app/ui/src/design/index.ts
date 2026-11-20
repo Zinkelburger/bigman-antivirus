@@ -80,6 +80,7 @@ export {
   type OnDecide,
 } from "./attention";
 export { ReceiptById, ReceiptPanel, receiptResult } from "./receipt";
+export { SendingNote } from "./sending";
 export { TransactionPreviewHost, usePreviews, WaitingIndicator } from "./transaction-preview";
 export { FlaggedFiles, heldIn } from "./report-actions";
 export { hardeningSummary, type HardeningSummary } from "./hardening";

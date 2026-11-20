@@ -28,7 +28,7 @@ export function AuditsView() {
           {(!lynis || !osquery) && (
             <>
               <span className="text-small text-ink-muted">{!lynis ? "Lynis is not installed." : "osquery is not installed."}</span>
-              <ActionButton variant="quiet" onClick={openSetup}>
+              <ActionButton variant="quiet" onClick={() => openSetup()}>
                 Install it in Setup
               </ActionButton>
             </>

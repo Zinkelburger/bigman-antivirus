@@ -66,7 +66,7 @@ describe("Activity timeline", () => {
     await user.click(screen.getByRole("button", { name: "Details" }));
     const panel = await screen.findByRole("dialog", { name: "Not collected" });
     expect(within(panel).getByText(/needs membership of systemd-journal/)).toBeInTheDocument();
-    await user.click(within(panel).getByRole("button", { name: "Join systemd-journal…" }));
+    await user.click(within(panel).getByRole("button", { name: "Let Bigman read denials…" }));
     expect(await screen.findByText("pkexec usermod -aG systemd-journal sam")).toBeInTheDocument();
   });
 

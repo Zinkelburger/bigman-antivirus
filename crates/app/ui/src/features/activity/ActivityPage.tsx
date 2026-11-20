@@ -13,6 +13,7 @@ import {
   sameItem,
   SearchField,
   SegmentedTabs,
+  SendingNote,
   Skeleton,
   SourceGapLine,
   Timeline,
@@ -117,6 +118,7 @@ function Entries() {
       <SegmentedTabs label="Activity" tabs={VIEWS} active={activityView} onSelect={setActivityView} />
       <div role="tabpanel" aria-label="Entries" className="flex flex-col gap-4 px-6 py-5">
         <DaemonGate>
+          <SendingNote about="entries" />
           <SourceGapLine />
           {events.isError ? (
             <IncompleteNotice title="Activity could not be loaded" errors={[events.error.message]} />
