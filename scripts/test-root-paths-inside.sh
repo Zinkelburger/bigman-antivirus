@@ -743,7 +743,8 @@ info "a connection that sends nothing: $idle"
 check "is closed after about five seconds" grep -Eq 'closed after [4-7]\.' <<< "$idle"
 nobody=$(setpriv --reuid=4242 --regid=4242 --clear-groups python3 /srv/client.py helper-first)
 check "UID 4242, no account, gets no connection" grep -q 'UID 4242 is not an account on this computer' <<< "$nobody"
-lock() { as_user alice python3 /srv/client.py helper-lock; }
+# Each lock is a new connection; the last one's slot comes back within 0.5 s.
+lock() { sleep 1; as_user alice python3 /srv/client.py helper-lock; }
 echo 'alice:not-a-real-password' | chpasswd
 check "alice's password works before (not locked)" bash -c "getent shadow alice | awk -F: '\$2 !~ /^!/ {ok=1} END {exit !ok}'"
 rm -rf /etc/bigman-canary
