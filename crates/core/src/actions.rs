@@ -221,6 +221,33 @@ fn plan(
     }
 }
 
+/// The plan of a change made as root: `summary`, then who asks for what; the
+/// password prompt, the polkit action and the command line as facts; and the
+/// commands as Bigman's administrator helper reports it will run them (or, with
+/// no helper installed, the one command pkexec runs).
+fn admin_plan(
+    op: &bigman_admin::ops::Op,
+    title: &str,
+    verb: &str,
+    summary: impl Into<String>,
+) -> Result<ActionPlan> {
+    let shown = crate::privileged::explain(op)?.shown()?;
+    Ok(ActionPlan {
+        facts: shown
+            .facts
+            .into_iter()
+            .map(|(label, value)| PlanFact { label, value })
+            .collect(),
+        details_label: Some(shown.details_label),
+        ..plan(
+            title,
+            verb,
+            format!("{}\n\n{}", summary.into(), shown.who),
+            shown.details,
+        )
+    })
+}
+
 fn message(text: impl Into<String>) -> ActionOutcome {
     ActionOutcome {
         message: text.into(),
@@ -295,25 +322,33 @@ fn response_facts(r: &canary::Responses) -> Vec<PlanFact> {
     ]
 }
 
-/// The root commands a canary change needs first, when its responses lock the
-/// account and root has not yet let the helper do that for this account. The
-/// helper refuses until then, whoever asks: without this, any program running
-/// as you could have the installed helper lock you out.
-fn lock_opt_in(r: &canary::Responses) -> Option<String> {
-    (r.lock_account && canary::helper::installed() && !canary::helper::lock_allowed())
-        .then(|| canary::helper::allow_lock_script(unsafe { libc::getuid() }))
+/// Whether a canary change needs root first: its responses lock the account
+/// and root has not yet let the helper do that for this account. The helper
+/// refuses until then, whoever asks: without this, any program running as you
+/// could have the installed helper lock you out.
+fn lock_opt_in(r: &canary::Responses) -> bool {
+    r.lock_account && canary::helper::installed() && !canary::helper::lock_allowed()
 }
 
-/// Adds that step to a plan, so the password prompt is expected and its exact
-/// commands are on screen before it appears.
-fn with_lock_opt_in(mut p: ActionPlan, r: &canary::Responses) -> ActionPlan {
-    if let Some(script) = lock_opt_in(r) {
-        p.summary.push_str("\n\nPolkit asks for your password once: \"Lock your account\" only works after an administrator allows the reader-identification helper to lock this account. Until then the helper refuses.");
+/// Adds that step to a plan, so the password prompt is expected and what it
+/// says and runs is on screen before it appears.
+fn with_lock_opt_in(mut p: ActionPlan, r: &canary::Responses) -> Result<ActionPlan> {
+    if lock_opt_in(r) {
+        let shown = crate::privileged::explain(&bigman_admin::ops::Op::LockAllow)?.shown()?;
+        p.summary.push_str(&format!("\n\n\"Lock your account\" only works after an administrator allows the reader-identification helper to lock this account; until then the helper refuses. {}", shown.who));
         p.details.push_str(&format!(
-            "\n\nRun once as administrator, to allow account locking:\n{script}"
+            "\n\nRun once, to allow account locking:\n{}\n\n{}:\n{}",
+            shown
+                .facts
+                .iter()
+                .map(|(label, value)| format!("{label}: {value}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            shown.details_label,
+            shown.details
         ));
     }
-    p
+    Ok(p)
 }
 
 /// What a reader of a canary plan needs to know before agreeing: every cost
@@ -381,66 +416,57 @@ fn paths(list: &[PathBuf]) -> String {
 pub fn preview(action: &Action, store: &Store) -> Result<ActionPlan> {
     Ok(match action {
         Action::Export { .. } => bail!(DAEMON_ONLY),
-        Action::ReceiptHook { remove } => {
-            let (manager, path, content, command) = hooks::plan(*remove)?;
-            let command = crate::privileged::display(&command);
-            ActionPlan {
-                undo: Some(if *remove {
-                    "Turn the preview on again from Setup.".into()
+        Action::ReceiptHook { remove } => ActionPlan {
+            undo: Some(if *remove {
+                "Turn the preview on again from Setup.".into()
+            } else {
+                "Undo removes the hook file again.".into()
+            }),
+            ..admin_plan(
+                &hooks::operation(*remove),
+                if *remove { "Stop previewing package changes" } else { "Preview package changes before they happen" },
+                if *remove { "Remove the hook" } else { "Install the hook" },
+                if *remove {
+                    "Delete Bigman's hook file. The package manager stops asking Bigman before a transaction; receipts afterwards continue."
                 } else {
-                    "Undo removes the hook file again.".into()
-                }),
-                ..plan(
-                    if *remove { "Stop previewing package changes" } else { "Preview package changes before they happen" },
-                    if *remove { "Remove the hook" } else { "Install the hook" },
-                    if *remove {
-                        format!("Delete {}. {} stops asking Bigman before a transaction; receipts afterwards continue.", path.display(), manager.name())
-                    } else {
-                        format!(
-                            "Add a hook so {} shows each transaction's receipt in Bigman first, with Continue and Abort. It continues on its own after a minute, so unattended upgrades never wait, and it continues whenever Bigman is not running or cannot read a package. Administrator approval is asked for by polkit.",
-                            manager.name()
-                        )
-                    },
-                    if *remove {
-                        command
-                    } else {
-                        format!("{}\n\n{content}\n{command}", path.display())
-                    },
-                )
-            }
-        }
+                    "Add a hook so the package manager shows each transaction's receipt in Bigman first, with Continue and Abort. It continues on its own after a minute, so unattended upgrades never wait, and it continues whenever Bigman is not running or cannot read a package."
+                },
+            )?
+        },
         Action::Harden { id } => {
-            let (s, change, _) = hardening::find(store, id, &crate::runner::cancel())?;
+            let (s, work, _) = hardening::find(store, id, &crate::runner::cancel())?;
             let verb = match &s.fix {
                 hardening::Fix::Bigman { verb, .. } => verb.clone(),
                 _ => "Change".into(),
+            };
+            let shown = match &work {
+                // Paragraphs: what it costs, then who runs the commands below.
+                hardening::Work::User(c) => plan(
+                    &s.title,
+                    &verb,
+                    format!("{}\n\n{}", s.tradeoff, c.who()),
+                    c.describe(),
+                ),
+                hardening::Work::Admin(op) => admin_plan(op, &s.title, &verb, s.tradeoff.clone())?,
             };
             ActionPlan {
                 undo: Some(format!(
                     "Offered right after the change, and later under Changed by Bigman (bigman harden {id} --undo), each with its own preview."
                 )),
-                // Paragraphs: what it costs, then who runs the commands below.
-                ..plan(
-                    &s.title,
-                    &verb,
-                    format!("{}\n\n{}", s.tradeoff, change.who()),
-                    change.resolved()?.describe(),
-                )
+                ..shown
             }
         }
         Action::UndoHardening { id } => {
-            let (a, change) = hardening::undo_plan(store, id)?;
+            let (a, work) = hardening::undo_plan(store, id)?;
+            let title = format!("Undo: {}", a.title);
+            let summary = "Put the setting back the way it was before Bigman changed it.";
+            let shown = match &work {
+                hardening::Work::User(c) => plan(&title, "Undo", format!("{summary}\n\n{}", c.who()), c.describe()),
+                hardening::Work::Admin(op) => admin_plan(op, &title, "Undo", summary)?,
+            };
             ActionPlan {
                 note: Some("Bigman works these commands out itself. Its record of the change holds only the old values, never commands to run.".into()),
-                ..plan(
-                    &format!("Undo: {}", a.title),
-                    "Undo",
-                    format!(
-                        "Put the setting back the way it was before Bigman changed it.\n\n{}",
-                        change.who()
-                    ),
-                    change.describe(),
-                )
+                ..shown
             }
         }
         Action::KeepSetting { id, keep } => {
@@ -472,39 +498,37 @@ pub fn preview(action: &Action, store: &Store) -> Result<ActionPlan> {
                 )
             }
         },
-        Action::JournalAccess { remove } => {
-            let command = setup::journal_group_plan(*remove)?;
-            ActionPlan {
-                undo: Some(if *remove {
-                    "Join the group again from Setup.".into()
+        Action::JournalAccess { remove } => ActionPlan {
+            undo: Some(if *remove {
+                "Join the group again from Setup.".into()
+            } else {
+                "Undo removes you from the group again.".into()
+            }),
+            ..admin_plan(
+                &setup::journal_operation(*remove),
+                if *remove { "Stop reading the system journal" } else { "Read SELinux and AppArmor denials" },
+                if *remove { "Leave the group" } else { "Join the group" },
+                if *remove {
+                    "Remove your account from systemd-journal. Bigman stops collecting denials from your next login."
                 } else {
-                    "Undo removes you from the group again.".into()
-                }),
-                ..plan(
-                    if *remove { "Stop reading the system journal" } else { "Read SELinux and AppArmor denials" },
-                    if *remove { "Leave the group" } else { "Join the group" },
-                    if *remove {
-                        "Remove your account from systemd-journal. Bigman stops collecting denials from your next login."
-                    } else {
-                        "Add your account to systemd-journal, the group that may read the system journal. Bigman then turns denials into plain sentences in Activity. Your account can also read other system logs; nothing gains write access. Administrator approval is asked for by polkit, and it takes effect at your next login."
-                    },
-                    command.join(" "),
-                )
-            }
-        }
+                    "Add your account to systemd-journal, the group that may read the system journal. Bigman then turns denials into plain sentences in Activity. Your account can also read other system logs; nothing gains write access. It takes effect at your next login."
+                },
+            )?
+        },
         Action::InstallTool { tool } => {
-            let command = setup::tool_plan(tool)?;
+            let op = setup::tool_operation(tool)?;
+            let label = match &op {
+                bigman_admin::ops::Op::ToolInstall(t) => t.label,
+                _ => tool.as_str(),
+            };
             ActionPlan {
                 undo: Some("Remove the packages with your package manager if you no longer want them.".into()),
-                ..plan(
+                ..admin_plan(
+                    &op,
                     "Install optional tools",
                     "Install",
-                    format!(
-                        "Install {} from your distribution's configured repositories. Administrator approval is asked for by polkit.",
-                        command[4..].join(", ")
-                    ),
-                    command.join(" "),
-                )
+                    format!("Install {label} from your distribution's configured repositories."),
+                )?
             }
         }
         Action::Services { remove } => ActionPlan {
@@ -710,7 +734,7 @@ pub fn preview(action: &Action, store: &Store) -> Result<ActionPlan> {
                     path.display()
                 ),
             )
-        }, responses),
+        }, responses)?,
         Action::StartMonitor { session_only } => plan(
             "Start canary monitoring",
             "Start",
@@ -760,52 +784,33 @@ pub fn preview(action: &Action, store: &Store) -> Result<ActionPlan> {
                     )
                 },
                 responses,
-            )
+            )?
         }
         Action::CanaryHelper { remove } => {
-            let p = canary::helper::plan(*remove)?;
-            let mut facts = vec![];
-            if let Some(program) = &p.program {
-                facts.push(PlanFact {
+            let mut p = admin_plan(
+                &canary::helper::operation(*remove),
+                if *remove { "Turn off reader identification" } else { "Turn on reader identification" },
+                if *remove { "Turn off" } else { "Turn on" },
+                if *remove {
+                    "Stop and disable the root service. Accesses are still logged, without the process behind them."
+                } else {
+                    "Start a small root service that uses the kernel's fanotify to name the process and user behind each access to your decoys. It also makes \"Kill the process\" and \"Lock your account\" possible."
+                },
+            )?;
+            if !*remove {
+                p.facts.insert(0, PlanFact {
                     label: "Runs as root".into(),
-                    value: program.display().to_string(),
-                });
-                facts.push(PlanFact {
-                    label: "Unit".into(),
-                    value: if p.unit.is_some() {
-                        format!("{}, written by Bigman (below)", bigman_canary_helper::UNIT_PATH)
-                    } else {
-                        format!("{}, installed by the Bigman package", bigman_canary_helper::PACKAGED_UNIT)
-                    },
+                    value: format!("{}, with the unit {}, both installed by the Bigman package", bigman_canary_helper::PACKAGED_BINARY, bigman_canary_helper::PACKAGED_UNIT),
                 });
             }
-            let command = crate::privileged::display(&p.command);
-            let details = match &p.unit {
-                Some(unit) => format!(
-                    "{}\n\n{unit}",
-                    command.replace(&format!("'{unit}'"), "<the unit file below>")
-                ),
-                None => command,
-            };
             ActionPlan {
-                facts,
                 undo: Some(if *remove {
                     "Turn reader identification on again from Protect > Canaries.".into()
                 } else {
                     "Turn it off from Protect > Canaries; that stops and disables the service.".into()
                 }),
-                details_label: Some("The commands run as root".into()),
                 note: (!*remove).then(|| "It can only watch files your account owns, reports a reader only to the decoy's owner, and only locks the owner's own local account.".into()),
-                ..plan(
-                    if *remove { "Turn off reader identification" } else { "Turn on reader identification" },
-                    if *remove { "Turn off" } else { "Turn on" },
-                    if *remove {
-                        "Stop and disable the root service. Accesses are still logged, without the process behind them."
-                    } else {
-                        "Start a small root service that uses the kernel's fanotify to name the process and user behind each access to your decoys. It also makes \"Kill the process\" and \"Lock your account\" possible. Administrator approval is asked for by polkit."
-                    },
-                    details,
-                )
+                ..p
             }
         }
         Action::DisarmCanary { id } => {
@@ -948,7 +953,7 @@ pub fn apply(action: &Action, store: &Store, stop: &Cancel) -> Result<ActionOutc
             responses,
         } => {
             responses.validate()?;
-            if lock_opt_in(responses).is_some() {
+            if lock_opt_in(responses) {
                 canary::helper::allow_lock()?;
             }
             let report = canary::setup::arm(store, path, *session_only, responses.clone(), stop)?;
@@ -980,7 +985,7 @@ pub fn apply(action: &Action, store: &Store, stop: &Cancel) -> Result<ActionOutc
                 .context("Unknown canary ID")?
                 .responses;
             responses.validate()?;
-            if lock_opt_in(responses).is_some() {
+            if lock_opt_in(responses) {
                 canary::helper::allow_lock()?;
             }
             canary::set_responses(store, id, responses.clone())?;
@@ -1085,14 +1090,27 @@ mod tests {
             ]}
         }]);
         store.write("hardening-applied.json", &edited).unwrap();
-        let shown = preview(&action, &store).unwrap().details;
+        // The undo is the entry point's operation, worked out from the old
+        // values alone; the preview is that operation's explanation.
         let (_, runs) = hardening::undo_plan(&store, "harden.sshd").unwrap();
-        assert_eq!(shown, runs.describe(), "the preview is not what runs");
-        assert!(
-            shown.ends_with("systemctl enable --now sshd.service"),
-            "{shown}"
+        assert_eq!(
+            runs,
+            hardening::Work::Admin(
+                bigman_admin::ops::Op::parse(&[
+                    "service-on.sshd".into(),
+                    "--enable".into(),
+                    "sshd.service".into()
+                ])
+                .unwrap()
+            )
         );
         assert!(!format!("{runs:?}").contains("sudoers"), "{runs:?}");
+        if let Ok(p) = preview(&action, &store) {
+            assert_eq!(
+                Ok(p.details),
+                hardening::describe(&runs).map_err(|e| e.to_string())
+            );
+        }
 
         // Values the change could not have replaced are refused.
         for before in [

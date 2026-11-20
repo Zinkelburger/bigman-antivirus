@@ -110,8 +110,11 @@ fn firewalld_call(
     stop: &Cancel,
 ) -> Option<serde_json::Value> {
     let mut cmd = Command::new("busctl");
+    // A read must never put a password dialog on the desktop, even where a
+    // polkit rule makes firewalld's read actions ask for one.
     cmd.args([
         "--system",
+        "--allow-interactive-authorization=no",
         "--json=short",
         "call",
         "org.fedoraproject.FirewallD1",

@@ -1095,14 +1095,38 @@ fn launch(store: &Store, report: &str) -> Result<Launch> {
 /// account on the computer (`/proc/PID/cmdline`) while systemd-run runs, and
 /// by anything that logs commands; a process's environment is readable only
 /// by its own account.
-fn start_command(l: &Launch) -> Vec<String> {
+///
+/// A service unit is started by name, after `--`, and only when the name is a
+/// unit name: the record lives in your data folder, where any program running
+/// as you can edit it. A system unit is started through the system's service
+/// manager, which asks polkit (`org.freedesktop.systemd1.manage-units`) for an
+/// administrator's password with systemd's own message naming the unit;
+/// systemctl is the system's copy by full path, so tests reach it only
+/// through stand-ins.
+fn start_command(l: &Launch) -> Result<Vec<String>> {
     if l.service {
         let unit = l.unit.clone().unwrap_or_default();
-        return if l.user_unit {
-            vec!["systemctl".into(), "--user".into(), "start".into(), unit]
+        if !bigman_admin::ops::unit_like(&unit) || !unit.ends_with(".service") {
+            bail!("Bigman's record names {unit:?}, which is not a service unit, so it will not start it.");
+        }
+        return Ok(if l.user_unit {
+            vec![
+                "systemctl".into(),
+                "--user".into(),
+                "start".into(),
+                "--".into(),
+                unit,
+            ]
         } else {
-            vec!["systemctl".into(), "start".into(), unit]
-        };
+            vec![
+                crate::privileged::system_program("systemctl")?
+                    .to_string_lossy()
+                    .into_owned(),
+                "start".into(),
+                "--".into(),
+                unit,
+            ]
+        });
     }
     let mut c: Vec<String> = vec![
         "systemd-run".into(),
@@ -1117,7 +1141,7 @@ fn start_command(l: &Launch) -> Vec<String> {
     c.push("--".into());
     c.push(l.exe.clone());
     c.extend(l.argv.iter().skip(1).cloned());
-    c
+    Ok(c)
 }
 
 fn shell_word(w: &str) -> String {
@@ -1156,13 +1180,13 @@ pub fn start_plan(store: &Store, report: &str) -> Result<(String, String, Option
             l.exe
         );
     }
-    if l.service && !l.user_unit {
-        bail!(
-            "It ran as a system service. Start it with: sudo systemctl start {}",
-            l.unit.unwrap_or_default()
-        );
-    }
-    let summary = if l.service {
+    let unit = l.unit.clone().unwrap_or_default();
+    let summary = if l.service && !l.user_unit {
+        format!(
+            "Start {} again through the system's service manager, as {unit}. It is a system service, so your system asks for an administrator password first: polkit shows systemd's message \"Authentication is required to start '{unit}'.\" (action org.freedesktop.systemd1.manage-units). If no password dialog can be shown, or the password is not given, it does not start.",
+            l.name
+        )
+    } else if l.service {
         format!(
             "Start {} again through your service manager, as {}.",
             l.name,
@@ -1186,7 +1210,7 @@ pub fn start_plan(store: &Store, report: &str) -> Result<(String, String, Option
                 .join(", ")
         )
     });
-    let details = start_command(&l)
+    let details = start_command(&l)?
         .iter()
         .map(|w| shell_word(w))
         .collect::<Vec<_>>()
@@ -1198,7 +1222,15 @@ pub fn start_plan(store: &Store, report: &str) -> Result<(String, String, Option
 pub fn start_again(store: &Store, report: &str) -> Result<String> {
     let l = launch(store, report)?;
     start_plan(store, report)?;
-    let command = start_command(&l);
+    let command = start_command(&l)?;
+    // Unit tests never put a password dialog on the desktop.
+    if cfg!(test)
+        && l.service
+        && !l.user_unit
+        && std::env::var_os(crate::privileged::STAND_INS).is_none()
+    {
+        bail!("Unit tests start a system service only with stand-in programs");
+    }
     let mut c = Command::new(&command[0]);
     c.args(&command[1..]).stdin(Stdio::null());
     if !l.service {
@@ -1467,7 +1499,7 @@ mod tests {
             ..Launch::default()
         };
         assert_eq!(
-            start_command(&l).iter().map(|w| shell_word(w)).collect::<Vec<_>>().join(" "),
+            start_command(&l).unwrap().iter().map(|w| shell_word(w)).collect::<Vec<_>>().join(" "),
             "systemd-run --user --collect --quiet --working-directory=/home/u -- /opt/m/miner --pool 'a b'"
         );
         // Variables are named on the command line; their values never are.
@@ -1475,7 +1507,7 @@ mod tests {
             ("API_TOKEN".into(), "s3cr3t-value".into()),
             ("PATH".into(), "/usr/bin".into()),
         ];
-        let command = start_command(&l);
+        let command = start_command(&l).unwrap();
         assert!(
             !command.iter().any(|w| w.contains("s3cr3t-value")),
             "{command:?}"
@@ -1492,9 +1524,46 @@ mod tests {
         l.user_unit = true;
         l.unit = Some("miner.service".into());
         assert_eq!(
-            start_command(&l).join(" "),
-            "systemctl --user start miner.service"
+            start_command(&l).unwrap().join(" "),
+            "systemctl --user start -- miner.service"
         );
+        // A unit name from the record that is not one is refused.
+        for bad in ["--system", "a b.service", "miner.scope", ""] {
+            l.unit = Some(bad.into());
+            assert!(start_command(&l).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_system_service_is_started_by_name_with_the_password_said_and_never_from_a_test() {
+        let d = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(d.path().join("state"))).unwrap();
+        private_dir(&store.root.join(RECORDS)).unwrap();
+        let l = Launch {
+            name: "syncthing".into(),
+            exe: "/usr/bin/syncthing".into(),
+            unit: Some("syncthing@ana.service".into()),
+            service: true,
+            user_unit: false,
+            ..Launch::default()
+        };
+        let report = "1f2e-3d4c";
+        store.write(&record_name(report).unwrap(), &l).unwrap();
+        if let Ok((summary, details, _)) = start_plan(&store, report) {
+            assert!(summary.contains("administrator password"), "{summary}");
+            assert!(
+                summary.contains("Authentication is required to start 'syncthing@ana.service'."),
+                "{summary}"
+            );
+            assert!(
+                details.ends_with("/systemctl start -- syncthing@ana.service"),
+                "{details}"
+            );
+        }
+        if std::env::var_os(crate::privileged::STAND_INS).is_none() {
+            let e = start_again(&store, report).unwrap_err().to_string();
+            assert!(e.contains("stand-in"), "{e}");
+        }
     }
 
     #[test]

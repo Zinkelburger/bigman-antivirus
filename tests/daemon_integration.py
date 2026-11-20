@@ -457,3 +457,52 @@ sys.exit(1 if detected else 0)
     finally:
         daemon.terminate()
         daemon.wait(timeout=10)
+
+    # The same change through the administrator entry point: this build's own
+    # bigman-admin stands in for the packaged one (BIGMAN_TEST_STAND_INS, debug
+    # builds only, never as root), run by the stand-in pkexec, with the
+    # stand-in systemctl. The preview is the program's --explain, and the run
+    # must perform exactly what it showed.
+    etools = root / 'entry-tools'
+    ehome = root / 'entry-home'
+    ehome.mkdir()
+    sock = root / 'run-entry' / 'bigmand.sock'
+    eenv = dict(env, HOME=str(ehome), XDG_CONFIG_HOME=str(ehome / '.config'), BIGMAN_SOCKET=str(sock), **hardening_fakes.install(etools))
+    hardening_fakes.prepare_home(ehome)
+    shutil.copy(bin_dir / 'bigman-admin', etools / 'bigman-admin')
+    daemon = subprocess.Popen([str(bin_dir / 'bigmand'), '--state', str(root / 'entry-state')], env=eenv, stderr=subprocess.PIPE)
+    try:
+        deadline = time.monotonic() + 10
+        while not sock.exists():
+            assert daemon.poll() is None, daemon.stderr.read().decode()
+            assert time.monotonic() < deadline, 'bigmand did not create its socket'
+            time.sleep(0.05)
+        action = {'kind': 'harden', 'id': 'harden.sshd'}
+        plan = value({'type': 'preview', 'action': action}, 'plan')
+        facts = {f['label']: f['value'] for f in plan['facts']}
+        assert facts['Polkit action'] == 'org.bigman.admin.service-off.sshd', plan
+        assert facts['Password prompt'].startswith('Bigman asks to turn off the SSH server'), facts
+        prefix = f'{etools}/pkexec {etools}/bigman-admin service-off.sshd --expect='
+        assert facts['Command line'].startswith(prefix), facts
+        assert plan['details'] == f'{etools}/systemctl disable --now sshd.service', plan
+        assert 'administrator helper' in plan['summary'] and hardening_fakes.pkexec_calls(etools) == []
+        done = value({'type': 'apply', 'action': action}, 'done')
+        assert 'new setting is in place' in done['message'], done
+        # One pkexec call, of the entry point with the digest the preview showed.
+        assert hardening_fakes.pkexec_calls(etools) == [['bigman-admin', 'service-off.sshd', '--expect=' + facts['Command line'][len(prefix):]]]
+        assert hardening_fakes.unit(etools, 'sshd.service') == {'load': 'loaded', 'enabled': 'disabled', 'active': 'inactive'}
+        undo = value({'type': 'preview', 'action': done['undo']}, 'plan')
+        ufacts = {f['label']: f['value'] for f in undo['facts']}
+        assert ufacts['Polkit action'] == 'org.bigman.admin.service-on.sshd' and undo['details'] == f'{etools}/systemctl enable --now sshd.service', undo
+        value({'type': 'apply', 'action': done['undo']}, 'done')
+        assert hardening_fakes.unit(etools, 'sshd.service')['active'] == 'active'
+        assert hardening_fakes.pkexec_calls(etools)[-1][:4] == ['bigman-admin', 'service-on.sshd', '--enable', 'sshd.service']
+        # A dismissed dialog changes nothing.
+        (etools / 'deny-pkexec').touch()
+        refused = ask({'type': 'apply', 'action': action})
+        assert refused['type'] == 'error' and 'Administrator approval was not given' in refused['value']['message'], refused
+        assert hardening_fakes.unit(etools, 'sshd.service')['active'] == 'active'
+        print('PASS: hardening through the administrator entry point: preview from its --explain with the polkit action and message, the run with the previewed digest, its undo, and a dismissed dialog')
+    finally:
+        daemon.terminate()
+        daemon.wait(timeout=10)

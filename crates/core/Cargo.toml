@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 bigman-canary-helper.workspace = true
+bigman-admin.workspace = true
 anyhow.workspace = true
 flate2.workspace = true
 fs2.workspace = true

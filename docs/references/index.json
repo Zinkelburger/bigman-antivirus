@@ -7690,6 +7690,78 @@
    ],
    "file": "docs/references/pages/pytorch.org/blog-compromised-nightly-dependency-a2ce2fac.md"
   },
+  "https://raw.githubusercontent.com/polkit-org/polkit/127/src/polkitbackend/polkitbackendactionpool.c": {
+   "file": "docs/references/pages/raw.githubusercontent.com/polkit-org-polkit-127-src-polkitbackend-polkitbackendactionpool-c-37d2d594.md",
+   "cited_in": [
+    "docs/organizations.md"
+   ],
+   "title": "",
+   "captured": "2026-11-19T23:19:37Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/plain",
+   "sha256": "ce3f3e51c591f082131cefe10a1cacb0204cfd61e0a69e87860d36ac5cd7dc83"
+  },
+  "https://raw.githubusercontent.com/polkit-org/polkit/127/src/polkitbackend/polkitbackendinteractiveauthority.c": {
+   "file": "docs/references/pages/raw.githubusercontent.com/polkit-org-polkit-127-src-polkitbackend-polkitbackendinteractiveauthority-c-d185e880.md",
+   "cited_in": [
+    "docs/organizations.md"
+   ],
+   "title": "",
+   "captured": "2026-11-19T23:19:35Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/plain",
+   "sha256": "ed72aa048f7f5ab3d76a2a4d7837a6636942a6e3d51c6549dea7b2db4c29eea2"
+  },
+  "https://raw.githubusercontent.com/polkit-org/polkit/127/src/programs/pkexec.c": {
+   "file": "docs/references/pages/raw.githubusercontent.com/polkit-org-polkit-127-src-programs-pkexec-c-49f344ef.md",
+   "cited_in": [
+    "docs/organizations.md"
+   ],
+   "title": "",
+   "captured": "2026-11-19T23:19:34Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/plain",
+   "sha256": "fe47ab557ded2368117f0084f00d8b457900389957fee7869c284d8218c66ca8"
+  },
+  "https://raw.githubusercontent.com/systemd/systemd/v259/src/core/dbus-unit.c": {
+   "file": "docs/references/pages/raw.githubusercontent.com/systemd-systemd-v259-src-core-dbus-unit-c-6c49efa3.md",
+   "cited_in": [
+    "docs/features.md"
+   ],
+   "title": "",
+   "captured": "2026-11-19T23:19:38Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/plain",
+   "sha256": "4bda2e1237de98285e05206be6cf2a643eaf70b82852bd6d061f9eab416286d2"
+  },
+  "https://raw.githubusercontent.com/systemd/systemd/v259/src/core/org.freedesktop.systemd1.policy.in": {
+   "file": "docs/references/pages/raw.githubusercontent.com/systemd-systemd-v259-src-core-org-freedesktop-systemd1-policy-in-d8d8d5b9.md",
+   "cited_in": [
+    "docs/features.md"
+   ],
+   "title": "",
+   "captured": "2026-11-19T23:19:39Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/plain",
+   "sha256": "a6deaff0991e01ca11907abb3e12117a68bebb0b36bccf286ba6fa027b1aad98"
+  },
+  "https://raw.githubusercontent.com/systemd/systemd/v259/src/systemctl/systemctl.c": {
+   "file": "docs/references/pages/raw.githubusercontent.com/systemd-systemd-v259-src-systemctl-systemctl-c-7841c812.md",
+   "cited_in": [
+    "docs/features.md"
+   ],
+   "title": "",
+   "captured": "2026-11-19T23:19:40Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/plain",
+   "sha256": "8b4d160e17d6fbd7d1a887e9c083d2efcefbd27ac6c4bfa0736a32c13bc7d005"
+  },
   "https://redis.io/docs/latest/operate/oss_and_stack/management/security/": {
    "title": "Redis security",
    "site": "Docs",
@@ -10487,12 +10559,26 @@
    ],
    "file": "docs/references/pages/freedesktop.org/software-polkit-docs-latest-42e54d88.md"
   },
+  "https://www.freedesktop.org/software/polkit/docs/latest/pkexec.1.html": {
+   "file": "docs/references/pages/freedesktop.org/software-polkit-docs-latest-pkexec-1-html-50153ef5.md",
+   "cited_in": [
+    "docs/organizations.md"
+   ],
+   "wayback": "https://web.archive.org/web/20261104113241/https://www.freedesktop.org/software/polkit/docs/latest/pkexec.1.html",
+   "title": "pkexec: polkit Reference Manual",
+   "captured": "2026-11-19T23:19:25Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "52e7d9d24d8a1781f229e645919373743f8885010c9480ccb6e487671a904ef2"
+  },
   "https://www.freedesktop.org/software/polkit/docs/latest/polkit.8.html": {
    "title": "polkit: polkit Reference Manual",
    "captured": "2026-11-02T18:55:51Z",
    "via": "live",
    "sha256": "f721bf1a51fb4a2dd0e29c548d6cdc55592b8fe4730c6625654cbcb7e4bffced",
    "cited_in": [
+    "docs/organizations.md",
     "docs/threats/04-host-integrity-and-hardening-audit.md"
    ],
    "file": "docs/references/pages/freedesktop.org/software-polkit-docs-latest-polkit-8-html-906733f8.md"

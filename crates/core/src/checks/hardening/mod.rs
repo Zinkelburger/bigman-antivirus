@@ -17,6 +17,7 @@ use crate::{
     store::Store,
 };
 use anyhow::{bail, Context, Result};
+use bigman_admin::ops::{Firewall, Op};
 use change::{run, Change, Step};
 use firewall::{reach, FirewallState, Reach};
 use serde::{Deserialize, Serialize};
@@ -216,7 +217,26 @@ pub struct Suggestion {
     /// The change, and what it replaces for the undo to put back.
     #[serde(skip)]
     #[ts(skip)]
-    pub change: Option<(Change, Before)>,
+    pub change: Option<(Work, Before)>,
+}
+
+/// How a change is made: an operation of Bigman's administrator entry point,
+/// run as root after polkit asks for a password, or steps run as you.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Work {
+    Admin(Op),
+    User(Change),
+}
+
+impl Work {
+    pub fn admin(&self) -> bool {
+        matches!(self, Work::Admin(_))
+    }
+}
+
+/// The administrator operation `argv` names, checked as the entry point checks it.
+fn op(argv: &[String]) -> Result<Op> {
+    Op::parse(argv).map_err(anyhow::Error::msg)
 }
 
 /// What a change replaced, which is all Bigman records about it. The undo's
@@ -384,6 +404,16 @@ const DAEMONS: &[Daemon] = &[
     },
 ];
 
+impl Daemon {
+    /// The entry point's table entry for this service; a test keeps the units equal.
+    fn service(&self) -> &'static bigman_admin::ops::Service {
+        bigman_admin::ops::SERVICES
+            .iter()
+            .find(|s| s.key == self.key)
+            .expect("every service Bigman offers to turn off is in the entry point's table")
+    }
+}
+
 /// Every unit `gather` asks systemd about.
 pub fn known_units() -> Vec<&'static str> {
     let mut units: Vec<&str> = DAEMONS
@@ -411,6 +441,16 @@ struct Knob {
     found: &'static str,
     why: &'static str,
     tradeoff: &'static str,
+}
+
+impl Knob {
+    /// The entry point's table entry for this setting; a test keeps file and value equal.
+    fn admin(&self) -> &'static bigman_admin::ops::Knob {
+        bigman_admin::ops::KNOBS
+            .iter()
+            .find(|k| k.key == self.key)
+            .expect("every kernel setting Bigman offers to change is in the entry point's table")
+    }
 }
 
 const KNOBS: &[Knob] = &[
@@ -500,7 +540,7 @@ impl Builder<'_> {
         why: &str,
         tradeoff: String,
         fix: Fix,
-        change: Option<(Change, Before)>,
+        change: Option<(Work, Before)>,
     ) {
         self.suggestions.push(Suggestion {
             id,
@@ -539,15 +579,13 @@ fn proto(p: Protocol) -> &'static str {
     }
 }
 
-fn units_fix(d: &Daemon, units: &BTreeMap<String, UnitState>) -> (Change, Before, Vec<String>) {
+fn units_fix(d: &Daemon, units: &BTreeMap<String, UnitState>) -> (Work, Before, Vec<String>) {
     let on: Vec<(&str, &UnitState)> = d
         .units
         .iter()
         .filter_map(|u| units.get(*u).map(|s| (*u, s)))
         .filter(|(_, s)| s.is_enabled() || s.is_active())
         .collect();
-    let mut disable = vec!["systemctl", "disable", "--now"];
-    disable.extend(on.iter().map(|(u, _)| *u));
     let enabled = on
         .iter()
         .filter(|(_, s)| s.is_enabled())
@@ -563,7 +601,7 @@ fn units_fix(d: &Daemon, units: &BTreeMap<String, UnitState>) -> (Change, Before
         .map(|(u, s)| format!("{u}: {}, {}", s.enabled, s.active))
         .collect();
     (
-        Change::admin(vec![run(&disable)]),
+        Work::Admin(Op::ServiceOff(d.service())),
         Before::Units { enabled, started },
         lines,
     )
@@ -729,14 +767,14 @@ fn firewall_rules(b: &mut Builder) {
                 Some("firewalld") => (
                     Fix::Bigman { admin: true, verb: "Turn on".into() },
                     Some((
-                        Change::admin(vec![run(&["systemctl", "enable", "--now", "firewalld.service"])]),
+                        Work::Admin(Op::FirewallOn(Firewall::Firewalld)),
                         Before::Firewall { name: "firewalld".into() },
                     )),
                 ),
                 Some("ufw") => (
                     Fix::Bigman { admin: true, verb: "Turn on".into() },
                     Some((
-                        Change::admin(vec![run(&["ufw", "--force", "enable"])]),
+                        Work::Admin(Op::FirewallOn(Firewall::Ufw)),
                         Before::Firewall { name: "ufw".into() },
                     )),
                 ),
@@ -797,9 +835,27 @@ fn firewall_rules(b: &mut Builder) {
                             .is_some_and(|w| w.starts_with("it opens"))
                 });
                 let specs: Vec<String> = wide.iter().map(|r| r.spec()).collect();
-                let change = zone_ports(&z.name, "--remove-port", &specs);
-                let undo = Before::Ports {
-                    ports: specs.clone(),
+                let mut argv = vec!["zone-close".to_string(), z.name.clone()];
+                argv.extend(specs.iter().cloned());
+                let (fix, change) = match op(&argv) {
+                    Ok(close) => (
+                        Fix::Bigman {
+                            admin: true,
+                            verb: "Close".into(),
+                        },
+                        Some((
+                            Work::Admin(close),
+                            Before::Ports {
+                                ports: specs.clone(),
+                            },
+                        )),
+                    ),
+                    Err(e) => (
+                        Fix::Blocked {
+                            reason: format!("Bigman cannot close these ranges itself: {e}."),
+                        },
+                        None,
+                    ),
                 };
                 let mut summary = format!(
                     "The {} zone lets other computers reach any program that listens on {}. It applies to {}.",
@@ -824,8 +880,8 @@ fn firewall_rules(b: &mut Builder) {
                         "Programs that wait for connections from other computers on high ports (KDE Connect and GSConnect, Spotify Connect, Steam Remote Play, game and development servers) stop being reachable on these networks. Allow one again with: sudo firewall-cmd --permanent --zone={} --add-port=PORT/tcp && sudo firewall-cmd --reload",
                         z.name
                     ),
-                    Fix::Bigman { admin: true, verb: "Close".into() },
-                    Some((change, undo)),
+                    fix,
+                    change,
                 );
             }
         }
@@ -888,17 +944,7 @@ fn sysctl_rules(b: &mut Builder) {
             },
             None => Fix::Bigman { admin: true, verb: "Change".into() },
         };
-        let content = format!(
-            "# Written by Bigman. Remove this file to undo.\n{} = {}\n",
-            k.key, k.value
-        );
-        let change = Change::admin(vec![
-            Step::Write {
-                path: k.file.into(),
-                content,
-            },
-            run(&["sysctl", "-w", &format!("{}={}", k.key, k.value)]),
-        ]);
+        let change = Work::Admin(Op::SysctlSet(k.admin()));
         // Only a value of 0 is suggested, so the undo always puts back 0.
         let undo = Before::Fixed;
         b.suggest(
@@ -917,8 +963,6 @@ fn sysctl_rules(b: &mut Builder) {
     }
 }
 
-const LLMNR_DROPIN: &str = "/etc/systemd/resolved.conf.d/90-bigman-llmnr.conf";
-
 fn llmnr_rule(b: &mut Builder) {
     let check = "Name lookups on the local network (LLMNR)";
     let resolved = b
@@ -935,17 +979,7 @@ fn llmnr_rule(b: &mut Builder) {
         ),
         Some("no") => b.ok(check, "systemd-resolved does not use LLMNR."),
         Some(mode) => {
-            let restart = run(&["systemctl", "restart", "systemd-resolved.service"]);
-            let change = Change::admin(vec![
-                run(&["mkdir", "-p", "/etc/systemd/resolved.conf.d"]),
-                Step::Write {
-                    path: LLMNR_DROPIN.into(),
-                    content:
-                        "# Written by Bigman. Remove this file to undo.\n[Resolve]\nLLMNR=no\n"
-                            .into(),
-                },
-                restart,
-            ]);
+            let change = Work::Admin(Op::LlmnrOff);
             let undo = Before::Fixed;
             b.suggest(
                 "harden.name.llmnr".into(),
@@ -1022,7 +1056,7 @@ fn screen_lock_rule(b: &mut Builder) {
                     )
                 })
                 .collect::<Vec<_>>();
-            (Change::user(set), put_back, evidence)
+            (Work::User(Change::user(set)), put_back, evidence)
         }
         Desktop::Gnome => {
             let mut set = vec![];
@@ -1046,7 +1080,7 @@ fn screen_lock_rule(b: &mut Builder) {
                 .iter()
                 .filter_map(|k| raw(k).map(|v| format!("{k} {v}")))
                 .collect();
-            (Change::user(set), put_back, evidence)
+            (Work::User(Change::user(set)), put_back, evidence)
         }
     };
     let undo = Before::ScreenLock {
@@ -1227,10 +1261,7 @@ fn account_rules(b: &mut Builder) {
             "Malware running as you would otherwise become root through the Docker socket, without any prompt.",
             "docker commands need sudo, or switch to rootless Docker or Podman, which run containers without root. The change applies from your next login.".into(),
             Fix::Bigman { admin: true, verb: "Leave".into() },
-            Some((
-                Change::admin(vec![run(&["gpasswd", "-d", &user, "docker"])]),
-                Before::Fixed,
-            )),
+            Some((Work::Admin(Op::DockerLeave), Before::Fixed)),
         );
         b.checked(check);
     } else if b.inputs.groups.is_empty() {
@@ -1276,7 +1307,7 @@ fn account_rules(b: &mut Builder) {
                 "Other accounts can no longer open files in your home folder, including a ~/public_html website if you serve one.".into(),
                 Fix::Bigman { admin: false, verb: "Make private".into() },
                 Some((
-                    Change::user(vec![run(&["chmod", &format!("{new:o}"), &path])]),
+                    Work::User(Change::user(vec![run(&["chmod", &format!("{new:o}"), &path])])),
                     Before::Mode { mode: h.mode & 0o7777 },
                 )),
             );
@@ -1311,7 +1342,7 @@ fn account_rules(b: &mut Builder) {
                 "Packages that build something at install time (native add-ons, esbuild, sharp, Prisma) need npm rebuild <package> or an explicit allow. Bigman's Inspect tab shows which of your packages have install scripts.".into(),
                 Fix::Bigman { admin: false, verb: "Turn off scripts".into() },
                 Some((
-                    Change::user(vec![run(&["npm", "config", "set", "ignore-scripts", "true", "--location=user"])]),
+                    Work::User(Change::user(vec![run(&["npm", "config", "set", "ignore-scripts", "true", "--location=user"])])),
                     Before::Fixed,
                 )),
             );
@@ -1371,6 +1402,16 @@ fn before_of(r: &Record) -> Option<Before> {
         .or_else(|| legacy_before(&r.id, r.revert.as_ref()?))
 }
 
+/// The commands a change or undo runs, as the preview shows them.
+pub fn describe(work: &Work) -> Result<String> {
+    Ok(match work {
+        Work::User(c) => c.describe(),
+        Work::Admin(op) => {
+            bigman_admin::plan::render(&crate::privileged::explain(op)?.report.steps)
+        }
+    })
+}
+
 /// Changes Bigman made, each with its undo as it will run, or why it cannot.
 fn applied(store: &Store) -> Vec<AppliedChange> {
     records(store)
@@ -1378,9 +1419,9 @@ fn applied(store: &Store) -> Vec<AppliedChange> {
         .map(|r| AppliedChange {
             undo: match before_of(&r)
                 .context(UNREADABLE)
-                .and_then(|b| undo_change(&r.id, &b)?.resolved())
+                .and_then(|b| describe(&undo_change(&r.id, &b)?))
             {
-                Ok(change) => change.describe(),
+                Ok(text) => text,
                 Err(e) => e.to_string(),
             },
             id: r.id,
@@ -1388,6 +1429,28 @@ fn applied(store: &Store) -> Vec<AppliedChange> {
             at: r.at,
         })
         .collect()
+}
+
+/// Without the administrator entry point, an administrator change of more
+/// than one step is not made by Bigman: such a suggestion offers the steps to
+/// run yourself instead of a button whose preview would refuse.
+fn without_entry_point(suggestions: &mut [Suggestion]) {
+    if crate::privileged::entry_point().is_some() {
+        return;
+    }
+    for s in suggestions {
+        let Some((Work::Admin(op), _)) = &s.change else {
+            continue;
+        };
+        if !matches!(s.fix, Fix::Bigman { .. }) {
+            continue;
+        }
+        if let Ok(e) = crate::privileged::explain(op) {
+            if let crate::privileged::Via::Refused { why } = e.via {
+                s.fix = Fix::Manual { steps: why };
+            }
+        }
+    }
 }
 
 /// The report form of a review: one finding per open suggestion.
@@ -1420,7 +1483,8 @@ pub fn report_of(suggestions: &[Suggestion], coverage: Coverage) -> Report {
 /// Gathers, assesses and reads Bigman's own records.
 pub fn review(store: &Store, stop: &Cancel) -> Result<HardeningReview> {
     let inputs = gather::gather(stop);
-    let (suggestions, in_place, coverage) = assess(&inputs, &kept(store));
+    let (mut suggestions, in_place, coverage) = assess(&inputs, &kept(store));
+    without_entry_point(&mut suggestions);
     Ok(HardeningReview {
         report: report_of(&suggestions, coverage),
         suggestions,
@@ -1430,7 +1494,7 @@ pub fn review(store: &Store, stop: &Cancel) -> Result<HardeningReview> {
 }
 
 /// The open suggestion with this id and the change Bigman would make for it.
-pub fn find(store: &Store, id: &str, stop: &Cancel) -> Result<(Suggestion, Change, Before)> {
+pub fn find(store: &Store, id: &str, stop: &Cancel) -> Result<(Suggestion, Work, Before)> {
     let review = review(store, stop)?;
     let s = review
         .suggestions
@@ -1455,10 +1519,21 @@ pub fn find(store: &Store, id: &str, stop: &Cancel) -> Result<(Suggestion, Chang
 
 /// Makes the change, records what it replaced, and checks that it took.
 pub fn apply(store: &Store, id: &str, stop: &Cancel) -> Result<String> {
-    let (s, change, before) = find(store, id, stop)?;
+    let (s, work, before) = find(store, id, stop)?;
     // Refused before anything changes when no undo could be worked out later.
     undo_change(&s.id, &before)?;
-    change.apply(stop)?;
+    let before = match &work {
+        Work::User(c) => {
+            c.apply(stop)?;
+            before
+        }
+        // What root found and replaced, when it says and Bigman can undo it;
+        // otherwise what the review saw.
+        Work::Admin(op) => crate::privileged::run(op, stop)?
+            .before
+            .and_then(|b| reported_before(&s.id, b))
+            .unwrap_or(before),
+    };
     let mut done = records(store);
     done.retain(|a| a.id != s.id);
     done.push(Record {
@@ -1482,28 +1557,50 @@ pub fn apply(store: &Store, id: &str, stop: &Cancel) -> Result<String> {
 
 const UNREADABLE: &str = "Bigman cannot tell from its record what this change replaced, so it cannot undo it. Put the setting back yourself.";
 
+/// What the entry point reported a change replaced, as a record keeps it,
+/// when the undo for `id` can be worked out from it.
+fn reported_before(id: &str, value: serde_json::Value) -> Option<Before> {
+    let before =
+        if let (Some(enabled), Some(started)) = (value.get("enabled"), value.get("started")) {
+            Before::Units {
+                enabled: serde_json::from_value(enabled.clone()).ok()?,
+                started: serde_json::from_value(started.clone()).ok()?,
+            }
+        } else {
+            Before::Ports {
+                ports: serde_json::from_value(value.get("ports")?.clone()).ok()?,
+            }
+        };
+    undo_change(id, &before).ok().map(|_| before)
+}
+
 /// A change Bigman made and the undo it runs, worked out now from the record.
 /// The preview shows exactly this change and the undo runs exactly it.
-pub fn undo_plan(store: &Store, id: &str) -> Result<(AppliedChange, Change)> {
+pub fn undo_plan(store: &Store, id: &str) -> Result<(AppliedChange, Work)> {
     let r = records(store)
         .into_iter()
         .find(|a| a.id == id)
         .context("Bigman has no record of making this change")?;
-    let change = undo_change(&r.id, &before_of(&r).context(UNREADABLE)?)?.resolved()?;
+    let work = undo_change(&r.id, &before_of(&r).context(UNREADABLE)?)?;
     Ok((
         AppliedChange {
+            undo: describe(&work)?,
             id: r.id,
             title: r.title,
             at: r.at,
-            undo: change.describe(),
         },
-        change,
+        work,
     ))
 }
 
 pub fn undo(store: &Store, id: &str, stop: &Cancel) -> Result<String> {
-    let (a, change) = undo_plan(store, id)?;
-    change.apply(stop)?;
+    let (a, work) = undo_plan(store, id)?;
+    match &work {
+        Work::User(c) => c.apply(stop)?,
+        Work::Admin(op) => {
+            crate::privileged::run(op, stop)?;
+        }
+    }
     let mut done = records(store);
     done.retain(|x| x.id != id);
     store.write(APPLIED, &done)?;
@@ -1553,122 +1650,61 @@ fn kde_reload() -> Step {
     ])
 }
 
-/// Adds or removes port ranges in a firewalld zone, then reloads it.
-fn zone_ports(zone: &str, option: &str, specs: &[String]) -> Change {
-    let mut argv = vec![
-        "firewall-cmd".to_string(),
-        "--permanent".into(),
-        format!("--zone={zone}"),
-    ];
-    argv.extend(specs.iter().map(|s| format!("{option}={s}")));
-    Change::admin(vec![Step::Run { argv }, run(&["firewall-cmd", "--reload"])])
-}
-
-/// A port range Bigman offers to close: at least 1000 ports wide and above 1024.
-fn wide_range(r: &firewall::PortRange) -> bool {
-    r.width() >= 1000 && r.to > 1024
-}
-
 /// The undo of the change for suggestion `id`, from what the change replaced.
-/// Every value is checked against what that change could have replaced, and
-/// the account and home folder come from this process, not the record.
-pub fn undo_change(id: &str, before: &Before) -> Result<Change> {
+/// Every value is checked against what that change could have replaced (and
+/// the entry point checks an administrator undo's values again, as root); the
+/// account and home folder come from this process, not the record.
+pub fn undo_change(id: &str, before: &Before) -> Result<Work> {
     let unexpected = || {
         anyhow::anyhow!("Bigman's record of this change does not match a change Bigman makes, so it will not undo it. Put the setting back yourself.")
     };
+    let admin = |argv: Vec<String>| op(&argv).map(Work::Admin).map_err(|_| unexpected());
     if let Some(d) = DAEMONS.iter().find(|d| daemon_id(d) == id) {
         let Before::Units { enabled, started } = before else {
             return Err(unexpected());
         };
-        let known = |u: &String| d.units.contains(&u.as_str());
-        if (enabled.is_empty() && started.is_empty()) || !enabled.iter().chain(started).all(known) {
-            return Err(unexpected());
+        let mut argv = vec![format!("service-on.{}", d.key)];
+        for u in enabled {
+            argv.extend(["--enable".to_string(), u.clone()]);
         }
-        let mut steps = vec![];
-        for (verb, units) in [
-            (&["enable", "--now"][..], enabled),
-            (&["start"][..], started),
-        ] {
-            if !units.is_empty() {
-                let mut argv = vec!["systemctl".to_string()];
-                argv.extend(verb.iter().map(|v| v.to_string()));
-                argv.extend(units.iter().cloned());
-                steps.push(Step::Run { argv });
-            }
+        for u in started {
+            argv.extend(["--start".to_string(), u.clone()]);
         }
-        return Ok(Change::admin(steps));
+        return admin(argv);
     }
     if let Some(k) = KNOBS.iter().find(|k| k.rule == id) {
         if *before != Before::Fixed {
             return Err(unexpected());
         }
-        return Ok(Change::admin(vec![
-            Step::Remove {
-                path: k.file.into(),
-            },
-            run(&["sysctl", "-w", &format!("{}=0", k.key)]),
-        ]));
+        return Ok(Work::Admin(Op::SysctlReset(k.admin())));
     }
     if let Some(zone) = id.strip_prefix("harden.firewall.open_range:") {
         let Before::Ports { ports } = before else {
             return Err(unexpected());
         };
-        let zone_ok = !zone.is_empty()
-            && zone.len() <= 64
-            && zone
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || "-_".contains(c));
-        let ranges: Option<Vec<String>> = ports
-            .iter()
-            .map(|p| {
-                firewall::PortRange::parse(p)
-                    .filter(wide_range)
-                    .map(|r| r.spec())
-            })
-            .collect();
-        return match ranges {
-            Some(specs) if zone_ok && !specs.is_empty() => {
-                Ok(zone_ports(zone, "--add-port", &specs))
-            }
-            _ => Err(unexpected()),
-        };
+        let mut argv = vec!["zone-reopen".to_string(), zone.to_string()];
+        argv.extend(ports.iter().cloned());
+        return admin(argv);
     }
     Ok(match (id, before) {
-        ("harden.firewall.off", Before::Firewall { name }) => match name.as_str() {
-            "firewalld" => Change::admin(vec![run(&[
-                "systemctl",
-                "disable",
-                "--now",
-                "firewalld.service",
-            ])]),
-            "ufw" => Change::admin(vec![run(&["ufw", "disable"])]),
-            _ => return Err(unexpected()),
-        },
-        ("harden.name.llmnr", Before::Fixed) => Change::admin(vec![
-            Step::Remove {
-                path: LLMNR_DROPIN.into(),
-            },
-            run(&["systemctl", "restart", "systemd-resolved.service"]),
-        ]),
-        ("harden.group.docker", Before::Fixed) => {
-            let (user, _) = gather::current_user()
-                .filter(|(u, _)| !u.is_empty())
-                .context("Your account is not in the password database")?;
-            Change::admin(vec![run(&["usermod", "-aG", "docker", &user])])
-        }
-        ("harden.npm.ignore_scripts", Before::Fixed) => Change::user(vec![run(&[
+        ("harden.firewall.off", Before::Firewall { name }) => Work::Admin(Op::FirewallOff(
+            Firewall::from_name(name).ok_or_else(unexpected)?,
+        )),
+        ("harden.name.llmnr", Before::Fixed) => Work::Admin(Op::LlmnrOn),
+        ("harden.group.docker", Before::Fixed) => Work::Admin(Op::DockerJoin),
+        ("harden.npm.ignore_scripts", Before::Fixed) => Work::User(Change::user(vec![run(&[
             "npm",
             "config",
             "delete",
             "ignore-scripts",
             "--location=user",
-        ])]),
+        ])])),
         ("harden.home.readable", Before::Mode { mode }) if *mode <= 0o7777 => {
-            Change::user(vec![run(&[
+            Work::User(Change::user(vec![run(&[
                 "chmod",
                 &format!("{mode:o}"),
                 &crate::store::home().to_string_lossy(),
-            ])])
+            ])]))
         }
         ("harden.screen_lock", Before::ScreenLock { desktop, settings })
             if !settings.is_empty() =>
@@ -1686,7 +1722,7 @@ pub fn undo_change(id: &str, before: &Before) -> Result<Change> {
             if *desktop == Desktop::Kde {
                 steps.push(kde_reload());
             }
-            Change::user(steps)
+            Work::User(Change::user(steps))
         }
         _ => return Err(unexpected()),
     })
@@ -1783,6 +1819,15 @@ pub fn keep(store: &Store, id: &str, keep: bool) -> Result<()> {
 mod tests {
     use super::*;
 
+    /// A change as a test compares it: the entry point's operation and values,
+    /// or the commands run as you.
+    fn shown(w: &Work) -> String {
+        match w {
+            Work::Admin(op) => op.argv().join(" "),
+            Work::User(c) => c.describe(),
+        }
+    }
+
     fn sshd_on() -> Inputs {
         let mut units = BTreeMap::new();
         units.insert(
@@ -1828,26 +1873,10 @@ mod tests {
             ssh.summary
         );
         let (change, before) = ssh.change.clone().unwrap();
-        let cmd = |c: &Change| change::tests::admin_command_in(c, "/usr/bin");
+        assert_eq!(shown(&change), "service-off.sshd");
         assert_eq!(
-            cmd(&change),
-            [
-                "/usr/bin/pkexec",
-                "/usr/bin/systemctl",
-                "disable",
-                "--now",
-                "sshd.service"
-            ]
-        );
-        assert_eq!(
-            cmd(&undo_change(&ssh.id, &before).unwrap()),
-            [
-                "/usr/bin/pkexec",
-                "/usr/bin/systemctl",
-                "enable",
-                "--now",
-                "sshd.service"
-            ]
+            shown(&undo_change(&ssh.id, &before).unwrap()),
+            "service-on.sshd --enable sshd.service"
         );
     }
 
@@ -1994,12 +2023,17 @@ mod tests {
             let before: Before =
                 serde_json::from_str(&serde_json::to_string(&before).unwrap()).unwrap();
             let undo = undo_change(&s.id, &before).unwrap_or_else(|e| panic!("{}: {e}", s.id));
-            assert_eq!(undo.admin, change.admin, "{}", s.id);
+            assert_eq!(undo.admin(), change.admin(), "{}", s.id);
+            // Both are operations the entry point accepts as they are.
+            if let (Work::Admin(a), Work::Admin(b)) = (&change, &undo) {
+                assert_eq!(&Op::parse(&a.argv()).unwrap(), a);
+                assert_eq!(&Op::parse(&b.argv()).unwrap(), b);
+            }
         }
         let lock = s.iter().find(|s| s.id == "harden.screen_lock").unwrap();
         let (_, before) = lock.change.clone().unwrap();
         assert_eq!(
-            undo_change(&lock.id, &before).unwrap().describe(),
+            shown(&undo_change(&lock.id, &before).unwrap()),
             "kwriteconfig6 --file kscreenlockerrc --group Daemon --key Autolock --delete\n\
              kwriteconfig6 --file kscreenlockerrc --group Daemon --key Timeout 0\n\
              dbus-send --session --type=method_call --dest=org.freedesktop.ScreenSaver /ScreenSaver org.kde.screensaver.configure"
@@ -2033,15 +2067,15 @@ mod tests {
         store.write(APPLIED, &old).unwrap();
         let undo = |id: &str| {
             let r = records(&store).into_iter().find(|r| r.id == id).unwrap();
-            undo_change(id, &before_of(&r).unwrap()).unwrap().describe()
+            shown(&undo_change(id, &before_of(&r).unwrap()).unwrap())
         };
         assert_eq!(
             undo("harden.sshd"),
-            "systemctl enable --now sshd.service\nsystemctl start sshd.socket"
+            "service-on.sshd --enable sshd.service --start sshd.socket"
         );
         assert_eq!(
             undo("harden.firewall.open_range:FedoraWorkstation"),
-            "firewall-cmd --permanent --zone=FedoraWorkstation --add-port=1025-65535/tcp --add-port=1025-65535/udp\nfirewall-cmd --reload"
+            "zone-reopen FedoraWorkstation 1025-65535/tcp 1025-65535/udp"
         );
         assert_eq!(
             undo("harden.screen_lock"),
@@ -2049,11 +2083,12 @@ mod tests {
         );
         assert_eq!(
             undo("harden.sysctl.ptrace_scope"),
-            "rm -f -- /etc/sysctl.d/90-bigman-ptrace-scope.conf\nsysctl -w kernel.yama.ptrace_scope=0"
+            "sysctl-reset.ptrace-scope"
         );
         // The list shows the same undo the preview would.
-        if let Ok((_, change)) = undo_plan(&store, "harden.sshd") {
-            assert_eq!(applied(&store)[0].undo, change.describe());
+        if let Ok((a, change)) = undo_plan(&store, "harden.sshd") {
+            assert_eq!(applied(&store)[0].undo, describe(&change).unwrap());
+            assert_eq!(a.undo, describe(&change).unwrap());
         }
     }
 
@@ -2087,14 +2122,64 @@ mod tests {
         assert!(undo_change("harden.screen_lock", &lock("idle-delay")).is_ok());
         assert!(undo_change("harden.screen_lock", &lock("picture-uri")).is_err());
         assert!(undo_change("nothing-bigman-suggests", &Before::Fixed).is_err());
-        // The account comes from this process, never from the record.
-        let docker = undo_change("harden.group.docker", &Before::Fixed);
-        if let Some((me, _)) = gather::current_user() {
-            assert!(docker
-                .unwrap()
-                .describe()
-                .ends_with(&format!("docker {me}")));
+        // The account is never in the record: the entry point takes it from pkexec.
+        assert_eq!(
+            undo_change("harden.group.docker", &Before::Fixed).unwrap(),
+            Work::Admin(Op::DockerJoin)
+        );
+        // Units of another service, or none at all, are refused.
+        let units = |e: &[&str]| Before::Units {
+            enabled: e.iter().map(|s| s.to_string()).collect(),
+            started: vec![],
+        };
+        assert!(undo_change("harden.sshd", &units(&["cups-browsed.service"])).is_err());
+        assert!(undo_change("harden.sshd", &units(&[])).is_err());
+        assert!(undo_change("harden.sshd", &units(&["--system"])).is_err());
+    }
+
+    #[test]
+    fn the_tables_agree_with_the_entry_points() {
+        for d in DAEMONS {
+            assert_eq!(d.service().units, d.units, "{}", d.key);
         }
+        for k in KNOBS {
+            assert_eq!(
+                (k.admin().file, k.admin().value),
+                (k.file, k.value),
+                "{}",
+                k.key
+            );
+        }
+        assert_eq!(DAEMONS.len(), bigman_admin::ops::SERVICES.len());
+        // What the entry point reports a service-off replaced becomes the record.
+        let b = reported_before(
+            "harden.sshd",
+            serde_json::json!({"enabled": ["sshd.service"], "started": ["sshd.socket"]}),
+        );
+        assert_eq!(
+            b,
+            Some(Before::Units {
+                enabled: vec!["sshd.service".into()],
+                started: vec!["sshd.socket".into()]
+            })
+        );
+        assert_eq!(
+            reported_before(
+                "harden.sshd",
+                serde_json::json!({"enabled": ["evil.service"], "started": []})
+            ),
+            None
+        );
+        let p = reported_before(
+            "harden.firewall.open_range:public",
+            serde_json::json!({"ports": ["1025-65535/tcp"]}),
+        );
+        assert_eq!(
+            p,
+            Some(Before::Ports {
+                ports: vec!["1025-65535/tcp".into()]
+            })
+        );
     }
 
     #[test]
