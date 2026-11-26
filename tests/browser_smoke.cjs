@@ -2,6 +2,7 @@
 const { chromium } = require(process.env.BIGMAN_PLAYWRIGHT_MODULE || 'playwright');
 const path = require('path');
 const assert = require('assert');
+const manifest = require(path.resolve('browser-extension/manifest.json'));
 (async () => {
     const browser = await chromium.launch({ executablePath: process.env.BIGMAN_CHROME || '/usr/bin/google-chrome', headless: true, args: ['--no-sandbox'] });
     try {
@@ -12,8 +13,8 @@ const assert = require('assert');
             window.messages = [];
             window.chrome = { runtime: { sendMessage: async m => { window.messages.push(m); return m.action === 'getSettings' ? { settings: {} } : {}; }, onMessage: { addListener: () => {} } } };
         });
-        await page.addScriptTag({ path: path.resolve('browser-extension/dist/link-detector.js') });
-        await page.addScriptTag({ path: path.resolve('browser-extension/content.js') });
+        // The content scripts the manifest declares, in its order.
+        for (const file of manifest.content_scripts[0].js) await page.addScriptTag({ path: path.resolve('browser-extension', file) });
         await page.waitForSelector('#image[data-bigman-warning]');
         await page.click('#image');
         assert(await page.evaluate(() => messages.some(m => m.action === 'warn' && m.url === 'https://microsft.com/')));
