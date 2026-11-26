@@ -60,22 +60,27 @@ pub fn user_code(proc: &Path, pid: u32) -> Vec<String> {
                 .map(Inode::from)
         },
         |path| {
-            trust::root_only(path)?;
-            fs::metadata(path)
-                .map(Inode::from)
-                .map_err(|e| format!("{} cannot be inspected: {e}", path.display()))
+            let at = fs::metadata(path).ok().map(Inode::from)?;
+            Some((at, trust::root_only(path)))
         },
     )
 }
 
 /// [`user_code`] over the text of /proc/PID/status and maps. `mapped` gives
-/// the file a mapping (named by its address range) really is; `host` checks
-/// the file at a path on this computer with the root-only rule.
+/// the file a mapping (named by its address range) really is; `host` gives
+/// the file at a path on this computer, if any, and the root-only rule's
+/// verdict on it.
+///
+/// The path is the one the process sees, which a process in a mount namespace
+/// of its own chooses, and root looks it up here. So why the file at it fails
+/// is said only when it is the file mapped, which the process already has;
+/// any other file, or none, gets one sentence, and the watcher learns nothing
+/// about places it cannot look into itself.
 fn code_problems(
     status: &str,
     maps: &str,
     mapped: impl Fn(&str) -> Option<Inode>,
-    host: impl Fn(&Path) -> Result<Inode, String>,
+    host: impl Fn(&Path) -> Option<(Inode, Result<(), String>)>,
 ) -> Vec<String> {
     let mut problems = vec![];
     if let Some(tracer) = status_field(status, "TracerPid").filter(|t| *t != "0") {
@@ -117,11 +122,12 @@ fn code_problems(
             Some(m) if deleted => (m.uid != 0 || m.mode & 0o022 != 0)
                 .then(|| format!("it runs a deleted file, {name}, that was not root's")),
             Some(m) => match host(Path::new(name)) {
-                Err(why) => Some(format!("it runs {name}: {why}")),
-                Ok(h) if (h.dev, h.ino) != (m.dev, m.ino) => Some(format!(
+                Some((h, verdict)) if (h.dev, h.ino) == (m.dev, m.ino) => {
+                    verdict.err().map(|why| format!("it runs {name}: {why}"))
+                }
+                _ => Some(format!(
                     "it runs a file that is not the one at {name} on this computer"
                 )),
-                Ok(_) => None,
             },
         };
         problems.extend(problem);
@@ -279,11 +285,12 @@ mod tests {
 
     #[test]
     fn code_from_root_only_files_is_clean() {
-        let host = |p: &Path| -> Result<Inode, String> {
-            Ok(match p.to_str().unwrap() {
+        let host = |p: &Path| {
+            let at = match p.to_str().unwrap() {
                 "/usr/bin/nautilus" => inode(100, 0, 0o755),
                 _ => inode(200, 0, 0o755),
-            })
+            };
+            Some((at, Ok(())))
         };
         let mapped = |range: &str| {
             Some(if range.starts_with("55d0") {
@@ -297,7 +304,7 @@ mod tests {
 
     #[test]
     fn code_a_user_could_have_supplied_is_named() {
-        let root_only = |_: &Path| Ok(inode(100, 0, 0o755));
+        let root_only = |_: &Path| Some((inode(100, 0, 0o755), Ok(())));
         let same = |_: &str| Some(inode(100, 0, 0o755));
         // A debugger attached.
         let p = code_problems("TracerPid:\t4242\n", "", same, root_only);
@@ -306,11 +313,12 @@ mod tests {
         let preload =
             format!("{MAPS}7f1000000000-7f1000001000 r-xp 00000000 00:27 9 /home/u/.cache/x.so\n");
         let host = |p: &Path| {
-            if p.starts_with("/home") {
+            let verdict = if p.starts_with("/home") {
                 Err(format!("{} is not owned by root", p.display()))
             } else {
-                Ok(inode(100, 0, 0o755))
-            }
+                Ok(())
+            };
+            Some((inode(100, 0, 0o755), verdict))
         };
         let p = code_problems("", &preload, same, host);
         assert_eq!(
@@ -336,6 +344,36 @@ mod tests {
             code_problems("", deleted, |_| None, root_only),
             ["/usr/lib64/libglib-2.0.so.0 could not be checked"]
         );
+    }
+
+    /// The path in /proc/PID/maps is the one the process sees: a process in a
+    /// mount namespace of its own (`unshare -Urm`, then a tmpfs over
+    /// /home/bob) can map its own file at any path it likes. The helper looks
+    /// that path up as root on this computer, so saying why the file there
+    /// fails would tell the watcher whether a file exists in a folder it
+    /// cannot open, and who owns it. Every file other than the one mapped
+    /// gets the same sentence.
+    #[test]
+    fn what_is_at_a_path_the_process_named_is_not_told() {
+        let mine = |_: &str| Some(inode(100, 1000, 0o755));
+        let maps = "7f0000000000-7f0000100000 r-xp 00000000 00:27 100 /home/bob/.ssh/id_ed25519\n";
+        let same =
+            "it runs a file that is not the one at /home/bob/.ssh/id_ed25519 on this computer";
+        // Bob's file, in his folder closed to others: not the file mapped.
+        let bobs = |p: &Path| {
+            Some((
+                inode(7, 1001, 0o600),
+                Err(format!(
+                    "{} is not owned by root (it belongs to uid 1001)",
+                    p.display()
+                )),
+            ))
+        };
+        assert_eq!(code_problems("", maps, mine, bobs), [same]);
+        // A file of root's there, and no file at all.
+        let roots = |_: &Path| Some((inode(8, 0, 0o644), Ok(())));
+        assert_eq!(code_problems("", maps, mine, roots), [same]);
+        assert_eq!(code_problems("", maps, mine, |_| None), [same]);
     }
 
     #[test]
