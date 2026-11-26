@@ -6,7 +6,6 @@ use anyhow::{bail, Result};
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
 };
 /// The Downloads folder: XDG_DOWNLOAD_DIR from user-dirs.dirs, which desktops
 /// localise (~/Téléchargements), else ~/Downloads.
@@ -437,7 +436,8 @@ pub fn uses_packaged_units(store: &Store) -> bool {
 fn systemctl_user(args: &[&str], stop: &Cancel) -> Result<runner::Output> {
     let mut all = vec!["--user"];
     all.extend_from_slice(args);
-    runner::run(Command::new("systemctl").args(&all), 30, stop)
+    // It changes what starts at login: under test only a stand-in runs.
+    runner::run(crate::acting::command("systemctl")?.args(&all), 30, stop)
 }
 
 /// Where a unit of yours that Setup is about to drop goes: deleted when Setup
@@ -714,7 +714,7 @@ pub fn adopt_monitor_service(store: &Store, stop: &Cancel) -> Result<()> {
 }
 pub fn open_tool(tool: &str) -> Result<()> {
     match tool {
-        "firewall" => runner::spawn_detached(&mut Command::new("opensnitch-ui"))?,
+        "firewall" => runner::spawn_detached(&mut crate::acting::command("opensnitch-ui")?)?,
         _ => bail!("Unsupported application"),
     };
     Ok(())

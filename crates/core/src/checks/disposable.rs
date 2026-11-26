@@ -331,10 +331,12 @@ fn quote(s: &str) -> String {
     }
 }
 
-fn podman(args: &[&str]) -> Command {
-    let mut c = Command::new("podman");
+/// Podman creates, starts and removes containers: under test only a stand-in
+/// runs (crate::acting).
+fn podman(args: &[&str]) -> Result<Command> {
+    let mut c = crate::acting::command("podman")?;
     c.args(args);
-    c
+    Ok(c)
 }
 
 fn check(c: &mut Command, what: &str) -> Result<()> {
@@ -358,8 +360,7 @@ pub fn sweep() -> Vec<String> {
         "--format",
         &format!("{{{{.Names}}}} {{{{index .Labels \"{LABEL}\"}}}}"),
     ])
-    .stderr(Stdio::null())
-    .output() else {
+    .and_then(|mut c| Ok(c.stderr(Stdio::null()).output()?)) else {
         return vec![];
     };
     let mut removed = vec![];
@@ -371,11 +372,12 @@ pub fn sweep() -> Vec<String> {
             .parse::<i32>()
             .is_ok_and(|p| p > 0 && unsafe { libc::kill(p, 0) } == 0);
         if !alive
-            && podman(&["rm", "--force", "--volumes", "--time", "0", name])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .is_ok_and(|s| s.success())
+            && podman(&["rm", "--force", "--volumes", "--time", "0", name]).is_ok_and(|mut c| {
+                c.stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .is_ok_and(|s| s.success())
+            })
         {
             removed.push(name.to_string());
         }
@@ -435,24 +437,21 @@ pub fn run(store: &Store, plan: &Plan, stop: &Cancel) -> Result<Option<i32>> {
     let create = plan.create_args(&name, &std::process::id().to_string(), interactive);
     let result = (|| {
         check(
-            Command::new("podman").args(&create).stdout(Stdio::null()),
+            podman(&[])?.args(&create).stdout(Stdio::null()),
             "create the container",
         )?;
         let into = |dest: &str| format!("{name}:{dest}");
         check(
-            Command::new("podman")
-                .arg("cp")
-                .arg(&source)
-                .arg(into(WORK)),
+            podman(&["cp"])?.arg(&source).arg(into(WORK)),
             "copy the files in",
         )?;
         if !plan.options.root {
             check(
-                Command::new("podman").arg("cp").arg(&empty).arg(into(HOME)),
+                podman(&["cp"])?.arg(&empty).arg(into(HOME)),
                 "make a home folder",
             )?;
         }
-        let mut start = podman(&["start", "--attach"]);
+        let mut start = podman(&["start", "--attach"])?;
         if interactive {
             start.arg("--interactive");
         }
@@ -488,10 +487,12 @@ fn remove(name: &str) -> bool {
         "0",
         name,
     ])
-    .stdout(Stdio::null())
-    .stderr(Stdio::null())
-    .status()
-    .is_ok_and(|s| s.success())
+    .is_ok_and(|mut c| {
+        c.stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    })
 }
 
 /// Terminals Bigman can open a command in, each with the arguments before the
@@ -549,7 +550,9 @@ pub fn open_in_terminal(store: &Store, plan: &Plan) -> Result<String> {
             "bigman-try-{}",
             &uuid::Uuid::new_v4().simple().to_string()[..8]
         );
-        let out = Command::new("systemd-run")
+        // A unit in your service manager and a window: under test only
+        // stand-ins run (crate::acting).
+        let out = crate::acting::command("systemd-run")?
             .args(["--user", "--collect", "--quiet", "--unit", &unit])
             .args(["--description", "Bigman disposable container", "--"])
             .args(&command)
@@ -563,7 +566,7 @@ pub fn open_in_terminal(store: &Store, plan: &Plan) -> Result<String> {
             );
         }
     } else {
-        runner::spawn_detached(Command::new(&command[0]).args(&command[1..]))?;
+        runner::spawn_detached(crate::acting::command(&command[0])?.args(&command[1..]))?;
     }
     Ok(format!(
         "A terminal window is open ({}). The container starts there; Podman may first download the image. Leaving the shell deletes the container and the copy.",

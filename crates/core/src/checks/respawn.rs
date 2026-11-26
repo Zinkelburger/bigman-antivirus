@@ -25,7 +25,7 @@ use std::{
     fs,
     os::unix::fs::MetadataExt,
     path::Path,
-    process::{Command, Stdio},
+    process::Stdio,
     sync::atomic::Ordering,
     time::{Duration, Instant},
 };
@@ -745,6 +745,7 @@ fn terminate(pid: u32, start: u64) -> Result<()> {
         if read_proc(pid).map(|p| p.start) != Some(start) {
             bail!("That program has already stopped");
         }
+        crate::acting::may_signal(pid)?;
         let sent = unsafe {
             libc::syscall(
                 libc::SYS_pidfd_send_signal,
@@ -1227,34 +1228,29 @@ pub fn start_again(store: &Store, report: &str) -> Result<String> {
     let l = launch(store, report)?;
     start_plan(store, report)?;
     let command = start_command(&l)?;
-    // Unit tests never put a password dialog on the desktop.
-    if cfg!(test)
-        && l.service
-        && !l.user_unit
-        && std::env::var_os(crate::privileged::STAND_INS).is_none()
-    {
-        bail!("Unit tests start a system service only with stand-in programs");
-    }
     if l.service && !l.user_unit {
         crate::privileged::authorize_command(&command)?;
     }
-    let mut c = Command::new(&command[0]);
+    // Under test systemctl, systemd-run and the program itself are stand-ins
+    // or nothing starts (crate::acting): a system service makes polkit put a
+    // password dialog on the desktop.
+    if !l.service && !runner::available("systemd-run") {
+        // Without a service manager it runs as a detached child.
+        let mut direct = crate::acting::command(&l.exe)?;
+        direct
+            .args(l.argv.iter().skip(1))
+            .env_clear()
+            .envs(l.env.iter().cloned());
+        if let Some(d) = &l.cwd {
+            direct.current_dir(d);
+        }
+        runner::spawn_detached(&mut direct)?;
+        let _ = fs::remove_file(store.path(&record_name(report)?)?);
+        return Ok(format!("{} is starting again.", l.name));
+    }
+    let mut c = crate::acting::command(&command[0])?;
     c.args(&command[1..]).stdin(Stdio::null());
     if !l.service {
-        if !runner::available("systemd-run") {
-            // Without a service manager it runs as a detached child.
-            let mut direct = Command::new(&l.exe);
-            direct
-                .args(l.argv.iter().skip(1))
-                .env_clear()
-                .envs(l.env.iter().cloned());
-            if let Some(d) = &l.cwd {
-                direct.current_dir(d);
-            }
-            runner::spawn_detached(&mut direct)?;
-            let _ = fs::remove_file(store.path(&record_name(report)?)?);
-            return Ok(format!("{} is starting again.", l.name));
-        }
         // The values travel in systemd-run's own environment, never its
         // command line: see start_command.
         c.envs(l.env.iter().cloned());
@@ -1275,6 +1271,7 @@ pub fn start_again(store: &Store, report: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     #[test]
     fn stat_names_with_spaces_and_parentheses_are_read_whole() {
@@ -1568,8 +1565,14 @@ mod tests {
             );
         }
         if std::env::var_os(crate::privileged::STAND_INS).is_none() {
+            // Not previewed inside an Apply, so refused before anything; and
+            // the system's systemctl is never what a test runs (only
+            // resolved here: started, it would ask polkit).
             let e = start_again(&store, report).unwrap_err().to_string();
-            assert!(e.contains("stand-in"), "{e}");
+            assert!(e.contains("Preview it first"), "{e}");
+            let start = start_command(&l).unwrap();
+            let e = crate::acting::resolve(&start[0]).unwrap_err().to_string();
+            assert!(e.contains("/systemctl, which changes this computer"), "{e}");
         }
     }
 

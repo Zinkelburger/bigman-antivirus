@@ -1219,7 +1219,7 @@ fn open_app() -> Result<()> {
             "The Bigman desktop app is not installed next to this binary. Install it with ./install.sh, or use the CLI commands (bigman --help)."
         )
     })?;
-    runner::spawn_detached(&mut std::process::Command::new(app))
+    runner::spawn_detached(&mut bigman_core::acting::command(app)?)
 }
 fn daemon_status(json: bool) -> Result<()> {
     let mut client = Client::connect()?;

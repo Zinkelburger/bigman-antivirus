@@ -323,9 +323,11 @@ fn stop_process(store: &Store, stop: &Cancel) -> Result<()> {
             && args[1] == b"--state"
             && args[2] == store.root.as_os_str().as_bytes()
             && args[3] == b"watch"
-            && unsafe { libc::kill(h.pid as i32, libc::SIGINT) } != 0
         {
-            return Err(std::io::Error::last_os_error().into());
+            crate::acting::may_signal(h.pid)?;
+            if unsafe { libc::kill(h.pid as i32, libc::SIGINT) } != 0 {
+                return Err(std::io::Error::last_os_error().into());
+            }
         }
         let started = Instant::now();
         while store.root.join("monitor-health.json").exists() {

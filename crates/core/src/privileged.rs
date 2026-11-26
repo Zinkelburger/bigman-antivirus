@@ -349,7 +349,8 @@ pub fn run(op: &Op, stop: &Cancel) -> Result<Report> {
         Via::EntryPoint { command } | Via::Command { command } => command.clone(),
         Via::Refused { why } => bail!("{why}"),
     };
-    let mut cmd = Command::new(&command[0]);
+    // Under test pkexec is a stand-in or nothing runs (crate::acting).
+    let mut cmd = crate::acting::command(&command[0])?;
     cmd.args(&command[1..]);
     let o = runner::run_in_terminal(&mut cmd, 900, stop)?;
     // pkexec exits 126 when the dialog is dismissed and 127 when approval is
@@ -597,10 +598,11 @@ mod tests {
         let code = &this[..this.find("#[cfg(test)]").unwrap()];
         assert_eq!(code.matches("system_program(\"pkexec\")").count(), 1);
         assert!(!code.contains("\"sh\"") && !code.contains("\"-c\""));
+        assert_eq!(code.matches("Command::new(").count(), 1, "the explanation");
         assert_eq!(
-            code.matches("Command::new(").count(),
-            2,
-            "the explanation and the run"
+            code.matches("crate::acting::command(&command[0])").count(),
+            1,
+            "the run"
         );
     }
 

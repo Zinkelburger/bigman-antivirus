@@ -6,7 +6,7 @@
 use crate::runner::{self, Cancel};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
-use std::{fs, path::PathBuf, process::Command};
+use std::{fs, path::PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "step", rename_all = "snake_case")]
@@ -96,7 +96,10 @@ impl Change {
         for step in &self.steps {
             match step {
                 Step::Run { argv } => {
-                    let o = runner::run(Command::new(&argv[0]).args(&argv[1..]), 60, stop)?;
+                    // Your desktop's settings: under test only a stand-in
+                    // runs (crate::acting).
+                    let o =
+                        runner::run(crate::acting::command(&argv[0])?.args(&argv[1..]), 60, stop)?;
                     if !o.ok() {
                         bail!(
                             "{} did not complete (exit {:?}).\n{}\n{}",
@@ -127,16 +130,55 @@ mod tests {
 
     #[test]
     fn your_own_changes_run_without_a_shell() {
-        let d = tempfile::tempdir().unwrap();
+        let d = crate::acting::stand_in_folder().unwrap();
         let file = d.path().join("x");
+        // Under test a step's program is a stand-in: the real gsettings or
+        // kwriteconfig6 would change the desktop of whoever runs the tests.
+        let gsettings = d.path().join("gsettings");
+        fs::write(
+            &gsettings,
+            format!("#!/bin/sh\necho \"$@\" > {}\n", file.display()),
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&gsettings, fs::Permissions::from_mode(0o700)).unwrap();
+        let set = [
+            "set",
+            "org.gnome.desktop.screensaver",
+            "lock-enabled",
+            "true",
+        ];
+        // A recorder outside a stand-in folder is refused, not run; the real
+        // one is only resolved (run, it would change this desktop).
+        let plain = tempfile::tempdir().unwrap();
+        let outside = plain.path().join("gsettings");
+        fs::copy(&gsettings, &outside).unwrap();
+        let outside = outside.to_string_lossy();
+        let e = Change::user(vec![run(&[&[&*outside][..], &set].concat())])
+            .apply(&runner::cancel())
+            .unwrap_err()
+            .to_string();
+        assert!(e.starts_with("A test reached /"), "{e}");
+        assert!(!file.exists(), "the recorder ran");
+        assert!(crate::acting::resolve("gsettings").is_err());
+        let stand_in = gsettings.to_string_lossy();
+        Change::user(vec![run(&[&[&*stand_in][..], &set].concat())])
+            .apply(&runner::cancel())
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            "set org.gnome.desktop.screensaver lock-enabled true\n"
+        );
         let c = Change::user(vec![
             Step::Write {
                 path: file.clone(),
                 content: "a".into(),
             },
-            run(&["true"]),
+            run(&[&stand_in, "x"]),
         ]);
         c.apply(&runner::cancel()).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "x\n");
+        fs::write(&file, "a").unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), "a");
         Change::user(vec![Step::Remove { path: file.clone() }])
             .apply(&runner::cancel())

@@ -256,19 +256,17 @@ pub fn self_test(store: &Store, id: &str) -> Result<()> {
     Ok(())
 }
 pub fn notify(summary: &str, body: &str) {
-    // Never from this crate's own tests: they run the real monitor loop, and a
-    // test run must not post to the desktop of whoever is sitting at it.
-    if !cfg!(test) && runner::available("notify-send") {
-        let _ = runner::run(
-            std::process::Command::new("notify-send").args([
-                "--app-name=Bigman",
-                "--",
-                summary,
-                body,
-            ]),
-            3,
-            &runner::cancel(),
-        );
+    // Tests run the real monitor loop; under test only a stand-in notify-send
+    // runs (crate::acting), never one that posts to the desktop of whoever is
+    // sitting at it.
+    if runner::available("notify-send") {
+        if let Ok(mut notify_send) = crate::acting::command("notify-send") {
+            let _ = runner::run(
+                notify_send.args(["--app-name=Bigman", "--", summary, body]),
+                3,
+                &runner::cancel(),
+            );
+        }
     }
 }
 
@@ -1221,7 +1219,7 @@ mod tests {
         use bigman_canary_helper::{ClientMessage, HelperMessage};
         use std::os::unix::{fs::PermissionsExt, net::UnixListener};
         use std::sync::{Arc, Mutex};
-        let d = tempfile::tempdir().unwrap();
+        let d = crate::acting::stand_in_folder().unwrap();
         let store = Store::open(Some(d.path().join("state"))).unwrap();
         let runtime = std::env::var_os("XDG_RUNTIME_DIR")
             .map(PathBuf::from)
@@ -1495,7 +1493,7 @@ mod tests {
     #[test]
     fn a_touch_is_logged_and_runs_the_chosen_responses_but_a_test_read_does_not() {
         use std::os::unix::fs::PermissionsExt;
-        let d = tempfile::tempdir().unwrap();
+        let d = crate::acting::stand_in_folder().unwrap();
         let store = Store::open(Some(d.path().join("state"))).unwrap();
         let decoys = d.path().join("documents");
         fs::create_dir(&decoys).unwrap();

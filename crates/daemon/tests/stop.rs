@@ -27,6 +27,32 @@ fn a_collector_that_cannot_stop_is_left_behind_by_name() {
     release.send(()).unwrap();
 }
 
+/// A cargo test binary runs bigman_core in its own process without core's
+/// cfg(test), as these daemon tests do: it is still under test, so nothing
+/// that changes this computer or shows something on its desktop runs from it,
+/// and nothing that was running before it is signalled. Only resolved and
+/// checked here; nothing is run or sent.
+#[test]
+fn a_test_binary_running_bigman_in_process_reaches_no_real_program() {
+    use bigman_core::acting;
+    assert!(acting::under_test());
+    if std::env::var_os("BIGMAN_TEST_STAND_INS").is_none() {
+        for program in [
+            "notify-send",
+            "loginctl",
+            "/usr/bin/systemctl",
+            "/usr/bin/pkexec",
+        ] {
+            let e = acting::resolve(program).unwrap_err().to_string();
+            assert!(e.contains("Nothing was run"), "{e}");
+        }
+    }
+    let e = acting::may_signal(std::os::unix::process::parent_id())
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("was running before the test began"), "{e}");
+}
+
 /// The real bigmand, with every Linux source it runs, stops within the bound
 /// after SIGTERM, a couple of seconds in, when the first runs of the slow
 /// sources (the running-system check reads every process's descriptors and
@@ -65,6 +91,9 @@ fn bigmand_stops_promptly_while_its_sources_are_running() {
         .env("XDG_CACHE_HOME", home.join(".cache"))
         .env("XDG_RUNTIME_DIR", &run)
         .env("PATH", &tools)
+        // Anything that would change this computer or show something on its
+        // desktop runs only from here (bigman_core::acting).
+        .env("BIGMAN_TEST_STAND_INS", &tools)
         .env("BIGMAN_SOCKET", &socket)
         .env("BIGMAN_JOURNAL_SOCKET", root.join("journal.sock"))
         .stdin(Stdio::null())

@@ -487,8 +487,16 @@ impl Default for Commands {
     }
 }
 
-fn run(action: &str, cmd: &mut Command, seconds: u64) -> Outcome {
-    match runner::run(cmd, seconds, &runner::cancel()) {
+/// `program` with `args`, started through [`crate::acting`]: under test only a
+/// stand-in runs.
+fn program(program: &Path, args: &[&str]) -> Result<Command> {
+    let mut c = crate::acting::command(program)?;
+    c.args(args);
+    Ok(c)
+}
+
+fn run(action: &str, cmd: Result<Command>, seconds: u64) -> Outcome {
+    match cmd.and_then(|mut cmd| runner::run(&mut cmd, seconds, &runner::cancel())) {
         Ok(o) if o.ok() => Outcome {
             action: action.into(),
             ok: true,
@@ -563,6 +571,11 @@ fn kill_readers(commands: &Commands, readers: &[Reader]) -> Outcome {
             ok = false;
             continue;
         }
+        if let Err(e) = crate::acting::may_signal(r.pid) {
+            lines.push(format!("Did not kill {}: {e:#}", r.label()));
+            ok = false;
+            continue;
+        }
         if unsafe { libc::kill(r.pid as i32, libc::SIGKILL) } == 0 {
             lines.push(format!("Killed {}", r.label()));
         } else {
@@ -595,6 +608,15 @@ fn lock_account(commands: &Commands, readers: &[Reader]) -> Outcome {
                 "Not locked: the processes that touched the decoy did not run as your account."
                     .into()
             },
+        };
+    }
+    // Under test the helper that locks accounts is a stand-in (crate::acting),
+    // never the system's.
+    if let Err(e) = crate::acting::resolve(&commands.helper_socket) {
+        return Outcome {
+            action,
+            ok: false,
+            detail: format!("Not locked: {e:#}"),
         };
     }
     let reply = bigman_canary_helper::Client::connect(&commands.helper_socket).and_then(|mut c| {
@@ -691,10 +713,12 @@ pub fn respond(
                 detail: format!("Not run: {e:#}"),
             },
             Ok(()) => {
-                let mut cmd = Command::new(script);
-                cmd.envs(script_env(canary_id, path, kinds, readers))
-                    .stdin(std::process::Stdio::null());
-                run("Run your script", &mut cmd, commands.script_timeout)
+                let cmd = program(script, &[]).map(|mut cmd| {
+                    cmd.envs(script_env(canary_id, path, kinds, readers))
+                        .stdin(std::process::Stdio::null());
+                    cmd
+                });
+                run("Run your script", cmd, commands.script_timeout)
             }
         };
         step(o, &mut out);
@@ -706,7 +730,7 @@ pub fn respond(
         step(
             run(
                 "Turn networking off",
-                Command::new(&commands.nmcli).args(["networking", "off"]),
+                program(&commands.nmcli, &["networking", "off"]),
                 15,
             ),
             &mut out,
@@ -716,11 +740,11 @@ pub fn respond(
         step(lock_account(commands, readers), &mut out);
     }
     if responses.lock_screen {
-        let sessions = runner::run(
-            Command::new(&commands.loginctl).args(["show-user", &me, "-p", "Sessions", "--value"]),
-            10,
-            &runner::cancel(),
-        );
+        let sessions = program(
+            &commands.loginctl,
+            &["show-user", &me, "-p", "Sessions", "--value"],
+        )
+        .and_then(|mut cmd| runner::run(&mut cmd, 10, &runner::cancel()));
         let o = match sessions {
             Ok(s) if s.ok() && !s.stdout.trim().is_empty() => {
                 let results: Vec<Outcome> = s
@@ -729,7 +753,7 @@ pub fn respond(
                     .map(|id| {
                         run(
                             "Lock the screen",
-                            Command::new(&commands.loginctl).args(["lock-session", id]),
+                            program(&commands.loginctl, &["lock-session", id]),
                             10,
                         )
                     })
@@ -801,7 +825,7 @@ pub fn respond(
         );
         let o = run(
             LOG_OUT,
-            Command::new(&commands.loginctl).args(["terminate-user", &me]),
+            program(&commands.loginctl, &["terminate-user", &me]),
             15,
         );
         if !o.ok {
@@ -869,7 +893,7 @@ mod tests {
 
     #[test]
     fn runs_every_choice_in_order_and_logs_out_last() {
-        let d = tempfile::tempdir().unwrap();
+        let d = crate::acting::stand_in_folder().unwrap();
         let commands = fake_commands(d.path());
         let script = d.path().join("respond.sh");
         let seen = d.path().join("env");
@@ -1131,7 +1155,7 @@ mod tests {
 
     #[test]
     fn kills_only_a_live_identified_process_of_yours() {
-        let d = tempfile::tempdir().unwrap();
+        let d = crate::acting::stand_in_folder().unwrap();
         let commands = fake_commands(d.path());
         let me = unsafe { libc::getuid() };
         let mut child = Command::new("sleep").arg("30").spawn().unwrap();
@@ -1164,7 +1188,7 @@ mod tests {
 
     #[test]
     fn an_unidentified_reader_never_locks_the_account() {
-        let d = tempfile::tempdir().unwrap();
+        let d = crate::acting::stand_in_folder().unwrap();
         let commands = fake_commands(d.path());
         let o = lock_account(&commands, &[]);
         assert!(!o.ok && o.detail.contains("no process was identified"));
@@ -1176,6 +1200,71 @@ mod tests {
         assert!(lock_account(&commands, &[root])
             .detail
             .contains("did not run as your account"));
+    }
+
+    /// Under test every response reaches only stand-ins. The programs here
+    /// are harmless recorders in a folder that is not marked as a stand-in
+    /// folder, and the helper socket is the test's own: were the guard to let
+    /// them through, the recorder would run or the socket be connected to,
+    /// and the test would see it. The real programs are only resolved.
+    #[test]
+    fn under_test_no_response_reaches_a_real_program_or_helper() {
+        use std::os::unix::net::UnixListener;
+        let d = tempfile::tempdir().unwrap();
+        let mut commands = fake_commands(d.path());
+        let socket = d.path().join("helper.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        commands.helper_socket = socket;
+        let script = d.path().join("respond.sh");
+        executable(
+            &script,
+            &format!(
+                "#!/bin/sh\necho script >> {}\n",
+                d.path().join("calls").display()
+            ),
+        );
+        let me = unsafe { libc::getuid() };
+        let mine = Reader {
+            pid: 4242,
+            uid: Some(me),
+            ..Reader::default()
+        };
+        let everything = Responses {
+            lock_screen: true,
+            log_out: true,
+            network_off: true,
+            kill_reader: false,
+            lock_account: true,
+            script: Some(script),
+        };
+        let kinds = ["content read".to_string()];
+        let touch = Touch {
+            canary_id: "id-1",
+            path: Path::new("/home/u/decoy.env"),
+            kinds: &kinds,
+            readers: std::slice::from_ref(&mine),
+            logged_out: None,
+        };
+        let out = respond(&commands, &everything, &touch, |_| {});
+        assert_eq!(out.len(), 5, "{out:?}");
+        for o in &out {
+            assert!(!o.ok, "{o:?}");
+            assert!(o.detail.contains("A test reached"), "{o:?}");
+        }
+        assert!(!d.path().join("calls").exists(), "a recorder ran");
+        assert!(listener.accept().is_err(), "the helper was asked");
+        // The programs the responses run outside tests are never reached.
+        for real in [
+            Path::new("loginctl"),
+            Path::new("nmcli"),
+            Path::new(bigman_canary_helper::SOCKET),
+        ] {
+            assert!(crate::acting::resolve(real).is_err(), "{}", real.display());
+        }
+        let real = Commands::default();
+        assert!(crate::acting::resolve(&real.loginctl).is_err());
+        assert!(crate::acting::resolve(&real.nmcli).is_err());
     }
 
     #[test]
@@ -1289,7 +1378,7 @@ mod tests {
 
     #[test]
     fn never_kills_bigman_or_what_it_runs_under() {
-        let d = tempfile::tempdir().unwrap();
+        let d = crate::acting::stand_in_folder().unwrap();
         let commands = fake_commands(d.path());
         let me = unsafe { libc::getuid() };
         let chain = own_ancestry(Path::new("/proc"));
