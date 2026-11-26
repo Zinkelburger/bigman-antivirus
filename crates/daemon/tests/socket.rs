@@ -191,8 +191,10 @@ fn a_client_that_never_reads_is_dropped_after_the_write_timeout() {
 }
 
 /// The real bigmand, hermetic as in stop.rs: private HOME and state, an
-/// empty PATH (no tools, no notify-send), sockets under $XDG_RUNTIME_DIR, its
-/// own process group, never the real journal.
+/// empty PATH (no tools, no notify-send) that is also its stand-in folder, so
+/// a program that acts on the computer is refused rather than found by full
+/// path, sockets under $XDG_RUNTIME_DIR, its own process group, never the
+/// real journal.
 struct Bigmand {
     child: Child,
 }
@@ -222,6 +224,7 @@ impl Bigmand {
             .env("XDG_CACHE_HOME", home.join(".cache"))
             .env("XDG_RUNTIME_DIR", root)
             .env("PATH", &tools)
+            .env("BIGMAN_TEST_STAND_INS", &tools)
             .env("BIGMAN_JOURNAL_SOCKET", root.join("journal.sock"))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
