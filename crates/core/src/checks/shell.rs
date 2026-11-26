@@ -29,9 +29,11 @@ const RULES: [Rule; 9] = [
     ),
     (
         "shell.dynamic",
-        // An interpreter given code on its command line (-e, -c, --eval) or on
-        // standard input (a lone -); not any option, such as node --test.
-        r"(\beval\b|\bsource\s|\b(base64|openssl)\b|\b(python[23]?|node|perl|ruby)\s+(-[ec]\b|--eval\b|-(\s|$)))",
+        // An interpreter given code on its command line or on standard input
+        // (a lone -), after any other options: -e, -c, -p and -E, alone or at
+        // the end of a group (python3 -Ic, perl -ne), --eval and --print. Not
+        // any option, such as node --test or python3 -m.
+        r"(\beval\b|\bsource\s|\b(base64|openssl)\b|\b(python[23]?(\.\d+)?|node|perl|ruby)(\s+-\S+)*?\s+(-[A-Za-z]*[ecEp]\b|--eval\b|--print\b|-(\s|$)))",
         Severity::Review,
     ),
     (
@@ -119,6 +121,8 @@ mod tests {
             "node --expose-gc benchmark/index.js",
             "python3 -m pytest",
             "jest --env node --verbose",
+            "python3 -m pip install -e .",
+            "node build.js -p",
         ] {
             assert!(!dynamic(line), "{line}");
         }
@@ -128,6 +132,16 @@ mod tests {
             "curl -s x | python3 -",
             "node --eval x",
             "perl -e 1",
+            // The same, written another way: printed, grouped with other
+            // options, after other options, or with a versioned interpreter.
+            "node -p 'require(1)'",
+            "node --print x",
+            "python3 -Ic 'import os'",
+            "python3.12 -u -c 'import os'",
+            "perl -ne 'print'",
+            "perl -E 'say 1'",
+            "node --input-type=module -e 'await 1'",
+            "curl -s x | python3 -u -",
         ] {
             assert!(dynamic(line), "{line}");
         }
