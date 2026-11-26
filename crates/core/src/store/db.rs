@@ -238,13 +238,32 @@ impl Db {
     pub fn open(path: &Path) -> Result<Self> {
         let conn =
             Connection::open(path).with_context(|| format!("Cannot open {}", path.display()))?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
-        conn.pragma_update(None, "foreign_keys", "ON")?;
         let db = Db {
             conn: Mutex::new(conn),
         };
-        db.migrate(path)
-            .with_context(|| format!("Cannot use the event store {}", path.display()))?;
+        let opened = (|| -> Result<()> {
+            let conn = db.lock();
+            conn.pragma_update(None, "journal_mode", "WAL")?;
+            conn.pragma_update(None, "foreign_keys", "ON")?;
+            drop(conn);
+            db.migrate(path)
+        })();
+        opened.map_err(|e| {
+            let damaged = e.chain().any(|c| {
+                c.downcast_ref::<rusqlite::Error>().is_some_and(|r| {
+                    matches!(
+                        r.sqlite_error_code(),
+                        Some(rusqlite::ErrorCode::NotADatabase | rusqlite::ErrorCode::DatabaseCorrupt)
+                    )
+                })
+            });
+            let file = path.display();
+            if damaged {
+                e.context(format!("The event store {file} is damaged. Stop bigmand, move {file}, {file}-wal and {file}-shm aside, and bigmand starts a new store"))
+            } else {
+                e.context(format!("Cannot use the event store {file}"))
+            }
+        })?;
         Ok(db)
     }
 
@@ -1893,6 +1912,16 @@ mod tests {
             second,
             "numbers are never reused"
         );
+    }
+
+    #[test]
+    fn a_damaged_store_is_named_in_the_error() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("bigman.db");
+        std::fs::write(&path, vec![0x5a; 8192]).unwrap();
+        let err = format!("{:#}", Db::open(&path).err().expect("refused"));
+        assert!(err.contains(&path.display().to_string()), "{err}");
+        assert!(err.contains("move"), "says what to do: {err}");
     }
 
     #[test]
