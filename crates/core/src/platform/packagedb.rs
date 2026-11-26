@@ -243,7 +243,17 @@ fn rpm_files(
 const SHA256: u32 = 8;
 
 /// One line per file of each queried package; scalar tags repeat on every line.
-const RPM_FILES: &str = "[%{=NAME}-%{=EVR}\\t%{=FILEDIGESTALGO}\\t%{FILENAMES}\\t%{FILEDIGESTS}\\t%{FILEMODES:octal}\\t%{FILEUSERNAME}\\t%{FILEGROUPNAME}\\t%{FILELINKTOS}\\t%{FILEFLAGS:fflags}\\n]";
+const RPM_FILES: &str = "[%{=NAME}-%{=EVR}\\t%{=FILEDIGESTALGO}\\t%{FILENAMES}\\t%{FILEDIGESTS}\\t%{FILEMODES:octal}\\t%{FILEUSERNAME}\\t%{FILEGROUPNAME}\\t%{FILELINKTOS}\\t%{FILEFLAGS:fflags}\\t%{FILEVERIFYFLAGS}\\n]";
+
+/// rpm's verify flags (RPMVERIFY_*): a package marks a file `%verify(not md5
+/// size mtime)` when it rewrites the file itself, and `rpm -V` then skips those
+/// comparisons. tuned's /etc/modprobe.d/tuned.conf is one.
+const VERIFY_DIGEST: u32 = 1 << 0;
+const VERIFY_SIZE: u32 = 1 << 1;
+const VERIFY_LINK: u32 = 1 << 2;
+const VERIFY_USER: u32 = 1 << 3;
+const VERIFY_GROUP: u32 = 1 << 4;
+const VERIFY_MODE: u32 = 1 << 6;
 
 /// What the rpm database says a file should be.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -258,13 +268,22 @@ pub struct RpmFile {
     pub config: bool,
     /// Created at runtime, so there is no content to compare.
     pub ghost: bool,
+    /// Which comparisons the package asks for (`VERIFY_*` bits); all of them
+    /// unless it says otherwise.
+    pub verify: u32,
 }
 
 pub fn parse_rpm_files(out: &str) -> BTreeMap<PathBuf, RpmFile> {
     out.lines()
         .filter_map(|line| {
             let f: Vec<&str> = line.split('\t').collect();
-            let [package, algo, path, digest, mode, user, group, link, flags] = f.as_slice() else {
+            let (verify, f) = match f.as_slice() {
+                [rest @ .., verify] if rest.len() == 9 => {
+                    (verify.parse().unwrap_or(u32::MAX), rest)
+                }
+                rest => (u32::MAX, rest),
+            };
+            let [package, algo, path, digest, mode, user, group, link, flags] = f else {
                 return None;
             };
             Some((
@@ -279,6 +298,7 @@ pub fn parse_rpm_files(out: &str) -> BTreeMap<PathBuf, RpmFile> {
                     link: (*link).into(),
                     config: flags.contains('c'),
                     ghost: flags.contains('g'),
+                    verify,
                 },
             ))
         })
@@ -353,8 +373,10 @@ impl Actual {
     }
 }
 
-/// Compares a file with its rpm record the way `rpm -V` does, minus mtime.
+/// Compares a file with its rpm record the way `rpm -V` does, minus mtime, and
+/// only in the ways the package asks for.
 pub fn rpm_state(actual: &Actual, expected: &RpmFile) -> FileState {
+    let checks = |bit: u32| expected.verify & bit != 0;
     if !actual.exists {
         return if expected.ghost {
             FileState::Verified
@@ -365,27 +387,35 @@ pub fn rpm_state(actual: &Actual, expected: &RpmFile) -> FileState {
         };
     }
     let mut changes = vec![];
-    if actual.mode & 0o7777 != expected.mode & 0o7777
-        || actual.mode & 0o170000 != expected.mode & 0o170000
+    if checks(VERIFY_MODE)
+        && (actual.mode & 0o7777 != expected.mode & 0o7777
+            || actual.mode & 0o170000 != expected.mode & 0o170000)
     {
         changes.push("mode".to_string());
     }
-    if actual.user != expected.user {
+    if checks(VERIFY_USER) && actual.user != expected.user {
         changes.push("owner".into());
     }
-    if actual.group != expected.group {
+    if checks(VERIFY_GROUP) && actual.group != expected.group {
         changes.push("group".into());
     }
     match (&actual.link, expected.link.is_empty()) {
-        (Some(target), false) if *target != expected.link => changes.push("link target".into()),
+        (Some(target), false) if checks(VERIFY_LINK) && *target != expected.link => {
+            changes.push("link target".into())
+        }
         _ => {}
     }
+    // A content digest stands for size too; a package that turns off both
+    // rewrites the file itself.
+    let content = !expected.ghost
+        && !expected.digest.is_empty()
+        && (checks(VERIFY_DIGEST) || checks(VERIFY_SIZE));
     let unreadable = match &actual.digest {
-        Ok(d) if !expected.ghost && !expected.digest.is_empty() && *d != expected.digest => {
+        Ok(d) if content && *d != expected.digest => {
             changes.push("content".into());
             None
         }
-        Err(e) if !expected.ghost && !expected.digest.is_empty() => Some(e.clone()),
+        Err(e) if content => Some(e.clone()),
         _ => None,
     };
     if !changes.is_empty() {
@@ -832,6 +862,41 @@ mod tests {
             rpm_state(&gone, &files[Path::new("/run/sudo")]),
             FileState::Verified,
             "ghost files may be absent"
+        );
+    }
+
+    /// A file the package rewrites itself is marked `%verify(not md5 size mtime)`
+    /// (verify flags 4294967260 on Fedora 44); rpm -V does not compare its
+    /// content, so neither does Bigman. Mode and owner are still compared.
+    #[test]
+    fn honours_the_comparisons_a_package_turns_off() {
+        let files = parse_rpm_files("tuned-2.28.0-1.fc44\t8\t/etc/modprobe.d/tuned.conf\t3587\t100644\troot\troot\t\t\t4294967260\nsudo-1.9.17-10.p2.fc44\t8\t/etc/pam.d/sudo\tfb76\t100644\troot\troot\t\tc\t4294967295\n");
+        let rewritten = &files[Path::new("/etc/modprobe.d/tuned.conf")];
+        let pam = &files[Path::new("/etc/pam.d/sudo")];
+        let on_disk = |mode: u32| Actual {
+            exists: true,
+            mode,
+            user: "root".into(),
+            group: "root".into(),
+            // The empty file tuned leaves when no profile loads modules.
+            digest: Ok("e3b0".into()),
+            link: None,
+        };
+        assert_eq!(
+            rpm_state(&on_disk(0o100644), rewritten),
+            FileState::Verified
+        );
+        assert_eq!(
+            rpm_state(&on_disk(0o100666), rewritten),
+            FileState::Modified {
+                changes: vec!["mode".into()]
+            }
+        );
+        assert_eq!(
+            rpm_state(&on_disk(0o100644), pam),
+            FileState::Modified {
+                changes: vec!["content".into()]
+            }
         );
     }
 
