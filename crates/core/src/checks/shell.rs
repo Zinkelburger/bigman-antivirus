@@ -23,11 +23,7 @@ pub(crate) const EXECUTE_DOWNLOAD: &str = concat!(
 
 const RULES: [Rule; 9] = [
     ("shell.download", r"\b(curl|wget)\b", Severity::Review),
-    (
-        "shell.execute-download",
-        EXECUTE_DOWNLOAD,
-        Severity::High,
-    ),
+    ("shell.execute-download", EXECUTE_DOWNLOAD, Severity::High),
     (
         "shell.privilege",
         r"\b(sudo|doas|su|pkexec|run0)\s",

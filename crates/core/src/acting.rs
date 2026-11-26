@@ -294,7 +294,17 @@ mod tests {
             for e in walkdir::WalkDir::new(root.join(dir)).into_iter().flatten() {
                 if e.path().extension().is_some_and(|x| x == "rs") {
                     let text = std::fs::read_to_string(e.path()).unwrap();
-                    let code = match text.find("#[cfg(test)]\nmod tests") {
+                    // A test module may be shared with other tests
+                    // (`pub(crate) mod tests`); it is still not product code.
+                    let end = [
+                        "#[cfg(test)]\nmod tests",
+                        "#[cfg(test)]\npub(crate) mod tests",
+                        "#[cfg(test)]\npub mod tests",
+                    ]
+                    .iter()
+                    .filter_map(|start| text.find(start))
+                    .min();
+                    let code = match end {
                         Some(end) => text[..end].to_string(),
                         None => text,
                     };
