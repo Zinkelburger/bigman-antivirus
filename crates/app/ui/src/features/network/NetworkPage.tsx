@@ -83,7 +83,8 @@ function listenerColumns(now: number, dealtWith: ReadonlySet<string>): ColumnDef
         const worst = maxSeverity(row.original.findings.map((f) => f.severity));
         if (!worst) return <span className="text-ink-muted">No findings</span>;
         return (
-          <span className="inline-flex items-center gap-2">
+          // On a narrow window "Dealt with" goes under the badge rather than taking the program's room.
+          <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5 py-1.5">
             <SeverityBadge severity={worst} />
             {/* Its rating stays; a recorded decision about it is said beside it. */}
             {dealtWith.has(listenerKey(row.original)) && (
@@ -95,17 +96,19 @@ function listenerColumns(now: number, dealtWith: ReadonlySet<string>): ColumnDef
           </span>
         );
       },
-      meta: { width: "12rem" },
+      // A share of the table, so a wide window keeps "Dealt with" beside the badge.
+      meta: { width: "14%" },
     },
+    // The program is what the row is about: it takes the room the others leave.
     { id: "program", header: "Program", accessorFn: program },
-    { id: "local", header: "Listening on", accessorFn: (l) => l.socket.local, meta: { mono: true, width: "11rem" } },
-    { id: "reach", header: "Reachable from", accessorFn: (l) => REACH_SHORT[l.reach] ?? l.reach, meta: { width: "8.5rem" } },
+    { id: "local", header: "Listening on", accessorFn: (l) => l.socket.local, meta: { mono: true, width: "9rem" } },
+    { id: "reach", header: "Reachable from", accessorFn: (l) => REACH_SHORT[l.reach] ?? l.reach, meta: { width: "8rem" } },
     {
       id: "first",
       header: "First seen",
       accessorFn: (l) => l.first_at ?? 0,
       cell: ({ row }) => <FirstSeen at={row.original.first_at} now={now} />,
-      meta: { width: "10.5rem" },
+      meta: { width: "9.5rem" },
     },
   ];
 }
@@ -277,7 +280,8 @@ export function NetworkPage() {
                   getRowId={(l) => `${l.socket.local}-${String(l.socket.process?.pid ?? l.socket.uid)}`}
                   initialSorting={[{ id: "severity", desc: true }]}
                   onOpen={openListener}
-                  height={fit(data.listeners.length, 250)}
+                  // A row with "Dealt with" under its badge is taller; the frame still ends at the last row.
+                  height={fit(data.listeners.length, 250) + 24 * Math.min(dealtWith.size, data.listeners.length)}
                 />
               )}
               <Disclosure panel={false} summary={<span className="text-ink">Connections your programs have open right now ({String(data.connections.length)})</span>}>

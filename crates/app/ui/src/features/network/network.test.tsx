@@ -1,6 +1,6 @@
 import { screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { renderWithDaemon } from "@/test-utils";
+import { freeColumns, freeColumnWidth, renderWithDaemon } from "@/test-utils";
 import { NetworkPage } from "./NetworkPage";
 
 describe("Network", () => {
@@ -15,6 +15,15 @@ describe("Network", () => {
     // Findings sit in the panel with their evidence and what to do, worst first.
     expect(within(panel).getByText("The container API is reachable on port 2375")).toBeInTheDocument();
     expect(within(panel).getByText(/Use the local socket instead/)).toBeInTheDocument();
+  });
+
+  it("keeps room for the program's name at the minimum window", async () => {
+    renderWithDaemon(<NetworkPage />);
+    const table = await screen.findByRole("grid", { name: "Listening programs" });
+    // The program is what a row is about: it gets the room the other columns leave,
+    // enough for "A system program (root)" at 960 x 600, not one letter and an ellipsis.
+    expect(freeColumns(table)).toEqual(["Program"]);
+    expect(freeColumnWidth(table)).toBeGreaterThanOrEqual(12 * 16);
   });
 
   it("counts the listeners with an entry to review, and one is marked as reviewed where it is listed", async () => {

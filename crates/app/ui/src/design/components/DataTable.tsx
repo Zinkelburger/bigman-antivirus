@@ -150,15 +150,16 @@ export function DataTable<T>({
                     key={header.id}
                     scope="col"
                     aria-sort={sorted === "asc" ? "ascending" : sorted === "desc" ? "descending" : undefined}
-                    className={`h-8 px-3 text-small font-semibold text-ink-muted ${right ? "text-right" : "text-left"}`}
+                    // A header narrower than its words is cut at its own edge, never drawn over the next one.
+                    className={`h-8 truncate px-3 text-small font-semibold text-ink-muted ${right ? "text-right" : "text-left"}`}
                   >
                     {header.column.getCanSort() ? (
                       <button
                         type="button"
                         onClick={header.column.getToggleSortingHandler()}
-                        className={`inline-flex cursor-pointer items-center gap-1 hover:text-ink ${right ? "flex-row-reverse" : ""}`}
+                        className={`inline-flex max-w-full cursor-pointer items-center gap-1 hover:text-ink ${right ? "flex-row-reverse" : ""}`}
                       >
-                        {flexRender(header.column.columnDef.header, header.getContext())}
+                        <span className="truncate">{flexRender(header.column.columnDef.header, header.getContext())}</span>
                         {sorted === "asc" && <ArrowUp aria-hidden size={12} />}
                         {sorted === "desc" && <ArrowDown aria-hidden size={12} />}
                       </button>
