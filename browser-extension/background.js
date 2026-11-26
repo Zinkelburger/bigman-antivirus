@@ -57,7 +57,8 @@ chrome.runtime.onMessage.addListener((request, sender, respond) => {
         const hosts = list => (Array.isArray(list) ? list : []).filter(h => typeof h === 'string').slice(0, 20).map(h => h.slice(0, 253));
         let from = null;
         try { if (['https:', 'http:'].includes(new URL(sender.url).protocol)) from = sender.url; } catch { /* no way back */ }
-        const record = request.notAd ? { notAd: true, created: Date.now() } : { shown: hosts(request.shown), via: hosts(request.via), from, created: Date.now() };
+        // A link whose text named a site its address did not show is checked the same way, with its own warning.
+        const record = request.notAd ? { notAd: true, created: Date.now() } : { shown: hosts(request.shown), via: hosts(request.via), from, created: Date.now(), ...(request.kind === 'link' ? { kind: 'link' } : {}) };
         adClick(sender.tab.id, record, !!request.newTab).catch(() => {});
         return false;
     }

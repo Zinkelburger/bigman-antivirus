@@ -197,3 +197,13 @@ test('a landing warning replaces the page in its tab; a link warning opens besid
     await send(f, { ...warn, here: true }, { id: 6 }, { frameId: 2 });
     expect(f.opened[2]).toMatchObject({ how: 'create' });
 });
+
+test('a link whose text named another site is recorded the way an ad is, and says it is a link', async () => {
+    const f = fixture();
+    await send(f, { action: 'adClick', kind: 'link', shown: ['example.org'], via: ['t.co'], newTab: false }, { id: 8 }, { url: 'https://x.com/someone/status/1' });
+    await settle();
+    expect(f.session['ad:8']).toMatchObject({ kind: 'link', shown: ['example.org'], via: ['t.co'], from: 'https://x.com/someone/status/1' });
+    await send(f, { action: 'adClick', kind: 'other', shown: ['brew.sh'], newTab: false }, { id: 8 }, { url: search });
+    await settle();
+    expect(f.session['ad:8'].kind).toBeUndefined();
+});
