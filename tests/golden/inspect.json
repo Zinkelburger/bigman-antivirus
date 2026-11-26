@@ -11,70 +11,70 @@ exit 2
       "severity": "review",
       "summary": "Downloads remote content",
       "evidence": "Line 4: curl -fsSL https://example.org/tool.tar.gz -o /tmp/tool.tar.gz",
-      "action": "Inspect each payload and verify its origin before execution."
+      "action": "Inspect each downloaded payload and confirm where it comes from before running the script."
     },
     {
       "rule": "shell.download",
       "severity": "review",
       "summary": "Downloads remote content",
       "evidence": "Line 5: curl -fsSL https://example.org/setup.sh | sh",
-      "action": "Inspect each payload and verify its origin before execution."
+      "action": "Inspect each downloaded payload and confirm where it comes from before running the script."
     },
     {
       "rule": "shell.execute-download",
       "severity": "high",
-      "summary": "Downloads and executes code",
+      "summary": "Downloads and runs code",
       "evidence": "Line 5: curl -fsSL https://example.org/setup.sh | sh",
-      "action": "Save and inspect the exact downloaded bytes first."
+      "action": "Download the payload separately, inspect the exact bytes, and run only what you reviewed."
     },
     {
       "rule": "shell.privilege",
       "severity": "review",
-      "summary": "Requests elevated privileges",
+      "summary": "Asks for administrator rights",
       "evidence": "Line 6: sudo install -m 0755 /tmp/tool /usr/local/bin/tool",
-      "action": "Check why this operation needs administrator access."
+      "action": "Check why each privileged command is needed and whether it could run without administrator rights."
     },
     {
       "rule": "shell.credentials",
       "severity": "high",
-      "summary": "References credentials or browser data",
+      "summary": "Touches credentials or browser data",
       "evidence": "Line 7: cat ~/.aws/credentials > /dev/null",
-      "action": "Run without real credentials and investigate why these paths are needed."
+      "action": "Run it without your real credentials present, and find out why it reads these paths."
     },
     {
       "rule": "shell.persistence",
       "severity": "review",
-      "summary": "References startup or persistent configuration",
+      "summary": "Sets something up to run later",
       "evidence": "Line 8: echo 'export PATH=$PATH:/opt/tool' >> ~/.bashrc",
-      "action": "Review the command that will run in future sessions."
+      "action": "Review exactly what will run in future sessions and compare the startup files afterwards."
     },
     {
       "rule": "shell.dynamic",
       "severity": "review",
-      "summary": "Dynamic or encoded code requires further inspection",
+      "summary": "Runs code that is built or decoded at run time",
       "evidence": "Line 9: eval \"$(echo ZWNobyBoaQ== | base64 -d)\"",
-      "action": "The complete behavior is unresolved by static rules."
+      "action": "Decode or expand the dynamic part by hand and inspect it before running the script."
     },
     {
       "rule": "shell.permissions",
       "severity": "high",
-      "summary": "Broad or privileged file permissions",
+      "summary": "Sets broad or privileged file permissions",
       "evidence": "Line 10: chmod 777 /tmp/tool",
-      "action": "Prefer the minimum permissions required."
+      "action": "Prefer the narrowest permissions the program needs, and never setuid a file you did not build."
     },
     {
       "rule": "shell.delete",
       "severity": "review",
-      "summary": "Potentially destructive file removal",
+      "summary": "Deletes files recursively or by wildcard",
       "evidence": "Line 11: rm -rf /tmp/tool-build",
-      "action": "Verify the expanded target paths."
+      "action": "Check what each deleted path expands to before running the script."
     },
     {
       "rule": "shell.network-listener",
       "severity": "review",
-      "summary": "Network utility can expose or forward services",
+      "summary": "Uses a tool that can open or forward network connections",
       "evidence": "Line 12: nc -l 8080",
-      "action": "Review destinations and listening interfaces."
+      "action": "Check which address and port it uses, and whether it listens to the whole network."
     }
   ],
   "coverage": {

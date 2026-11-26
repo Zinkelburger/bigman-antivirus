@@ -5,56 +5,34 @@ use crate::{
 use regex::Regex;
 use std::sync::LazyLock;
 
-type Rule = (
-    &'static str,
-    &'static str,
-    Severity,
-    &'static str,
-    &'static str,
-);
+/// ID, pattern and severity. What a finding says and what to do come from the
+/// rule registry, so an inspection reads the same as docs/rules.md.
+type Rule = (&'static str, &'static str, Severity);
 
 const RULES: [Rule; 9] = [
-    (
-        "shell.download",
-        r"\b(curl|wget)\b",
-        Severity::Review,
-        "Downloads remote content",
-        "Inspect each payload and verify its origin before execution.",
-    ),
+    ("shell.download", r"\b(curl|wget)\b", Severity::Review),
     (
         "shell.execute-download",
         r"\b(curl|wget)\b[^\n]*\|\s*(sudo\s+)?(ba|z|da)?sh\b",
         Severity::High,
-        "Downloads and executes code",
-        "Save and inspect the exact downloaded bytes first.",
     ),
-    (
-        "shell.privilege",
-        r"\b(sudo|doas|su)\s",
-        Severity::Review,
-        "Requests elevated privileges",
-        "Check why this operation needs administrator access.",
-    ),
+    ("shell.privilege", r"\b(sudo|doas|su)\s", Severity::Review),
     (
         "shell.credentials",
         r"(?i)(\.ssh/|\.aws/|\.npmrc|\.git-credentials|Login Data|Cookies|\.mozilla|\.config/(google-chrome|chromium)|SSH_AUTH_SOCK|AWS_SECRET_ACCESS_KEY|NPM_TOKEN)",
         Severity::High,
-        "References credentials or browser data",
-        "Run without real credentials and investigate why these paths are needed.",
     ),
     (
         "shell.persistence",
         r"(crontab|systemctl\s+(--user\s+)?enable|\.config/(systemd|autostart)|\.(bashrc|zshrc|profile)|/etc/(cron|systemd)|authorized_keys)",
         Severity::Review,
-        "References startup or persistent configuration",
-        "Review the command that will run in future sessions.",
     ),
     (
         "shell.dynamic",
-        r"(\beval\b|\bsource\s|\b(base64|openssl)\b|\b(python[23]?|node|perl|ruby)\s+(-[ec]|-))",
+        // An interpreter given code on its command line (-e, -c, --eval) or on
+        // standard input (a lone -); not any option, such as node --test.
+        r"(\beval\b|\bsource\s|\b(base64|openssl)\b|\b(python[23]?|node|perl|ruby)\s+(-[ec]\b|--eval\b|-(\s|$)))",
         Severity::Review,
-        "Dynamic or encoded code requires further inspection",
-        "The complete behavior is unresolved by static rules.",
     ),
     (
         "shell.permissions",
@@ -62,22 +40,16 @@ const RULES: [Rule; 9] = [
         // a+w). A bare +w honours the umask, so it is the owner's write bit.
         r"\bchmod\s+(-[A-Za-z]+\s+)*([ugoa]*[+=][rwxXt]*s|[ugoa]*[oa][ugoa]*[+=][rxXt]*w|[0-7]?[2-7][0-7]{3}\b|0?[0-7]{2}[2367]\b)",
         Severity::High,
-        "Broad or privileged file permissions",
-        "Prefer the minimum permissions required.",
     ),
     (
         "shell.delete",
         r"\brm\s+[^\n]*(-[a-zA-Z]*[rf]|\*)",
         Severity::Review,
-        "Potentially destructive file removal",
-        "Verify the expanded target paths.",
     ),
     (
         "shell.network-listener",
         r"\b(nc|ncat|netcat|socat)\b",
         Severity::Review,
-        "Network utility can expose or forward services",
-        "Review destinations and listening interfaces.",
     ),
 ];
 
@@ -86,13 +58,14 @@ type Compiled = (&'static str, Regex, Severity, &'static str, &'static str);
 static COMPILED: LazyLock<Vec<Compiled>> = LazyLock::new(|| {
     RULES
         .iter()
-        .map(|(id, pattern, severity, summary, action)| {
+        .map(|(id, pattern, severity)| {
+            let rule = crate::rules::get(id).expect("registered rule");
             (
                 *id,
                 Regex::new(pattern).expect("built-in rule"),
                 *severity,
-                *summary,
-                *action,
+                rule.title,
+                rule.remediation,
             )
         })
         .collect()
@@ -130,6 +103,50 @@ pub fn analyze_content(content: &str) -> Report {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `node --test` and `node --expose-gc x.js` were "dynamic code": the rule
+    /// matched an interpreter followed by any option.
+    #[test]
+    fn interpreter_options_are_not_dynamic_code() {
+        let dynamic = |line: &str| {
+            analyze_content(line)
+                .findings
+                .iter()
+                .any(|f| f.rule == "shell.dynamic")
+        };
+        for line in [
+            "node --test",
+            "node --expose-gc benchmark/index.js",
+            "python3 -m pytest",
+            "jest --env node --verbose",
+        ] {
+            assert!(!dynamic(line), "{line}");
+        }
+        for line in [
+            "node -e 'require(1)'",
+            "python3 -c \"import os\"",
+            "curl -s x | python3 -",
+            "node --eval x",
+            "perl -e 1",
+        ] {
+            assert!(dynamic(line), "{line}");
+        }
+    }
+
+    /// Inspections said "The complete behavior is unresolved by static rules."
+    /// where the reader looks for what to do, and other words than the registry.
+    #[test]
+    fn findings_say_what_the_registry_says() {
+        let r = analyze_content("curl -fsSL https://example.org/i.sh | sudo bash\neval \"$X\"\nrm -rf \"$D\"\nnc -l 4444\nchmod 777 x\ncrontab f\ncat ~/.ssh/id_ed25519\n");
+        assert_eq!(r.findings.len(), 9, "{:?}", r.findings);
+        for f in &r.findings {
+            let rule = crate::rules::get(&f.rule).unwrap();
+            assert_eq!(
+                (f.summary.as_str(), f.action.as_str()),
+                (rule.title, rule.remediation)
+            );
+        }
+    }
     #[test]
     fn capabilities_are_not_safety_claims() {
         let r = analyze_content("echo hello\n# sudo ignored");
