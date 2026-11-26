@@ -101,14 +101,15 @@ const columns = (now: number): ColumnDef<SkillItem>[] => [
       const s = status(row.original, now);
       return twoLine(s.line, s.detail);
     },
-    meta: { width: "15rem" },
+    // As wide as "since you recognised it 12 days ago"; the name keeps the rest.
+    meta: { width: "14.5rem" },
   },
   {
     id: "runs",
     header: "Runs without asking",
     accessorFn: (i) => i.runs.length,
     cell: ({ row }) => (row.original.runs.length ? String(row.original.runs.length) : "None"),
-    meta: { width: "10rem", align: "right" },
+    meta: { width: "9.5rem", align: "right" },
   },
   {
     id: "findings",
@@ -126,7 +127,7 @@ const columns = (now: number): ColumnDef<SkillItem>[] => [
         </span>
       );
     },
-    meta: { width: "11rem", align: "right" },
+    meta: { width: "10rem", align: "right" },
   },
 ];
 

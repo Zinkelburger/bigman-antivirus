@@ -1,9 +1,17 @@
 import { screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { renderWithDaemon } from "@/test-utils";
+import { freeColumns, freeColumnWidth, renderWithDaemon } from "@/test-utils";
 import { InspectPage } from "./InspectPage";
 
 describe("Inspect", () => {
+  it("keeps room for what was inspected at the minimum window", async () => {
+    renderWithDaemon(<InspectPage />);
+    const table = await screen.findByRole("grid", { name: "Recent inspections" });
+    // Room for "/h…" and a file name such as install-tool.sh in the mono face, about 19ch.
+    expect(freeColumns(table)).toEqual(["Of"]);
+    expect(freeColumnWidth(table)).toBeGreaterThanOrEqual(11 * 16);
+  });
+
   it("inspects an installer, highlights matched lines and previews a rehearsal", async () => {
     const { user } = renderWithDaemon(<InspectPage />);
     await user.type(await screen.findByLabelText("File, folder or HTTPS URL"), "/home/sam/Downloads/install-tool.sh");

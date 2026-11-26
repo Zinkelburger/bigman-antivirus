@@ -28,8 +28,9 @@ import { AuditsView } from "./AuditsView";
 const KINDS = new Set(["Installer inspection", "Restricted installer rehearsal", "Package script inventory", "Project inspection", "Repository check", "Lockfile check", "Archive check", "Launcher check", "Package file", "Package archive", "PKGBUILD check", "AppImage check", "Skill check", "PDF triage", "YARA-X scan", "osv integration", "lynis integration", "osquery integration"]);
 
 const columns = (now: number): ColumnDef<Report>[] => [
-  { id: "when", header: "When", accessorFn: (r) => r.created, cell: ({ row }) => ago(row.original.created, now), meta: { width: "9rem" } },
-  { id: "kind", header: "Inspection", accessorFn: (r) => reportName(r), meta: { width: "12rem" } },
+  // As wide as "12 minutes ago" and most inspection names, so what was inspected keeps the rest.
+  { id: "when", header: "When", accessorFn: (r) => r.created, cell: ({ row }) => ago(row.original.created, now), meta: { width: "8rem" } },
+  { id: "kind", header: "Inspection", accessorFn: (r) => reportName(r), meta: { width: "11rem" } },
   { accessorKey: "subject", header: "Of", cell: ({ row }) => <PathText path={row.original.subject} className="text-small" /> },
   {
     id: "result",

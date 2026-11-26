@@ -1,6 +1,6 @@
 import { screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { renderWithDaemon } from "@/test-utils";
+import { freeColumns, freeColumnWidth, renderWithDaemon } from "@/test-utils";
 import { ProtectPage } from "./ProtectPage";
 import { useShell } from "@/shell/store";
 
@@ -235,6 +235,15 @@ describe("Protect updates", () => {
 });
 
 describe("Protect AI skills", () => {
+  it("keeps room for each skill's name at the minimum window", async () => {
+    useShell.setState({ protectView: "skills" });
+    renderWithDaemon(<ProtectPage />);
+    const table = await screen.findByRole("grid", { name: "Skills and plugins" });
+    // The name and where it is installed ("Plugin · Claude Code") are what a row is about.
+    expect(freeColumns(table)).toEqual(["Name"]);
+    expect(freeColumnWidth(table)).toBeGreaterThanOrEqual(11 * 16);
+  });
+
   it("lists skills and plugins, opens one with what it runs, and records the version read as recognised", async () => {
     useShell.setState({ protectView: "skills" });
     const { user } = renderWithDaemon(<ProtectPage />);
