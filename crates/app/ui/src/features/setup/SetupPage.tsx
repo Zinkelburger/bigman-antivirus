@@ -488,8 +488,15 @@ function Readiness({ down }: { down: boolean }) {
   const ready = required.filter((i) => i.done);
   const go = { openProtect: (view: "startup" | "canaries") => openProtect(view) };
   const count = left.length + (background.done === false ? 1 : 0);
+  // Named by what is true now: an item left to set up says what is missing, as the others do.
+  const backgroundTitle =
+    background.done === true
+      ? "Background checks are running"
+      : background.done === false
+        ? "Background checks are not running"
+        : "Checking whether background checks are running";
   const backgroundItem = (folded: boolean) => (
-    <Item key="background" title="Background checks are running" done={background.done} folded={folded}>
+    <Item key="background" title={backgroundTitle} done={background.done} folded={folded}>
       <p className="m-0 max-w-[56ch] text-ink-muted">
         {health.data
           ? `bigmand ${health.data.version} runs as you and keeps its data in ${health.data.state_dir}. It keeps running after you close this window, until you log out${r?.services ? "; it also starts when you log in" : ""}.`

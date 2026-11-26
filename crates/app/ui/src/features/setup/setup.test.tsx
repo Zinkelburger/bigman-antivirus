@@ -32,6 +32,14 @@ describe("Setup views", () => {
     await user.click(screen.getByRole("tab", { name: "What leaves this computer" }));
     expect(await screen.findByRole("heading", { name: "Sending records to a log collector", level: 2 })).toBeInTheDocument();
   });
+
+  it("names background checks by what is missing when they are not running, as every item left to set up is", async () => {
+    setup("readiness", "disconnected");
+    expect(await screen.findByText("Background checks are not running, so nothing else can be checked yet.")).toBeInTheDocument();
+    const left = screen.getByRole("region", { name: "Left to set up" });
+    expect(within(left).getByRole("heading", { level: 3 })).toHaveTextContent("Background checks are not running (not done)");
+    expect(screen.queryByRole("heading", { name: /^Background checks are running/ })).not.toBeInTheDocument();
+  });
 });
 
 describe("Setup", () => {
