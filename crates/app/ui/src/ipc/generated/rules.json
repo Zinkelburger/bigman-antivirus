@@ -13,7 +13,7 @@
     "id": "shell.execute-download",
     "severity": "high",
     "title": "Downloads and runs code",
-    "explanation": "The script pipes downloaded content straight into a shell, so whatever the server sends at that moment runs on your machine.",
+    "explanation": "The script hands downloaded content straight to a shell to run (through a pipe, <(...), sh -c \"$(...)\" or eval), so whatever the server sends at that moment runs on your machine.",
     "remediation": "Download the payload separately, inspect the exact bytes, and run only what you reviewed.",
     "threats": [
       "DP-18",
@@ -24,7 +24,7 @@
     "id": "shell.privilege",
     "severity": "review",
     "title": "Asks for administrator rights",
-    "explanation": "The script runs commands with sudo, doas or su. Those commands can change anything on the system.",
+    "explanation": "The script runs commands with sudo, doas, su, pkexec or run0. Those commands can change anything on the system.",
     "remediation": "Check why each privileged command is needed and whether it could run without administrator rights.",
     "threats": [
       "DP-18"

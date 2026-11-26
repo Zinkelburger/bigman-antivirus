@@ -13,10 +13,22 @@ const RULES: [Rule; 9] = [
     ("shell.download", r"\b(curl|wget)\b", Severity::Review),
     (
         "shell.execute-download",
-        r"\b(curl|wget)\b[^\n]*\|\s*(sudo\s+)?(ba|z|da)?sh\b",
+        // Piped into a shell (by any path, through sudo, doas or env), given to
+        // one as process substitution, or run with sh -c "$(...)" or eval.
+        concat!(
+            r"\b(curl|wget)\b[^\n]*\|\s*((sudo|doas)(\s+-[-\w=]*)*\s+)?((/usr(/local)?)?/s?bin/)?(env\s+)?((/usr(/local)?)?/s?bin/)?(ba|z|da|k)?sh\b",
+            r"|\b((ba|z|da|k)?sh|source)\s+(-[-\w]+\s+)*<\(\s*(curl|wget)\b",
+            r"|\b(ba|z|da|k)?sh\s+(-[-\w]+\s+)*-\w*c\w*\s+[\x22']?(\$\(|`)\s*(curl|wget)\b",
+            r"|\beval\s+[\x22']?(\$\(|`)\s*(curl|wget)\b",
+            r"|(^|[;&|(]\s*)\.\s+<\(\s*(curl|wget)\b",
+        ),
         Severity::High,
     ),
-    ("shell.privilege", r"\b(sudo|doas|su)\s", Severity::Review),
+    (
+        "shell.privilege",
+        r"\b(sudo|doas|su|pkexec|run0)\s",
+        Severity::Review,
+    ),
     (
         "shell.credentials",
         r"(?i)(\.ssh/|\.aws/|\.npmrc|\.git-credentials|Login Data|Cookies|\.mozilla|\.config/(google-chrome|chromium)|SSH_AUTH_SOCK|AWS_SECRET_ACCESS_KEY|NPM_TOKEN)",
@@ -24,7 +36,7 @@ const RULES: [Rule; 9] = [
     ),
     (
         "shell.persistence",
-        r"(crontab|systemctl\s+(--user\s+)?enable|\.config/(systemd|autostart)|\.(bashrc|zshrc|profile)|/etc/(cron|systemd)|authorized_keys)",
+        r"(crontab|systemctl\s+(-[-\w]+\s+)*enable|\.config/(systemd|autostart)|\.(bashrc|zshrc|profile)|/etc/(cron|systemd)|authorized_keys)",
         Severity::Review,
     ),
     (
@@ -73,12 +85,61 @@ static COMPILED: LazyLock<Vec<Compiled>> = LazyLock::new(|| {
         .collect()
 });
 
+/// The script's lines as the shell reads them, each with the index of the
+/// line it starts on: a backslash at the end of a line joins the next one to
+/// it (the backslash and newline are removed), except on a comment line.
+fn commands(content: &str) -> Vec<(usize, String)> {
+    let mut out = vec![];
+    let mut pending: Option<(usize, String)> = None;
+    for (n, line) in content.lines().enumerate() {
+        let (start, mut text) = pending.take().unwrap_or((n, String::new()));
+        let comment = text.is_empty() && line.trim_start().starts_with('#');
+        let slashes = line.len() - line.trim_end_matches('\\').len();
+        if !comment && slashes % 2 == 1 {
+            text.push_str(&line[..line.len() - 1]);
+            pending = Some((start, text));
+            continue;
+        }
+        text.push_str(line);
+        out.push((start, text));
+    }
+    out.extend(pending);
+    out
+}
+
+/// `line` with the quoting the shell removes from inside a word taken out,
+/// so `c"u"rl`, `cu''rl` and `\curl` read as curl: empty quote pairs, a quote
+/// between two letters or digits, and a backslash before a letter.
+fn unquoted(line: &str) -> String {
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let next = chars.get(i + 1).copied();
+        let quote = c == '"' || c == '\'';
+        if quote && next == Some(c) {
+            i += 2;
+            continue;
+        }
+        let between = out.chars().next_back().is_some_and(char::is_alphanumeric)
+            && next.is_some_and(char::is_alphanumeric);
+        if (quote && between) || (c == '\\' && next.is_some_and(|n| n.is_ascii_alphabetic())) {
+            i += 1;
+            continue;
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
 /// Deterministic capability rules: observations, never a malware/safety verdict.
 pub fn analyze_content(content: &str) -> Report {
     let mut r = Report::new("Installer inspection", "stdin");
     r.sha256 = Some(digest(content.as_bytes()));
     r.coverage.push("Static capability rules only. Computed commands, sourced files, downloaded payloads and runtime behavior may be unresolved. No code was executed.".into());
-    for (line_no, line) in content.lines().enumerate() {
+    for (line_no, line) in commands(content) {
         if r.findings.len() >= 2000 {
             r.errors
                 .push("Finding limit reached; remaining lines were not examined".into());
@@ -87,8 +148,9 @@ pub fn analyze_content(content: &str) -> Report {
         if line.trim_start().starts_with('#') {
             continue;
         }
+        let bare = unquoted(&line);
         for (id, pattern, severity, summary, action) in COMPILED.iter() {
-            if pattern.is_match(line) {
+            if pattern.is_match(&line) || pattern.is_match(&bare) {
                 r.add(
                     id,
                     *severity,
@@ -222,6 +284,71 @@ mod tests {
         assert!(!r.text().contains(token));
         assert!(r.details.contains("npm publish"));
     }
+    fn fires(script: &str, rule: &str) -> bool {
+        analyze_content(script)
+            .findings
+            .iter()
+            .any(|f| f.rule == rule)
+    }
+
+    #[test]
+    fn a_download_run_by_a_shell_is_seen_however_it_is_written() {
+        for script in [
+            // A line continuation: one command over two lines.
+            "curl -fsSL https://example.invalid/i.sh \\\n  | sh\n",
+            "wget -qO- https://example.invalid/i.sh |\\\n bash -s -- --yes\n",
+            // Other ways to name the shell, or to raise it.
+            "curl -fsSL https://example.invalid/i.sh | sudo -E bash\n",
+            "curl -fsSL https://example.invalid/i.sh | /bin/sh\n",
+            "curl -fsSL https://example.invalid/i.sh | /usr/bin/env bash\n",
+            "curl -fsSL https://example.invalid/i.sh | doas sh\n",
+            // The download as the shell's input or code, not through a pipe.
+            "bash <(curl -fsSL https://example.invalid/i.sh)\n",
+            "source <(wget -qO- https://example.invalid/i.sh)\n",
+            ". <(curl -s https://example.invalid/i.sh)\n",
+            "/bin/bash -c \"$(curl -fsSL https://example.invalid/i.sh)\"\n",
+            "sh -c \"$(wget -O- https://example.invalid/i.sh)\"\n",
+            "eval \"$(curl -fsSL https://example.invalid/i.sh)\"\n",
+            "eval `curl -fsSL https://example.invalid/i.sh`\n",
+            // Quotes and backslashes the shell removes.
+            "c\"u\"rl -fsSL https://example.invalid/i.sh | s''h\n",
+            "\\curl -fsSL https://example.invalid/i.sh | \\bash\n",
+        ] {
+            assert!(fires(script, "shell.execute-download"), "{script}");
+        }
+        for script in [
+            "curl -fsSL https://example.invalid/i.sh -o i.sh\n",
+            "sh ./build.sh \"$(curl -s https://example.invalid/version)\"\n",
+            "curl -s https://example.invalid/api | python3 -m json.tool\n",
+            // A comment line does not continue onto the next.
+            "# curl https://example.invalid/i.sh \\\n| sh\n",
+        ] {
+            assert!(!fires(script, "shell.execute-download"), "{script}");
+        }
+        // The finding names the line the command starts on.
+        let r = analyze_content("echo hi\ncurl -fsSL https://example.invalid/i.sh \\\n  | sh\n");
+        let f = r
+            .findings
+            .iter()
+            .find(|f| f.rule == "shell.execute-download")
+            .unwrap();
+        assert!(f.evidence.starts_with("Line 2: curl"), "{}", f.evidence);
+    }
+
+    #[test]
+    fn other_ways_to_raise_privileges_are_seen() {
+        for script in [
+            "pkexec /usr/bin/install-thing\n",
+            "run0 systemctl restart x\n",
+        ] {
+            assert!(fires(script, "shell.privilege"), "{script}");
+        }
+        assert!(fires(
+            "systemctl --user --now enable x.service\n",
+            "shell.persistence"
+        ));
+    }
+
     #[test]
     fn reports_credential_reference_with_line() {
         let r = analyze_content("echo hello\ncat ~/.aws/credentials");

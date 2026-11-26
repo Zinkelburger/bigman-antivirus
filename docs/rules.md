@@ -204,7 +204,7 @@ What you can do: Inspect each downloaded payload and confirm where it comes from
 
 **Downloads and runs code** (High)
 
-The script pipes downloaded content straight into a shell, so whatever the server sends at that moment runs on your machine.
+The script hands downloaded content straight to a shell to run (through a pipe, <(...), sh -c "$(...)" or eval), so whatever the server sends at that moment runs on your machine.
 
 What you can do: Download the payload separately, inspect the exact bytes, and run only what you reviewed.
 
@@ -212,7 +212,7 @@ What you can do: Download the payload separately, inspect the exact bytes, and r
 
 **Asks for administrator rights** (Review)
 
-The script runs commands with sudo, doas or su. Those commands can change anything on the system.
+The script runs commands with sudo, doas, su, pkexec or run0. Those commands can change anything on the system.
 
 What you can do: Check why each privileged command is needed and whether it could run without administrator rights.
 
