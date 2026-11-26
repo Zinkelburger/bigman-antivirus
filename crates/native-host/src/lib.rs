@@ -96,17 +96,21 @@ pub fn handle(store: &Store, req: Request, stop: &Cancel) -> Result<Response> {
         }
     };
     Ok(Response {
-        status: if !report.errors.is_empty() {
-            "INCOMPLETE"
-        } else if !report.findings.is_empty() {
-            "FINDINGS"
-        } else {
-            "NO_FINDINGS"
-        }
-        .into(),
+        status: status_of(&report).into(),
         reason: report.status().into(),
         report: Some(report),
     })
+}
+/// The extension's word for a report's result: the same three results as
+/// `Report::status`, which the reason gives in words.
+fn status_of(report: &Report) -> &'static str {
+    if report.is_incomplete() {
+        "INCOMPLETE"
+    } else if report.status() == "Findings to review" {
+        "FINDINGS"
+    } else {
+        "NO_FINDINGS"
+    }
 }
 pub fn host(store: &Store, stop: &Cancel) -> Result<()> {
     let response = match read_frame(&mut std::io::stdin()).and_then(|r| handle(store, r, stop)) {
@@ -164,6 +168,30 @@ mod tests {
                 .unwrap();
             assert!(e.to_string().contains("repository address"), "{url}: {e}");
         }
+    }
+    #[test]
+    fn status_says_what_the_report_says() {
+        use bigman_core::model::{Severity, SkipReason};
+        let mut r = Report::new("Inspection", "fixture");
+        assert_eq!(
+            (status_of(&r), r.status()),
+            ("NO_FINDINGS", "No findings from these checks")
+        );
+        // An Info note is not something to review, as for the CLI's exit code.
+        r.add("tool.missing", Severity::Info, "A note", "", "");
+        assert_eq!(
+            (status_of(&r), r.status()),
+            ("NO_FINDINGS", "No findings from these checks")
+        );
+        r.add("shell.privilege", Severity::Review, "A finding", "", "");
+        assert_eq!(
+            (status_of(&r), r.status()),
+            ("FINDINGS", "Findings to review")
+        );
+        // Skipped coverage makes the result incomplete, with or without errors.
+        r.coverage
+            .skip("ShellCheck", SkipReason::ToolMissing, "not installed");
+        assert_eq!((status_of(&r), r.status()), ("INCOMPLETE", "Incomplete"));
     }
     #[test]
     fn unknown_fields_rejected() {
