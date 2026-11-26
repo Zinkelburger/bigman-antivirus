@@ -204,7 +204,7 @@ What you can do: Inspect each downloaded payload and confirm where it comes from
 
 **Downloads and runs code** (High)
 
-The script hands downloaded content straight to a shell to run (through a pipe, <(...), sh -c "$(...)" or eval), so whatever the server sends at that moment runs on your machine.
+The script hands downloaded content straight to a shell to run (through a pipe, <(...), sh -c "$(...)" or eval), or saves it with curl or wget and then runs that file, so whatever the server sends at that moment runs on your machine.
 
 What you can do: Download the payload separately, inspect the exact bytes, and run only what you reviewed.
 
@@ -244,7 +244,7 @@ What you can do: Decode or expand the dynamic part by hand and inspect it before
 
 **Sets broad or privileged file permissions** (High)
 
-The script makes files world-writable or setuid. Either can let other programs or users gain access they should not have.
+The script makes files world-writable or setuid, with chmod or install -m. Either can let other programs or users gain access they should not have.
 
 What you can do: Prefer the narrowest permissions the program needs, and never setuid a file you did not build.
 

@@ -13,7 +13,7 @@
     "id": "shell.execute-download",
     "severity": "high",
     "title": "Downloads and runs code",
-    "explanation": "The script hands downloaded content straight to a shell to run (through a pipe, <(...), sh -c \"$(...)\" or eval), so whatever the server sends at that moment runs on your machine.",
+    "explanation": "The script hands downloaded content straight to a shell to run (through a pipe, <(...), sh -c \"$(...)\" or eval), or saves it with curl or wget and then runs that file, so whatever the server sends at that moment runs on your machine.",
     "remediation": "Download the payload separately, inspect the exact bytes, and run only what you reviewed.",
     "threats": [
       "DP-18",
@@ -72,7 +72,7 @@
     "id": "shell.permissions",
     "severity": "high",
     "title": "Sets broad or privileged file permissions",
-    "explanation": "The script makes files world-writable or setuid. Either can let other programs or users gain access they should not have.",
+    "explanation": "The script makes files world-writable or setuid, with chmod or install -m. Either can let other programs or users gain access they should not have.",
     "remediation": "Prefer the narrowest permissions the program needs, and never setuid a file you did not build.",
     "threats": [
       "HI-17"

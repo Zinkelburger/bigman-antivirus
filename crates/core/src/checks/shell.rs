@@ -52,7 +52,8 @@ const RULES: [Rule; 9] = [
         "shell.permissions",
         // setuid or setgid (u+s, 4755, 2755) or world-writable (777, 666, o+w,
         // a+w). A bare +w honours the umask, so it is the owner's write bit.
-        r"\bchmod\s+(-[A-Za-z]+\s+)*([ugoa]*[+=][rwxXt]*s|[ugoa]*[oa][ugoa]*[+=][rxXt]*w|[0-7]?[2-7][0-7]{3}\b|0?[0-7]{2}[2367]\b)",
+        // Set by chmod, or by install's -m (--mode) after any other options.
+        r"(\bchmod\s+(-[A-Za-z]+\s+)*|\binstall\s+([^\n;&|]*\s)?(-[A-Za-z]*m\s*|--mode[=\s]\s*))([ugoa]*[+=][rwxXt]*s|[ugoa]*[oa][ugoa]*[+=][rxXt]*w|[0-7]?[2-7][0-7]{3}\b|0?[0-7]{2}[2367]\b)",
         Severity::High,
     ),
     (
@@ -134,11 +135,129 @@ fn unquoted(line: &str) -> String {
     out
 }
 
+/// The simple commands of one line, each as its words without quotes: split
+/// where the shell ends a command (`;`, `&&`, `||`, `|`, `&`, parentheses,
+/// backquotes and `$(`).
+fn simple_commands(line: &str) -> Vec<Vec<String>> {
+    static SPLIT: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"&&|\|\||\$\(|[;|&()`]").expect("valid regex"));
+    SPLIT
+        .split(line)
+        .map(|c| {
+            c.split_whitespace()
+                .map(|w| w.replace(['"', '\''], ""))
+                .filter(|w| !w.is_empty())
+                .collect::<Vec<_>>()
+        })
+        .filter(|c| !c.is_empty())
+        .collect()
+}
+
+/// A file name as the shell would find the same file: without a leading `./`.
+fn same_file(word: &str) -> &str {
+    word.trim_start_matches("./")
+}
+
+/// The last part of a download address's path, which is the file curl -O and
+/// a wget without -O save to.
+fn remote_name(url: &str) -> Option<String> {
+    let rest = url.split_once("://")?.1;
+    let path = rest.split(['?', '#']).next()?;
+    let name = path.split_once('/')?.1.rsplit('/').next()?;
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+/// The files a curl or wget command saves its download to: curl's
+/// -o/--output, or the address's last part with -O/--remote-name; wget's
+/// -O/--output-document, or the address's last part without it. Standard
+/// output (`-`) is not a file.
+fn saved_downloads(command: &[String]) -> Vec<String> {
+    let Some(at) = command
+        .iter()
+        .position(|w| matches!(w.rsplit('/').next(), Some("curl" | "wget")))
+    else {
+        return vec![];
+    };
+    let curl = command[at].ends_with("curl");
+    let (short, long) = if curl {
+        ('o', "--output")
+    } else {
+        ('O', "--output-document")
+    };
+    let mut named = vec![];
+    let mut remote = !curl;
+    let mut url = None;
+    let mut words = command[at + 1..].iter();
+    while let Some(w) = words.next() {
+        if let Some(v) = w.strip_prefix(long) {
+            match v.strip_prefix('=') {
+                Some(v) => named.push(v.to_string()),
+                None if v.is_empty() => named.extend(words.next().cloned()),
+                None => {}
+            }
+        } else if curl && w == "--remote-name" {
+            remote = true;
+        } else if let Some(flags) = w.strip_prefix('-').filter(|f| !f.starts_with('-')) {
+            if let Some(i) = flags.find(short) {
+                let v = &flags[i + 1..];
+                if v.is_empty() {
+                    named.extend(words.next().cloned());
+                } else {
+                    named.push(v.to_string());
+                }
+            } else if curl && flags.contains('O') {
+                remote = true;
+            }
+        } else if w.contains("://") {
+            url = url.or(Some(w));
+        }
+    }
+    named.retain(|n| n != "-");
+    if named.is_empty() && remote {
+        named.extend(url.and_then(|u| remote_name(u)));
+    }
+    named
+}
+
+/// Whether `command` runs one of the `saved` files: given to a shell (by any
+/// path, after sudo or doas) or to `source` or `.`, or run as the program.
+fn runs_saved(command: &[String], saved: &std::collections::HashSet<String>) -> bool {
+    let mut words = command.iter().map(String::as_str).peekable();
+    while let Some(w) = words.peek() {
+        if matches!(*w, "sudo" | "doas" | "exec" | "env") || w.starts_with('-') {
+            words.next();
+        } else {
+            break;
+        }
+    }
+    let Some(program) = words.next() else {
+        return false;
+    };
+    let base = program.rsplit('/').next().unwrap_or(program);
+    let shell = matches!(base, "sh" | "bash" | "zsh" | "dash" | "ksh");
+    if shell || program == "source" || program == "." {
+        for w in words {
+            // Code given on the command line, or read from standard input.
+            if shell && w.starts_with('-') && (w.contains('c') || w == "-s") {
+                return false;
+            }
+            if !w.starts_with('-') {
+                return saved.contains(same_file(w));
+            }
+        }
+        return false;
+    }
+    saved.contains(same_file(program))
+}
+
 /// Deterministic capability rules: observations, never a malware/safety verdict.
 pub fn analyze_content(content: &str) -> Report {
     let mut r = Report::new("Installer inspection", "stdin");
     r.sha256 = Some(digest(content.as_bytes()));
     r.coverage.push("Static capability rules only. Computed commands, sourced files, downloaded payloads and runtime behavior may be unresolved. No code was executed.".into());
+    // Files a download was saved to on an earlier command, by the name the
+    // script uses for them.
+    let mut saved = std::collections::HashSet::new();
     for (line_no, line) in commands(content) {
         if r.findings.len() >= 2000 {
             r.errors
@@ -149,8 +268,16 @@ pub fn analyze_content(content: &str) -> Report {
             continue;
         }
         let bare = unquoted(&line);
+        let mut runs_download = false;
+        for command in simple_commands(&bare) {
+            runs_download |= !saved.is_empty() && runs_saved(&command, &saved);
+            for name in saved_downloads(&command) {
+                saved.insert(same_file(&name).to_string());
+            }
+        }
         for (id, pattern, severity, summary, action) in COMPILED.iter() {
-            if pattern.is_match(&line) || pattern.is_match(&bare) {
+            let saved_then_run = *id == "shell.execute-download" && runs_download;
+            if saved_then_run || pattern.is_match(&line) || pattern.is_match(&bare) {
                 r.add(
                     id,
                     *severity,
@@ -347,6 +474,63 @@ mod tests {
             "systemctl --user --now enable x.service\n",
             "shell.persistence"
         ));
+    }
+
+    #[test]
+    fn install_with_a_broad_mode_is_seen() {
+        // install sets a mode as chmod does; only chmod was read.
+        for script in [
+            "install -m 4755 helper /usr/local/bin/helper\n",
+            "sudo install -o root -g root -m 4755 helper /usr/local/bin/helper\n",
+            "install -Dm4755 helper \"$DESTDIR/usr/bin/helper\"\n",
+            "install --mode=0777 -d /srv/drop\n",
+            "install -m u+s helper /usr/local/bin/helper\n",
+        ] {
+            assert!(fires(script, "shell.permissions"), "{script}");
+        }
+        for script in [
+            "install -m 755 helper /usr/local/bin/helper\n",
+            "install -Dm644 x.desktop \"$DESTDIR/usr/share/applications/x.desktop\"\n",
+            "pip install -r requirements.txt\n",
+            "npm install --save-dev typescript\n",
+        ] {
+            assert!(!fires(script, "shell.permissions"), "{script}");
+        }
+    }
+
+    #[test]
+    fn a_download_saved_and_then_run_by_a_shell_is_seen() {
+        // Saving the download first and running the file is the same as
+        // piping it into a shell; only the pipe was seen.
+        for script in [
+            "curl -fsSL https://example.invalid/i.sh -o i.sh && bash i.sh\n",
+            "curl -fsSLo /tmp/i.sh https://example.invalid/i.sh\nsh /tmp/i.sh --yes\n",
+            "curl --output=\"$TMP/i.sh\" https://example.invalid/i.sh; . \"$TMP/i.sh\"\n",
+            "curl -LO https://example.invalid/dl/install.sh\nchmod +x install.sh\n./install.sh\n",
+            "wget -qO setup.sh https://example.invalid/setup.sh && sudo bash ./setup.sh\n",
+            "wget --output-document=setup.sh https://example.invalid/s\nsource setup.sh\n",
+            "wget https://example.invalid/get/install.sh?v=2\nbash install.sh\n",
+        ] {
+            assert!(fires(script, "shell.execute-download"), "{script}");
+        }
+        for script in [
+            // Saved, then only read or kept.
+            "curl -fsSL https://example.invalid/i.sh -o i.sh\nsha256sum -c i.sh.sha256\n",
+            "wget -O- https://example.invalid/key.asc | gpg --import\nbash build.sh\n",
+            // Another file runs, or the shell is given code, not the file.
+            "curl -o data.json https://example.invalid/api\nbash ./build.sh data.json\n",
+            "curl -o x.sh https://example.invalid/x.sh\nbash -c 'echo x.sh'\n",
+        ] {
+            assert!(!fires(script, "shell.execute-download"), "{script}");
+        }
+        let r = analyze_content("curl -o i.sh https://example.invalid/i.sh\necho ok\nbash i.sh\n");
+        let f: Vec<&str> = r
+            .findings
+            .iter()
+            .filter(|f| f.rule == "shell.execute-download")
+            .map(|f| f.evidence.as_str())
+            .collect();
+        assert_eq!(f, ["Line 3: bash i.sh"]);
     }
 
     #[test]
