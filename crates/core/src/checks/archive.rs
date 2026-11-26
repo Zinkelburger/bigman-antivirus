@@ -618,20 +618,30 @@ fn zip(file: &mut File, want: &Want) -> Result<Listing> {
         let Some(raw) = dir.get(at + 46..name_end) else {
             break;
         };
-        let name = String::from_utf8_lossy(raw).into_owned();
-        // Zip64 sizes and offset follow, in order, for each field saturated above.
+        let mut name = String::from_utf8_lossy(raw).into_owned();
         if let Some(extra) = dir.get(name_end..name_end + extra_len) {
             let mut i = 0;
             while i + 4 <= extra.len() {
                 let id = le16(extra, i).unwrap_or(0);
                 let n = le16(extra, i + 2).unwrap_or(0) as usize;
+                let record = &extra[i + 4..(i + 4 + n).min(extra.len())];
                 if id == 1 {
-                    let mut j = i + 4;
+                    // Zip64 sizes and offset follow, in order, for each field
+                    // saturated above.
+                    let mut j = 0;
                     for field in [&mut size, &mut packed, &mut local] {
                         if *field == 0xffff_ffff {
-                            *field = le64(extra, j).unwrap_or(*field);
+                            *field = le64(record, j).unwrap_or(*field);
                             j += 8;
                         }
+                    }
+                } else if id == 0x7075 && record.first() == Some(&1) {
+                    // Info-ZIP Unicode Path: unzip, libarchive and libzip name
+                    // the file from it when its CRC-32 of the plain name matches.
+                    let mut crc = flate2::Crc::new();
+                    crc.update(raw);
+                    if le32(record, 1) == Some(u64::from(crc.sum())) {
+                        name = String::from_utf8_lossy(&record[5..]).into_owned();
                     }
                 }
                 i += 4 + n;
@@ -767,11 +777,14 @@ const STARTUP: &[&str] = &[
     ".config/environment.d/",
     ".config/plasma-workspace/env/",
     ".config/fish/config.fish",
+    ".config/fish/conf.d/",
     ".local/share/applications/",
+    ".local/share/systemd/user/",
     ".ssh/authorized_keys",
     ".ssh/rc",
     ".ssh/config",
     ".bashrc",
+    ".bash_aliases",
     ".bash_profile",
     ".bash_login",
     ".bash_logout",
@@ -787,10 +800,20 @@ const STARTUP: &[&str] = &[
     "etc/cron.d/",
     "etc/cron.daily/",
     "etc/cron.hourly/",
+    "etc/cron.weekly/",
+    "etc/cron.monthly/",
     "etc/crontab",
     "etc/profile.d/",
     "etc/ld.so.preload",
+    "etc/ld.so.conf.d/",
     "etc/systemd/system/",
+    "etc/systemd/user/",
+    "usr/lib/systemd/system/",
+    "usr/lib/systemd/user/",
+    "lib/systemd/system/",
+    "etc/sudoers.d/",
+    "etc/pam.d/",
+    "etc/udev/rules.d/",
     "etc/xdg/autostart/",
     "var/spool/cron/",
 ];
@@ -839,6 +862,66 @@ fn fnv(mut hash: u64, bytes: &[u8]) -> u64 {
     hash
 }
 
+/// Symlinks already seen, by the FNV-1a hash of their normalised name: the
+/// name and where the link points.
+type Links = std::collections::HashMap<u64, Vec<(String, String)>>;
+
+/// Most links followed on one path, as the kernel allows.
+const MAX_HOPS: usize = 40;
+/// Path parts walked while following links, across one archive.
+const MAX_FOLLOWED: usize = 4_000_000;
+
+/// Whether walking `start` and then `rest` from the archive root leaves it,
+/// with every symlink already seen on the way followed to where it points,
+/// as an extractor that writes through links reaches it. Each link alone may
+/// stay inside (`d/up` to `..` is the root) while the chain leaves
+/// (`d/up/up` to `..`). More than `MAX_HOPS` links on one path counts as
+/// leaving. Each part extends the hash of the folder before it, so a name
+/// costs its length; the folder's name is built only when its hash is a link's.
+/// Every part walked is charged to `budget`; `None` when it runs out.
+fn leaves(links: &Links, start: &[&str], rest: &[&str], budget: &mut usize) -> Option<bool> {
+    if links.is_empty() {
+        return Some(climbs(start.to_vec(), rest.iter().copied()));
+    }
+    let mut todo: std::collections::VecDeque<String> =
+        start.iter().chain(rest).map(|p| p.to_string()).collect();
+    let mut folder: Vec<String> = vec![];
+    let mut hashes: Vec<u64> = vec![];
+    let mut hops = 0;
+    while let Some(part) = todo.pop_front() {
+        *budget = budget.checked_sub(1)?;
+        if part == ".." {
+            if folder.pop().is_none() {
+                return Some(true);
+            }
+            hashes.pop();
+            continue;
+        }
+        let hash = fnv(
+            hashes.last().map_or(FNV_START, |h| fnv(*h, b"/")),
+            part.as_bytes(),
+        );
+        folder.push(part);
+        hashes.push(hash);
+        let Some(target) = links.get(&hash).and_then(|seen| {
+            let name = folder.join("/");
+            seen.iter().find(|(n, _)| *n == name).map(|(_, t)| t)
+        }) else {
+            continue;
+        };
+        hops += 1;
+        if hops > MAX_HOPS || absolute(target) {
+            return Some(true);
+        }
+        folder.pop();
+        hashes.pop();
+        for p in parts(target).collect::<Vec<_>>().into_iter().rev() {
+            todo.push_front(p.to_string());
+        }
+    }
+    Some(false)
+}
+
 pub fn assess(r: &mut Report, listing: &Listing) {
     let mut traversal = Group::default();
     let mut absolute_names = Group::default();
@@ -850,6 +933,10 @@ pub fn assess(r: &mut Report, listing: &Listing) {
     // part at a time, so checking every folder above an entry never rehashes
     // the part already seen.
     let mut escaping_links = std::collections::HashMap::<u64, Vec<String>>::new();
+    // Every symlink already seen, keyed the same way, for following chains.
+    let mut links = Links::new();
+    let mut followed = MAX_FOLLOWED;
+    let mut unfollowed = false;
     let mut expanded: u64 = 0;
     for e in &listing.entries {
         if e.kind == Kind::File {
@@ -868,7 +955,13 @@ pub fn assess(r: &mut Report, listing: &Listing) {
             } else {
                 from.clear();
             }
-            if absolute(&e.target) || climbs(from, parts(&e.target)) {
+            let to: Vec<&str> = parts(&e.target).collect();
+            // Past the budget, each link is judged from its own folder alone.
+            let out = leaves(&links, &from, &to, &mut followed).unwrap_or_else(|| {
+                unfollowed = true;
+                climbs(from.clone(), to.iter().copied())
+            });
+            if absolute(&e.target) || out {
                 let what = if e.kind == Kind::Symlink {
                     "links to"
                 } else {
@@ -880,6 +973,13 @@ pub fn assess(r: &mut Report, listing: &Listing) {
                     .entry(fnv(FNV_START, name.as_bytes()))
                     .or_default()
                     .push(name);
+            }
+            if e.kind == Kind::Symlink {
+                let name = parts(&e.name).collect::<Vec<_>>().join("/");
+                links
+                    .entry(fnv(FNV_START, name.as_bytes()))
+                    .or_default()
+                    .push((name, e.target.clone()));
             }
         }
         // Each folder above the entry, shortest first, looked up rather than
@@ -951,6 +1051,13 @@ pub fn assess(r: &mut Report, listing: &Listing) {
         if !group.0.is_empty() {
             r.add(rule, severity, summary, group.evidence(), action);
         }
+    }
+    if unfollowed {
+        r.coverage.skip(
+            "Links through other links",
+            SkipReason::LimitReached,
+            format!("Links were followed through other links for the first {MAX_FOLLOWED} path parts; later links were judged from their own folder."),
+        );
     }
     let ratio = expanded / listing.compressed.max(1);
     if ratio >= BOMB_RATIO && expanded >= BOMB_SIZE {
@@ -1443,6 +1550,163 @@ pub(crate) mod tests {
         assert_eq!(r.status(), "No findings from these checks");
     }
 
+    /// A one-entry stored zip whose central directory entry carries `extra`.
+    fn zip_with_extra(path: &Path, name: &str, extra: &[u8]) {
+        let mut out = vec![];
+        out.extend_from_slice(b"PK\x03\x04");
+        out.extend_from_slice(&[20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        out.extend_from_slice(&1u32.to_le_bytes());
+        out.extend_from_slice(&1u32.to_le_bytes());
+        out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(name.as_bytes());
+        out.push(b'x');
+        let at = out.len() as u32;
+        let mut central = vec![];
+        central.extend_from_slice(b"PK\x01\x02");
+        central.extend_from_slice(&[20, 3, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        central.extend_from_slice(&1u32.to_le_bytes());
+        central.extend_from_slice(&1u32.to_le_bytes());
+        central.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        central.extend_from_slice(&(extra.len() as u16).to_le_bytes());
+        central.extend_from_slice(&[0; 6]);
+        central.extend_from_slice(&(0o100644u32 << 16).to_le_bytes());
+        central.extend_from_slice(&0u32.to_le_bytes());
+        central.extend_from_slice(name.as_bytes());
+        central.extend_from_slice(extra);
+        out.extend_from_slice(&central);
+        out.extend_from_slice(b"PK\x05\x06\0\0\0\0\x01\0\x01\0");
+        out.extend_from_slice(&(central.len() as u32).to_le_bytes());
+        out.extend_from_slice(&at.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        std::fs::write(path, out).unwrap();
+    }
+
+    /// An Info-ZIP Unicode Path extra field naming `unicode` for `name`.
+    fn unicode_path(name: &str, unicode: &str, crc: Option<u32>) -> Vec<u8> {
+        let mut c = flate2::Crc::new();
+        c.update(name.as_bytes());
+        let mut extra = 0x7075u16.to_le_bytes().to_vec();
+        extra.extend_from_slice(&((5 + unicode.len()) as u16).to_le_bytes());
+        extra.push(1);
+        extra.extend_from_slice(&crc.unwrap_or(c.sum()).to_le_bytes());
+        extra.extend_from_slice(unicode.as_bytes());
+        extra
+    }
+
+    #[test]
+    fn a_zip_entry_is_judged_by_the_unicode_name_extractors_use() {
+        // unzip, libarchive (bsdtar, file managers) and libzip name the file
+        // from the Info-ZIP Unicode Path field when its checksum of the plain
+        // name matches; the listing judged the plain name only.
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("notes.zip");
+        zip_with_extra(
+            &path,
+            "notes.txt",
+            &unicode_path("notes.txt", "../../.bashrc", None),
+        );
+        let (r, l) = check(&path, &runner::cancel()).unwrap();
+        assert_eq!(l.entries[0].name, "../../.bashrc");
+        assert_eq!(
+            rules(&r),
+            ["archive.path-traversal", "archive.startup-path"]
+        );
+        // A field whose checksum does not match is ignored by extractors too.
+        zip_with_extra(
+            &path,
+            "notes.txt",
+            &unicode_path("notes.txt", "../../.bashrc", Some(7)),
+        );
+        let (r, l) = check(&path, &runner::cancel()).unwrap();
+        assert_eq!(l.entries[0].name, "notes.txt");
+        assert!(r.findings.is_empty(), "{:?}", rules(&r));
+    }
+
+    #[test]
+    fn links_that_leave_only_when_followed_together_are_seen() {
+        // Each link climbs one folder, which on its own stays inside; but
+        // d/up is the archive root, so d/up/up leads out of it, and
+        // d/up/up/x is written there.
+        let entry = |name: &str, kind: Kind, target: &str| Entry {
+            name: name.into(),
+            kind,
+            target: target.into(),
+            mode: 0o777,
+            size: 0,
+            content: None,
+        };
+        let listing = |entries| Listing {
+            compressed: 1,
+            entries,
+            truncated: None,
+            unread_text: None,
+        };
+        let mut r = Report::new("t", "t");
+        assess(
+            &mut r,
+            &listing(vec![
+                entry("d/", Kind::Dir, ""),
+                entry("d/up", Kind::Symlink, ".."),
+                entry("d/up/up", Kind::Symlink, ".."),
+                entry("d/up/up/x", Kind::File, ""),
+            ]),
+        );
+        assert_eq!(rules(&r), ["archive.link-escape"]);
+        let e = &r.findings[0].evidence;
+        assert!(e.contains("d/up/up links to .."), "{e}");
+        assert!(e.contains("d/up/up/x is written through d/up/up"), "{e}");
+        // A link through a link that stays inside, and links that loop, are
+        // ordinary.
+        let mut r = Report::new("t", "t");
+        assess(
+            &mut r,
+            &listing(vec![
+                entry("v1/bin/tool", Kind::File, ""),
+                entry("current", Kind::Symlink, "v1"),
+                entry("bin", Kind::Symlink, "current/bin"),
+                entry("a", Kind::Symlink, "b"),
+                entry("b", Kind::Symlink, "a"),
+                entry("lib/libx.so", Kind::Symlink, "libx.so.1"),
+            ]),
+        );
+        assert!(r.findings.is_empty(), "{:?}", rules(&r));
+    }
+
+    #[test]
+    fn following_links_through_long_targets_stops_at_a_total() {
+        // Every link under d0 is followed through d0's 2,000-part target.
+        crate::testing::bounded(
+            crate::test_name!("following_links_through_long_targets_stops_at_a_total"),
+            256 << 20,
+            60,
+            || {
+                let entry = |name: String, kind: Kind, target: String| Entry {
+                    name,
+                    kind,
+                    target,
+                    mode: 0o777,
+                    size: 0,
+                    content: None,
+                };
+                let mut entries = vec![entry("d0".into(), Kind::Symlink, "p/".repeat(2000))];
+                for i in 0..20_000 {
+                    entries.push(entry(format!("d0/s{i}"), Kind::Symlink, "..".into()));
+                }
+                let listing = Listing {
+                    compressed: 1,
+                    entries,
+                    truncated: None,
+                    unread_text: None,
+                };
+                let mut r = Report::new("t", "t");
+                assess(&mut r, &listing);
+                assert!(r.findings.is_empty(), "{:?}", rules(&r));
+                assert!(r.is_incomplete());
+            },
+        );
+    }
+
     #[test]
     fn names_are_judged_by_their_parts() {
         assert!(climbs(vec![], parts("a/../../b")));
@@ -1456,5 +1720,25 @@ pub(crate) mod tests {
             Some(".ssh/authorized_keys")
         );
         assert_eq!(startup_path("my.profile.txt"), None);
+        // Other places that run at login or boot, as the package rules know them.
+        for (name, place) in [
+            (
+                "home/u/.local/share/systemd/user/x.service",
+                ".local/share/systemd/user/",
+            ),
+            ("dotfiles/.bash_aliases", ".bash_aliases"),
+            ("u/.config/fish/conf.d/x.fish", ".config/fish/conf.d/"),
+            ("etc/cron.weekly/x", "etc/cron.weekly/"),
+            ("etc/systemd/user/x.service", "etc/systemd/user/"),
+            (
+                "usr/lib/systemd/system/x.service",
+                "usr/lib/systemd/system/",
+            ),
+            ("etc/sudoers.d/x", "etc/sudoers.d/"),
+            ("etc/udev/rules.d/99-x.rules", "etc/udev/rules.d/"),
+        ] {
+            assert_eq!(startup_path(name), Some(place), "{name}");
+        }
+        assert_eq!(startup_path("docs/systemd/user/x.service"), None);
     }
 }
