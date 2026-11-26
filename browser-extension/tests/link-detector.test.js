@@ -46,7 +46,10 @@ describe('deterministic destination rules', () => {
     });
     test('uses private suffixes, not a hand-maintained two-label shortcut', () => {
         expect(d.registrable('alice.github.io')).toBe('alice.github.io');
-        expect(d.analyzeLink('alice.github.io', 'https://bob.github.io').rule).toBe('domain.mismatch');
+        // Another site that is not a protected brand: the page the link opens is checked against the text.
+        expect(d.analyzeLink('alice.github.io', 'https://bob.github.io').details.visibleDomain).toBe('alice.github.io');
+        expect(d.analyzeLink('alice.github.io', 'https://bob.github.io').rule).toBe('domain.claimed');
+        expect(d.analyzeLink('alice.github.io', 'https://alice.github.io/blog').rule).toBe('url.checked');
         expect(d.registrable('www.example.co.uk')).toBe('example.co.uk');
     });
     test('blocklist matches are on label boundaries and override exceptions', () => {
