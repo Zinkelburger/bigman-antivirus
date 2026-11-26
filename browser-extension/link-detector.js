@@ -283,7 +283,7 @@ class LinkDetector {
             const [o, oEnd] = opens[i], [p, pEnd] = pastes[j];
             if (Math.abs(o - p) <= 300) {
                 const evidence = t.slice(Math.min(o, p), Math.max(oEnd, pEnd)).replace(/\s+/g, ' ').trim();
-                return this.result('review', 'This page asks you to open the Run box or a terminal and paste something it does not show you. A web page cannot check that you are human this way: what it put on your clipboard is a command that would run on your computer. Do not paste it or press Enter.', 'page.clickfix', { evidence });
+                return this.result('review', 'This page asks you to open the Run box or a terminal and paste something it does not show you. A web page cannot check that you are human this way. Pages that ask for this put a command on your clipboard, and pasting it runs that command on your computer. Do not paste or press Enter.', 'page.clickfix', { evidence });
             }
             if (o < p) i++; else j++;
         }
