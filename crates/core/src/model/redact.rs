@@ -46,6 +46,15 @@ static TOKENS: LazyLock<Regex> = LazyLock::new(|| {
         r"|(?P<jwt>eyJ)[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}",
         // Hugging Face
         r"|(?P<hf>hf_)[A-Za-z0-9]{30,255}",
+        // DigitalOcean, Shopify, Linear, Grafana service accounts, Sentry
+        // user tokens, Postman, Databricks
+        r"|(?P<do>do[opr]_v1_)[a-f0-9]{64}",
+        r"|(?P<shop>shp(?:at|ca|pa|ss)_)[a-fA-F0-9]{32}",
+        r"|(?P<linear>lin_api_)[A-Za-z0-9]{40}",
+        r"|(?P<glsa>glsa_)[A-Za-z0-9]{32}_[A-Fa-f0-9]{8}",
+        r"|(?P<sntryu>sntryu_)[a-f0-9]{64}",
+        r"|(?P<pmak>PMAK-)[a-f0-9]{24}-[a-f0-9]{34}",
+        r"|(?P<dapi>dapi)[a-f0-9]{32}(?:-[0-9]+)?",
         r")\b",
         // The ones below may end in `-` or `_`, where `\b` would not hold.
         // Anthropic, then OpenAI and the services that copied its `sk-` (a
@@ -61,14 +70,22 @@ static TOKENS: LazyLock<Regex> = LazyLock::new(|| {
         r"|(?P<dckr>dckr_pat_)[A-Za-z0-9_-]{20,255}",
         // age identities
         r"|(?P<age>AGE-SECRET-KEY-1)[A-Z0-9]{50,}",
+        // HashiCorp Vault, Tailscale, Doppler, 1Password service accounts,
+        // Sentry organization tokens
+        r"|(?P<vault>hv[sbr]\.)[A-Za-z0-9_-]{24,}",
+        r"|(?P<ts>tskey-)[A-Za-z0-9_-]{20,}",
+        r"|(?P<doppler>dp\.(?:st|pt|ct|sa|scim|audit)\.)[A-Za-z0-9_.-]{20,}",
+        r"|(?P<ops>ops_)eyJ[A-Za-z0-9+/=_-]{40,}",
+        r"|(?P<sntrys>sntrys_)eyJ[A-Za-z0-9+/=_-]{40,}",
         r")"
     ))
 });
 
 /// The prefix groups of `TOKENS`.
-const TOKEN_PREFIXES: [&str; 16] = [
-    "gh", "ghf", "gl", "npm", "pypi", "slack", "stripe", "aws", "jwt", "hf", "ant", "sk", "goog",
-    "sg", "dckr", "age",
+const TOKEN_PREFIXES: [&str; 28] = [
+    "gh", "ghf", "gl", "npm", "pypi", "slack", "stripe", "aws", "jwt", "hf", "do", "shop",
+    "linear", "glsa", "sntryu", "pmak", "dapi", "ant", "sk", "goog", "sg", "dckr", "age", "vault",
+    "ts", "doppler", "ops", "sntrys",
 ];
 
 /// The secret access key that follows an AWS access key ID on the same line:
@@ -79,9 +96,16 @@ static AWS_SECRET: LazyLock<Regex> = LazyLock::new(|| {
     )
 });
 
-/// Slack incoming webhooks: the path is the secret.
-static SLACK_HOOK: LazyLock<Regex> = LazyLock::new(|| {
-    re(r"(?P<keep>https://hooks\.slack\.com/services/)(?P<secret>[A-Za-z0-9/_-]{20,})")
+/// URLs whose path is the secret: Slack and Discord webhooks, and a Telegram
+/// bot's token after its public number.
+static PATH_SECRETS: LazyLock<[Regex; 3]> = LazyLock::new(|| {
+    [
+        re(r"(?P<keep>https://hooks\.slack\.com/services/)(?P<secret>[A-Za-z0-9/_-]{20,})"),
+        re(
+            r"(?P<keep>https://(?:(?:ptb|canary)\.)?discord(?:app)?\.com/api/webhooks/[0-9]+/)(?P<secret>[A-Za-z0-9_-]{20,})",
+        ),
+        re(r"(?P<keep>\bapi\.telegram\.org/(?:file/)?bot[0-9]+:)(?P<secret>[A-Za-z0-9_-]{20,})"),
+    ]
 });
 
 /// A line break as evidence holds it: a real one, or the `\n`, `\r` or
@@ -104,10 +128,12 @@ static PRIVATE_KEY: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// Credentials in a URL: `scheme://user:password@host` keeps the user name;
-/// a user name alone is kept unless it is long enough to be a token.
+/// a user name alone is kept unless it is long enough to be a token. The
+/// password runs to the last `@` before the path, as URL parsers read it, so
+/// one with an `@` in it is not cut at the first.
 static USERINFO: LazyLock<Regex> = LazyLock::new(|| {
     re(
-        r"(?P<scheme>\b[A-Za-z][A-Za-z0-9+.-]*://)(?P<user>[^/@:\s?#\[\]]*)(?::(?P<password>[^/@\s?#]*))?@",
+        r"(?P<scheme>\b[A-Za-z][A-Za-z0-9+.-]*://)(?P<user>[^/@:\s?#\[\]]*)(?::(?P<password>[^/\s?#]*))?@",
     )
 });
 
@@ -158,35 +184,50 @@ static BEARER: LazyLock<Regex> =
     LazyLock::new(|| re(r"(?P<keep>\b[Bb]earer\s+)(?P<secret>[A-Za-z0-9._~+/=-]{16,})"));
 
 /// `NAME=value` and `name: value` where the name says it is a secret: it
-/// contains secret, token, password, passphrase, an API, access or private
-/// key or credentials; or has `key` as a word of its own; or ends in the word
-/// `pass` or `pwd` after another (`DB_PASS`, `MYSQL_PWD`). A bare `pwd` or
-/// `pass` is not matched: `PWD=/home/you` is the shell's working directory.
+/// contains secret, token, password, passphrase, an API, access, account or
+/// private key or credentials; or has `key` as a word of its own; or ends in
+/// the word `pass` or `pwd` after another (`DB_PASS`, `MYSQL_PWD`). A bare
+/// `pwd` or `pass` is not matched: `PWD=/home/you` is the shell's working
+/// directory.
 static ASSIGNED: LazyLock<Regex> = LazyLock::new(|| {
     re(&format!(
-        r#"(?i)(?:^|[^A-Za-z0-9_])["']?(?P<name>[A-Za-z0-9_.-]*(?:secret|token|passw(?:or)?d|passphrase|api[_-]?key|access[_-]?key|private[_-]?key|credentials?)[A-Za-z0-9_.-]*|(?:[A-Za-z0-9]+[_.-])*key(?:[_.-][A-Za-z0-9]+)*|(?:[A-Za-z0-9]+[_.-])+(?:pass|pwd))["']?\s*(?:=|:)\s*{}"#,
+        r#"(?i)(?:^|[^A-Za-z0-9_])["']?(?P<name>[A-Za-z0-9_.-]*(?:secret|token|passw(?:or)?d|passphrase|api[_-]?key|access[_-]?key|account[_-]?key|private[_-]?key|credentials?)[A-Za-z0-9_.-]*|(?:[A-Za-z0-9]+[_.-])*key(?:[_.-][A-Za-z0-9]+)*|(?:[A-Za-z0-9]+[_.-])+(?:pass|pwd))["']?\s*(?:=|:)\s*{}"#,
         value(r#"[^\s"'&;|`,)}\]]+"#)
     ))
 });
 
 /// `--token VALUE`, `--password=VALUE`, `--db-password VALUE`,
-/// `--github-token VALUE` on a command line: a long flag whose last word says
-/// it is a secret. A flag with a word after that one (`--token-file`,
-/// `--password-stdin`) names where the secret is, and is left alone; so is
-/// one that asks for or refuses a secret instead of carrying it
-/// (`--ask-vault-pass`, `--no-password`; see `SWITCH_WORDS`).
+/// `--github-token VALUE`, `--private-key VALUE` on a command line: a long
+/// flag whose last word says it is a secret (a key only as a private,
+/// account, auth or master key: `--key` alone is usually a file). A flag with
+/// a word after that one (`--token-file`, `--password-stdin`) names where the
+/// secret is, and is left alone; so is one that asks for or refuses a secret
+/// instead of carrying it (`--ask-vault-pass`, `--no-password`; see
+/// `SWITCH_WORDS`).
 static FLAG: LazyLock<Regex> = LazyLock::new(|| {
     re(&format!(
-        r#"(?i)\s(?:--(?P<pre>(?:[a-z0-9]+[-_])*)(?:token|password|passwd|passphrase|pass|pwd|api[-_]?key|secret|secret[-_]key|access[-_]key)|-(?:token|password|passwd|passphrase|api-key|apikey|secret|auth-token|access-token|client-secret))(?:=|(?P<sp>\s+)){}"#,
+        r#"(?i)\s(?:--(?P<pre>(?:[a-z0-9]+[-_])*)(?:token|password|passwd|passphrase|pass|pwd|api[-_]?key|secret|secret[-_]key|access[-_]key|(?:private|account|auth|master)[-_]?key)|-(?:token|password|passwd|passphrase|api-key|apikey|secret|auth-token|access-token|client-secret))(?:=|(?P<sp>\s+)){}"#,
         value(r#"[^\s"']+"#)
     ))
 });
 
+/// A secret setting given as the word after its name to a `config` or
+/// `configure` command: `aws configure set aws_secret_access_key VALUE`,
+/// `git config github.token VALUE`, `yarn config set npmAuthToken VALUE`.
+/// The name ends in token, password, secret or passphrase, or in `key` as a
+/// word of its own (`user.signingkey` names a key, it is not one).
+static CONFIG_SET: LazyLock<Regex> = LazyLock::new(|| {
+    re(&format!(
+        r#"(?i)\bconfig(?:ure)?\b[^\n|;&]*?\s[A-Za-z0-9_.:/-]*(?:token|passw(?:or)?d|secret|passphrase|[_.-]key)\s+{}"#,
+        value(r#"[^\s"'-][^\s"']*"#)
+    ))
+});
+
 /// `-u user:password` and `--user=user:password` (curl, wget and others): the
-/// password, not the user name.
+/// password, not the user name, which may be empty (`-u :TOKEN`).
 static USER_FLAG: LazyLock<Regex> = LazyLock::new(|| {
     re(&format!(
-        r#"\s(?:-u|--user|--proxy-user)(?:=|\s+)(?:"(?P<u1>[^\s:"']+):(?P<dq>{IN_DOUBLE})|'(?P<u2>[^\s:"']+):(?P<sq>{IN_SINGLE})|(?P<u3>[^\s:"']+):(?P<secret>[^\s"']+))"#
+        r#"\s(?:-u|--user|--proxy-user)(?:=|\s+)(?:"(?P<u1>[^\s:"']*):(?P<dq>{IN_DOUBLE})|'(?P<u2>[^\s:"']*):(?P<sq>{IN_SINGLE})|(?P<u3>[^\s:"']*):(?P<secret>[^\s"']+))"#
     ))
 });
 
@@ -202,9 +243,10 @@ static OPENSSL_PASS: LazyLock<Regex> =
 /// A password given to a command whose `-p` (or `-a`, `-w`, `-P`) is one:
 /// `sshpass -p`, `docker login -p` and other registry and cloud logins, the
 /// MySQL and MariaDB clients' attached `-pVALUE`, `redis-cli -a`, the LDAP
-/// tools' `-w`, `unzip -P` and 7-Zip's `-pVALUE`. Only within one command (not
-/// past `|`, `;` or `&`), and never a bare `-p`, which is a port, a path or a
-/// prompt everywhere else.
+/// tools' `-w`, `unzip -P` and 7-Zip's `-pVALUE`, the MongoDB tools' `-p`,
+/// `sqlcmd -P` and `gh secret set --body`. Only
+/// within one command (not past `|`, `;` or `&`), and never a bare `-p`,
+/// which is a port, a path or a prompt everywhere else.
 static COMMAND_PASSWORD: LazyLock<Regex> = LazyLock::new(|| {
     re(&[
         "(?:",
@@ -215,11 +257,20 @@ static COMMAND_PASSWORD: LazyLock<Regex> = LazyLock::new(|| {
         r"|\bldap(?:search|modify|add|delete|whoami|passwd|compare)\b[^\n|;&]*?\s-w\s+",
         r"|\b(?:unzip|zip)\b[^\n|;&]*?\s-P\s+",
         r"|\b7z[ar]?\b[^\n|;&]*?\s-p",
+        r"|\b(?:mongosh|mongo|mongodump|mongorestore|mongoexport|mongoimport|mongostat|mongotop|mongofiles)\b[^\n|;&]*?\s-p\s+",
+        r"|\b(?:sqlcmd|bcp)\b[^\n|;&]*?\s-P\s+",
+        r"|\bgh\s+secret\s+set\b[^\n|;&]*?\s(?:--body|-b)(?:=|\s+)",
         ")",
         &value(r#"[^\s"'-][^\s"']*"#),
     ]
     .concat())
 });
+
+/// One `ssh-keygen` command, in which both `-P` (the old passphrase) and `-N`
+/// (the new one) are redacted, by `KEYGEN_PASS`.
+static SSH_KEYGEN: LazyLock<Regex> = LazyLock::new(|| re(r"\bssh-keygen\b[^\n|;&]*"));
+static KEYGEN_PASS: LazyLock<Regex> =
+    LazyLock::new(|| re(&format!(r#"\s-[PN]\s*{}"#, value(r#"[^\s"'-][^\s"']*"#))));
 
 /// Words before the secret word that make a long flag a switch: what follows
 /// `--no-password` or `--ask-become-pass` is the next argument, not a secret.
@@ -388,11 +439,13 @@ pub fn redact(text: &str) -> Cow<'_, str> {
             format!("{prefix}{}", marker(whole.chars().count()))
         })
         .into_owned();
-    s = SLACK_HOOK
-        .replace_all(&s, |c: &Captures| {
-            format!("{}{}", &c["keep"], marker(c["secret"].chars().count()))
-        })
-        .into_owned();
+    for pattern in PATH_SECRETS.iter() {
+        s = pattern
+            .replace_all(&s, |c: &Captures| {
+                format!("{}{}", &c["keep"], marker(c["secret"].chars().count()))
+            })
+            .into_owned();
+    }
     s = USERINFO
         .replace_all(&s, |c: &Captures| {
             let user = c.name("user").map_or("", |m| m.as_str());
@@ -442,8 +495,12 @@ pub fn redact(text: &str) -> Cow<'_, str> {
     s = mark(&s, &BEARER, &BARE, never);
     s = mark(&s, &OPENSSL_PASS, &BARE, never);
     s = mark(&s, &COMMAND_PASSWORD, &VALUE, never);
+    s = SSH_KEYGEN
+        .replace_all(&s, |c: &Captures| mark(&c[0], &KEYGEN_PASS, &VALUE, never))
+        .into_owned();
     s = mark(&s, &ASSIGNED, &VALUE, never);
     s = mark(&s, &FLAG, &VALUE, next_flag);
+    s = mark(&s, &CONFIG_SET, &VALUE, never);
     s = mark(&s, &USER_FLAG, &VALUE, ids);
     s = mark(&s, &CURL_USER, &BARE, ids);
     if s == text {
@@ -458,8 +515,8 @@ pub fn redact(text: &str) -> Cow<'_, str> {
 fn maybe_secret(text: &str) -> bool {
     static HINTS: LazyLock<regex::RegexSet> = LazyLock::new(|| {
         regex::RegexSet::new([
-            r"(?i)secret|token|pass|pwd|key|credential|auth|bearer|cookie|sig|\s-u|--user|--proxy-user|login|mysql|mariadb|redis-cli|ldap|zip|7z",
-            r"gh[pousr]_|github_pat_|gl[a-z]+-|npm_|pypi-|xox|xapp-|_live_|_test_|whsec_|AKIA|ASIA|ABIA|ACCA|eyJ|PRIVATE KEY|hooks\.slack|sk-|AIza|hf_|SG\.|dckr_pat_",
+            r"(?i)secret|token|pass|pwd|key|credential|auth|bearer|cookie|sig|\s-u|--user|--proxy-user|login|mysql|mariadb|redis-cli|ldap|zip|7z|mongo|sqlcmd|bcp|ssh-keygen",
+            r"gh[pousr]_|github_pat_|gl[a-z]+-|npm_|pypi-|xox|xapp-|_live_|_test_|whsec_|AKIA|ASIA|ABIA|ACCA|eyJ|PRIVATE KEY|hooks\.slack|sk-|AIza|hf_|SG\.|dckr_pat_|_v1_|shp[a-z]{2}_|lin_api_|glsa_|sntryu_|PMAK-|dapi|hv[sbr]\.|tskey-|dp\.|ops_|discord|telegram",
             r"://[^/\s]*@",
         ])
         .expect("valid hints")
@@ -973,6 +1030,83 @@ mod tests {
             );
             assert_eq!(r(&once), once, "idempotent on {} bytes", text.len());
         }
+    }
+
+    /// Shapes from a developer's command lines that went through as written.
+    /// Every value is built from pieces, so no complete secret-shaped string
+    /// is in the source.
+    #[test]
+    fn secrets_on_developer_command_lines() {
+        let b62 = "Zq3xYb7Kp2Lm9Nw4".repeat(3);
+        let b64 = format!("{}/{}+", "wJalrXUt".repeat(2), "nFEMIK7M".repeat(2));
+        let hex = "ac0974bec39a17e3".repeat(4);
+        let secrets = [b62.as_str(), b64.as_str(), hex.as_str()];
+        let leaks = |out: &str| secrets.iter().any(|s| out.contains(&s[..16]));
+        let cases = [
+            // Long flags whose last word is a key that is a secret.
+            format!("forge script Deploy --private-key 0x{hex} --broadcast"),
+            format!("az storage blob upload --account-key {b64}== -f x"),
+            format!("tailscale up --authkey {b62}"),
+            format!("tailscale up --auth-key {b62}"),
+            // A secret setting given as the next word of a config command.
+            format!("aws configure set aws_secret_access_key {b64}"),
+            format!("aws configure set default.aws_session_token {b62}"),
+            format!("git config --global github.token {b62}"),
+            format!("yarn config set npmAuthToken {b62}"),
+            format!("rclone config create r s3 secret_access_key {b64}"),
+            // An Azure connection string's key.
+            format!("AZURE_CONN=\"DefaultEndpointsProtocol=https;AccountName=a;AccountKey={b64}==;EndpointSuffix=core.windows.net\""),
+            // Webhook and bot URLs whose path is the secret.
+            format!("curl -X POST {}{}/{b62}", "https://discord.com/api/web", "hooks/1234567890123456"),
+            format!("curl {}{}:{b62}/sendMessage", "https://api.telegram.org/", "bot1234567890"),
+            // A URL password with an @ in it.
+            format!("psql postgres://app:p@ss{b62}@db.example.com/app"),
+            // Database clients' password options.
+            format!("mongosh --host db -u admin -p {b62}"),
+            format!("sqlcmd -S server -U sa -P {b62}"),
+            // A token as the password with no user name.
+            format!("curl -u :{b62} https://gitlab.example.com/api/v4/user"),
+            // Passphrases on the command line.
+            format!("ssh-keygen -p -P old{b62} -N new{b62} -f key"),
+            format!("gh secret set DEPLOY --body {b62}"),
+            // Token formats with a prefix of their own.
+            format!("vault login {}{b62}", "hvs."),
+            format!("echo {}{b62}", "tskey-auth-k"),
+            format!("doctl auth init -t {}{hex}", "dop_v1_"),
+            format!("DOPPLER={}{b62}", "dp.st.prd."),
+            format!("op signin {}{b62}", "ops_eyJ"),
+            format!("x {}{}", "shpat_", &hex[..32]),
+            format!("x {}{}", "lin_api_", &b62[..40]),
+            format!("x {}{}_{}", "glsa_", &b62[..32], &hex[..8]),
+            format!("x {}{hex}", "sntryu_"),
+            format!("x {}{}-{}", "PMAK-", &hex[..24], &hex[..34]),
+            format!("x {}{}", "dapi", &hex[..32]),
+        ];
+        for case in &cases {
+            let out = r(case);
+            assert!(!leaks(&out), "left as written: {out}");
+            assert_eq!(r(&out), out, "idempotent: {out}");
+        }
+        // What stays: paths, key IDs and settings that are not secrets.
+        for kept in [
+            "curl --key /etc/pki/client.key --cert /etc/pki/client.crt https://x",
+            "git config --global user.signingkey 3AA5C34371567BD2",
+            "git config credential.helper store",
+            "aws configure set region eu-west-1",
+            "ssh-keygen -t ed25519 -N '' -f id",
+            "postgres://app@db.example.com/app",
+        ] {
+            assert_eq!(r(kept), kept);
+        }
+        // The user name stays, and so does the host after the last @.
+        assert_eq!(
+            r("psql postgres://app:p@ssword1@db.example.com/app"),
+            "psql postgres://app:[redacted 9 chars]@db.example.com/app"
+        );
+        assert_eq!(
+            r(&format!("vault login {}{b62}", "hvs.")),
+            format!("vault login hvs.[redacted {} chars]", b62.len() + 4)
+        );
     }
 
     #[test]
