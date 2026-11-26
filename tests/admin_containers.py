@@ -139,8 +139,12 @@ class Box:
         # otherwise. Nothing of Bigman's is relaxed.
         # NET_ADMIN and NET_RAW, also only in the container's own namespaces,
         # for firewalld, ufw and systemd-resolved.
+        # Without the host's SELinux label on the container (as
+        # scripts/test-root-paths.sh runs), as on a computer: with it, Debian's
+        # systemd 257 cannot set up a unit's credentials, so journald and
+        # systemd-resolved (ImportCredential=) exit 243/CREDENTIALS.
         self.podman('run', '-d', '--name', self.name, '--hostname', self.name, '--systemd=always',
-                    '--cap-add', 'SYS_ADMIN,NET_ADMIN,NET_RAW', self.image)
+                    '--cap-add', 'SYS_ADMIN,NET_ADMIN,NET_RAW', '--security-opt', 'label=disable', self.image)
         for _ in range(120):
             state = self.sh('systemctl is-system-running --wait 2>/dev/null').stdout.strip()
             if state in ('running', 'degraded'):
