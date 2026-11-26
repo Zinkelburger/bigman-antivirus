@@ -71,7 +71,7 @@ function Entries() {
   const [sources, setSources] = useState<Set<string>>(new Set());
   const [severities, setSeverities] = useState<Set<Severity>>(new Set());
   const now = nowSeconds();
-  const [listStart, listHeight] = useRoomBelow<HTMLDivElement>(320);
+  const [listStart, listHeight] = useRoomBelow(320);
 
   const byId = useMemo(() => new Map<string, Event>((events.data ?? []).map((e) => [String(e.id), e])), [events.data]);
   // A row is to review while its item is open; the row folds every entry of that
