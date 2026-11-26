@@ -441,18 +441,11 @@ impl Exporter {
     ) {
         let db = &timeline.db;
         let settings = ExportSettings::load(db);
-        // Sources that started or stopped working since the last pass.
-        let flips = timeline.take_flips();
-        if settings.enabled() {
-            for (at, status) in &flips {
-                if let Err(e) = self.queue(db, |n| {
-                    Record::source_changed(&self.identity, n, *at, status)
-                }) {
-                    eprintln!("bigmand: could not queue a source change: {e:#}");
-                }
-            }
+        // The last pass (`retry_all`, from `stopped`) queues nothing more:
+        // `stopped` was queued last, after what came before it.
+        if !retry_all {
+            self.queue_changes(timeline, &settings);
         }
-        self.queue_closings(db, &settings);
         let mut active = self.active();
         self.sync(&mut active, db, &settings);
         // A sink just turned on shows as working until a send says otherwise,
@@ -529,6 +522,23 @@ impl Exporter {
         self.publish(timeline);
     }
 
+    /// Queues a source_changed record for each source that started or stopped
+    /// working since the last call, and the closings recorded since then.
+    fn queue_changes(&self, timeline: &Timeline, settings: &ExportSettings) {
+        let db = &timeline.db;
+        let flips = timeline.take_flips();
+        if settings.enabled() {
+            for (at, status) in &flips {
+                if let Err(e) = self.queue(db, |n| {
+                    Record::source_changed(&self.identity, n, *at, status)
+                }) {
+                    eprintln!("bigmand: could not queue a source change: {e:#}");
+                }
+            }
+        }
+        self.queue_closings(db, settings);
+    }
+
     /// Queues an item_closed or item_reopened record for each closing recorded
     /// since the last call, while anything is being sent under `settings`;
     /// with export off the position just moves on, so turning it on sends no
@@ -576,9 +586,13 @@ impl Exporter {
 
     /// Records the stop and gives the sinks a last chance to take what is left.
     pub fn stopped(&self, timeline: &Timeline, started: u64, reason: &str) {
-        if !ExportSettings::load(&timeline.db).enabled() {
+        let settings = ExportSettings::load(&timeline.db);
+        if !settings.enabled() {
             return;
         }
+        // What happened before the stop goes in the queue ahead of it, so
+        // `stopped` is the last record of the run.
+        self.queue_changes(timeline, &settings);
         let at = now();
         if let Err(e) = self.queue(&timeline.db, |n| {
             Record::stopped(&self.identity, n, at, reason)
@@ -1226,6 +1240,40 @@ mod tests {
             heartbeats(&got).len(),
             2,
             "the next one an interval after it"
+        );
+    }
+
+    #[test]
+    fn stopped_is_the_last_record_of_a_run() {
+        let d = tempfile::tempdir().unwrap();
+        let (daemon, _, got) = exporting(d.path(), ExportSettings::default());
+        let t = &daemon.timeline;
+        // Made after the last pass and before the stop: a closing, and a
+        // source that stopped working.
+        record(&t.db, "entry", Severity::High);
+        let item = [(SourceId::Scan, "entry".to_string())];
+        t.record_closings(&item, bigman_core::model::Verb::Looked, "sam", "entry");
+        let status = |ok| SourceStatus {
+            name: "downloads".into(),
+            label: "Downloads".into(),
+            last_run: Some(1),
+            ok,
+            off: false,
+            why: (!ok).then_some(SkipReason::Failed),
+            detail: String::new(),
+        };
+        t.set_extra_status("downloads", Some(status(true)));
+        t.set_extra_status("downloads", Some(status(false)));
+        daemon.exporter.stopped(t, 0, "signal");
+        let kinds: Vec<Kind> = got.lock().unwrap().iter().map(|(_, k)| *k).collect();
+        assert_eq!(
+            kinds.last(),
+            Some(&Kind::Stopped),
+            "stopped ends the run: {kinds:?}"
+        );
+        assert!(
+            kinds.contains(&Kind::ItemClosed) && kinds.contains(&Kind::SourceChanged),
+            "what happened before the stop is sent before it: {kinds:?}"
         );
     }
 
