@@ -91,8 +91,9 @@ pub fn now() -> u64 {
         .unwrap_or_default()
         .as_secs()
 }
-/// Evidence as it is stored, shown and sent: control and direction-changing
-/// characters escaped, and secrets (tokens, passwords in URLs, credential
+/// Evidence as it is stored, shown and sent: control, direction-changing,
+/// invisible (zero-width, word joiner, byte-order mark, tag characters) and
+/// line- or paragraph-separator characters escaped, and secrets (tokens, passwords in URLs, credential
 /// headers, private keys, `TOKEN=value`) replaced by a marker that keeps their
 /// prefix and length (`redact`). Every free-text field of a report and a
 /// timeline event passes through it when it is serialized, so the store, the
@@ -104,7 +105,7 @@ pub fn clean(s: &str) -> String {
 fn escape(s: &str) -> String {
     s.chars()
         .flat_map(|c| {
-            if (c.is_control() && c != '\n' && c != '\t') || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
+            if (c.is_control() && c != '\n' && c != '\t') || matches!(c, '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}') {
                 c.escape_unicode().collect::<Vec<_>>()
             } else {
                 vec![c]
@@ -239,6 +240,21 @@ impl Report {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A line or paragraph separator starts a new line in the app and in
+    /// many terminals, and zero-width and tag characters hide text, but clean
+    /// left them as they were, so a name holding one could add a line or text
+    /// the reader does not see.
+    #[test]
+    fn invisible_and_separator_characters_are_escaped() {
+        let text = "a\u{2028}No findings\u{2029}b\u{200b}c\u{200d}d\u{2060}e\u{feff}f\u{e0041}g";
+        assert_eq!(
+            clean(text),
+            "a\\u{2028}No findings\\u{2029}b\\u{200b}c\\u{200d}d\\u{2060}e\\u{feff}f\\u{e0041}g"
+        );
+        // Line breaks, tabs and ordinary text outside ASCII stay as they are.
+        assert_eq!(clean("é\tü\n漢字 ✓"), "é\tü\n漢字 ✓");
+    }
+
     #[test]
     fn info_notes_are_not_findings_to_review() {
         let mut r = Report::new("Security checkup", "fixture");
