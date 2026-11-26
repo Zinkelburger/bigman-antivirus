@@ -220,7 +220,8 @@ fn saved_downloads(command: &[String]) -> Vec<String> {
 }
 
 /// Whether `command` runs one of the `saved` files: given to a shell (by any
-/// path, after sudo or doas) or to `source` or `.`, or run as the program.
+/// path, after sudo or doas) or to `source` or `.`, or run as the program by
+/// its path.
 fn runs_saved(command: &[String], saved: &std::collections::HashSet<String>) -> bool {
     let mut words = command.iter().map(String::as_str).peekable();
     while let Some(w) = words.peek() {
@@ -247,7 +248,9 @@ fn runs_saved(command: &[String], saved: &std::collections::HashSet<String>) -> 
         }
         return false;
     }
-    saved.contains(same_file(program))
+    // As the program, a name runs the saved file only when it is a path; a
+    // bare name is looked up on PATH.
+    program.contains('/') && saved.contains(same_file(program))
 }
 
 /// Deterministic capability rules: observations, never a malware/safety verdict.
@@ -520,6 +523,8 @@ mod tests {
             // Another file runs, or the shell is given code, not the file.
             "curl -o data.json https://example.invalid/api\nbash ./build.sh data.json\n",
             "curl -o x.sh https://example.invalid/x.sh\nbash -c 'echo x.sh'\n",
+            // A bare name runs the program PATH finds, not the saved file.
+            "wget https://example.invalid/tools/viewer\nviewer --help\n",
         ] {
             assert!(!fires(script, "shell.execute-download"), "{script}");
         }
