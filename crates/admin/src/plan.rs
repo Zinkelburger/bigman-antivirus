@@ -291,6 +291,24 @@ pub fn plan(op: &Op, sys: &dyn System) -> Result<Plan, String> {
                 return Err(format!("This kernel does not have the setting {}.", k.key));
             }
             if matches!(op, Op::SysctlSet(_)) {
+                // Only from 0, as the message says: a stricter value (2 or 3)
+                // would be loosened to 1, now and at every boot.
+                let now = sys.read(&sysctl_path(k.key));
+                match now.as_deref().map(str::trim) {
+                    Some("0") => {}
+                    Some(v) if !v.is_empty() => {
+                        return Err(format!(
+                            "Nothing to change: {} is {v}, not 0, and Bigman sets it to {} only from 0.",
+                            k.key, k.value
+                        ))
+                    }
+                    _ => {
+                        return Err(format!(
+                            "The kernel setting {} cannot be read, so Bigman does not change it.",
+                            k.key
+                        ))
+                    }
+                }
                 ensure_dir(sys, "/etc/sysctl.d", &mut steps);
                 steps.push(Step::Write {
                     path: k.file.into(),
@@ -943,6 +961,26 @@ pub mod tests {
                 "/usr/bin/systemctl disable --now {UNIT_NAME}\nrm -f -- {LOCK_ALLOWED}\nrmdir --ignore-fail-on-non-empty -- /etc/bigman-canary"
             )
         );
+    }
+
+    /// pkexec shows "set ... to 1, so programs can no longer ..." for any
+    /// caller, Bigman's preview or not. Where the kernel is already stricter
+    /// (ptrace_scope 2 or 3, kptr_restrict 2), writing 1 would loosen it, now
+    /// and at every boot, under a message that says it tightens it.
+    #[test]
+    fn a_kernel_setting_is_set_to_1_only_from_0() {
+        for k in KNOBS {
+            let proc = sysctl_path(k.key).to_string_lossy().into_owned();
+            let set = Op::SysctlSet(k);
+            let from = |value: &str| plan(&set, &Fake::default().file(&proc, value));
+            assert!(from("0\n").is_ok(), "{}", k.key);
+            for stricter in ["1\n", "2\n", "3\n", "", "x\n"] {
+                let why = from(stricter).unwrap_err();
+                assert!(why.contains(k.key), "{}: {stricter:?}: {why}", k.key);
+            }
+            // The reset says it sets 0, whatever the value is now.
+            assert!(plan(&Op::SysctlReset(k), &Fake::default().file(&proc, "2\n")).is_ok());
+        }
     }
 
     #[test]
