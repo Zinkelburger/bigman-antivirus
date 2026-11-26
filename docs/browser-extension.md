@@ -14,11 +14,13 @@ The generated `dist/link-detector.js` bundles the maintained Public Suffix List 
 
 ## Chrome and Chromium
 
-Load the `browser-extension` directory as an unpacked extension in the Extensions page (developer mode on). Copy its extension ID, then register the installed native host:
+Load the `browser-extension` directory as an unpacked extension in the Extensions page (developer mode on). Copy its extension ID, then register the installed native host from the repository root:
 
 ```sh
 ./install-native-messaging.sh YOUR_32_CHARACTER_EXTENSION_ID
 ```
+
+The script runs `bigman native-install` with `$BIGMAN_BIN` (default `~/.local/bin/bigman`), or `target/release/bigman` when that is not there. With the .deb, .rpm or Arch package, run `bigman native-install YOUR_32_CHARACTER_EXTENSION_ID` instead.
 
 Registration uses an explicit Chrome extension origin and the actual binary location. Chrome and Chromium user host manifests are generated; wildcard origins and the old checked-in machine-specific manifest were removed.
 

@@ -50,7 +50,7 @@ bigman export status                    # what is sent to a log collector and wh
 bigman export set --journald on         # preview; add --apply to turn the journal sink on
 bigman export set --file default --apply
 bigman export test                      # one record marked as a test through each sink that is on
-bigman export sample                    # fixed sample records, one per kind (event, heartbeat, started, stopped, settings_changed, source_changed, policy_changed, item_closed, item_reopened, test)
+bigman export sample                    # fixed sample records, at least one of each kind (event, heartbeat, started, stopped, settings_changed, source_changed, policy_changed, item_closed, item_reopened, test)
 bigman policy status                    # the organization's policy in force here, and why a file is not used; --json
 bigman policy check policy.toml         # validate a policy file exactly as bigmand reads it; --skip-ownership for a file in a repository
 ```
@@ -61,7 +61,7 @@ bigman policy check policy.toml         # validate a policy file exactly as bigm
 
 `bigman changes --accept-baseline` records that you recognise the startup files a report listed. It rechecks the saved report’s inventory hash and refuses if anything changed since you read it. The flags keep their names from before the app's wording changed: `--accept-baseline`, `skills --approve` and `running --known` are what the app calls **I recognise this**, and `skills --revoke` and `running --forget` are its **Take back**.
 
-Report-producing commands return **0** when there are no review/high findings and no errors, **1** for review/high findings, and **2** for errors/incomplete coverage. Informational findings alone do not cause exit 1. `--json` formats reports and inventories; administrative status messages remain text. Piped input is inspection, never execution.
+Report-producing commands return **0** when there are no review/high findings and no errors, **1** for review/high findings, and **2** for errors/incomplete coverage. Incomplete wins: a report with findings that is also incomplete returns 2. Informational findings alone do not cause exit 1. A command that stops with an error (`Bigman: …` on stderr, such as no `bigmand` to answer) also returns 2; `bigman try` returns the exit code of the command it ran. `--json` formats reports and inventories; administrative status messages remain text, and `canary list`, `canary create`, `quarantine` and `quarantined` print JSON either way. Piped input is inspection, never execution; it gets the built-in rules only, without ShellCheck, so the same script can read **No findings from these checks** piped and **Incomplete** from `bigman inspect` on a computer without ShellCheck.
 
 Restricted execution requires both the saved report and its exact hash:
 
