@@ -14,8 +14,16 @@ and removes the containers (not the images) when it finishes.
 
 The binaries in TARGET_DIR (bigman-admin, bigman, bigman-canary-helper) are
 copied in, owned by root, to the packaged paths, with the polkit policy from
-packaging/linux. They are built on the host, so the container's glibc must be
-as new as the host's: that is why Debian here is trixie.
+packaging/linux. They must run on the container's glibc: a program needs the
+newest glibc symbol version it links (`objdump -T PROGRAM | grep GLIBC_`;
+built on Fedora 44 that was GLIBC_2.39, which Debian trixie's 2.41 has), and
+when the container's is older the run stops at "container start" saying so.
+Then build them in an older distribution, as the release does in Ubuntu 22.04
+(glibc 2.35), and pass that target folder:
+
+    podman run --rm -v "$PWD:/src" -w /src -e CARGO_TARGET_DIR=/src/target/u2204 \\
+      IMAGE_WITH_RUST_AND_BUILD_DEPS cargo build --locked -p bigman-cli -p bigman-admin -p bigman-canary-helper
+    python3 tests/admin_containers.py target/u2204/debug debian
 
 For each operation it checks the system before and after, that the real run
 (as root, with PKEXEC_UID as pkexec sets it) performed exactly the steps the
@@ -201,6 +209,12 @@ class Box:
         self.podman('exec', '-i', self.name, 'sh', '-c', 'cat > /tmp/auth.exp && chmod 0644 /tmp/auth.exp', input=AUTH_EXP)
         self.podman('exec', '-i', self.name, 'sh', '-c', 'cat > /tmp/agent.sh && chmod 0755 /tmp/agent.sh', input=AGENT_SH)
         self.sh('systemctl daemon-reload', check=True)
+        # ldd, not the program: bigman-canary-helper takes no arguments and serves.
+        for prog in [ADMIN, '/usr/bin/bigman', '/usr/bin/bigman-canary-helper']:
+            p = self.sh(f'ldd {prog} 2>&1')
+            if 'not found' in p.stdout:
+                raise RuntimeError(f'{prog} cannot start in this container (a newer glibc than it has, or a missing library); '
+                                   f'build it in an older distribution (see the top of this file): {p.stdout.strip()[:240]}')
 
     def stop(self):
         self.podman('rm', '-f', '-t', '5', self.name, check=False)
