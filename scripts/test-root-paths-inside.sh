@@ -907,6 +907,20 @@ check "no bigmand running" bash -c '! pgrep -x bigmand > /dev/null'
 step "8. The release tarball's install.sh as root, then --uninstall"
 tar_dir=$(mktemp -d /tmp/tarball-XXXX)
 tar -xzf /dist/bigman-"$new_version"-x86_64-linux.tar.gz -C "$tar_dir"
+# Debian computers installed long ago keep /usr/local root:staff 2775, and
+# staff has no members: root may install there. With bob in staff, bob could
+# replace what root writes, so it is refused and nothing is installed.
+info "/usr/local as the image has it: $(stat -c '%U:%G %a' /usr/local /usr/local/bin /usr/local/share | tr '\n' ' ')"
+made_staff=false
+getent group staff > /dev/null || { groupadd -r staff && made_staff=true; }
+chown root:staff /usr/local && chmod 2775 /usr/local
+usermod -aG staff bob
+"$tar_dir/bigman-$new_version/install.sh" /usr/local > /tmp/tarball.txt 2>&1
+code=$?
+check "with bob in staff, /usr/local root:staff 2775 is refused" bash -c "[[ $code == 2 ]] && grep -q 'only root can change' /tmp/tarball.txt"
+check "and nothing was installed" test ! -e /usr/local/bin/bigman -a ! -e /usr/libexec/bigman/bigman-admin
+gpasswd -d bob staff > /dev/null
+info "installing into /usr/local $(stat -c '%U:%G %a' /usr/local), group $(getent group staff)"
 "$tar_dir/bigman-$new_version/install.sh" /usr/local > /tmp/tarball.txt 2>&1 && pass "sudo ./install.sh /usr/local" || fail "sudo ./install.sh /usr/local: $(cat /tmp/tarball.txt)"
 check "it installed /usr/libexec/bigman/bigman-admin, root:root 755" test "$(stat -c '%U:%G %a' /usr/libexec/bigman/bigman-admin 2> /dev/null)" = "root:root 755"
 check "and the polkit policy the entry point prints" bash -c 'cmp -s <(/usr/libexec/bigman/bigman-admin --policy) /usr/share/polkit-1/actions/org.bigman.admin.policy'
@@ -925,6 +939,8 @@ info "an earlier version's own helper before --uninstall: $(systemctl is-enabled
 check "--uninstall turned the earlier version's helper off" bash -c "! systemctl -q is-active $helper && ! systemctl -q is-enabled $helper"
 check "and removed its unit, its copy and root's account-locking opt-in" test ! -e /etc/systemd/system/$helper -a ! -e /usr/local/libexec/bigman -a ! -e /etc/bigman-canary
 rm -rf "$tar_dir"
+chown root:root /usr/local && chmod 00755 /usr/local
+$made_staff && groupdel staff
 left=$(leftovers)
 info "files named bigman left: ${left:-none}"
 check "--uninstall left no program, entry point or policy" test -z "$left"
