@@ -26,13 +26,25 @@ fi
 # As root, every folder of the prefix that exists must be root's and closed to
 # group and others: in a folder another account can change (sudo -E keeps
 # your HOME, so the default prefix is yours), root would follow that
-# account's links when it writes, chmods or deletes files there.
+# account's links when it writes, chmods or deletes files there. A folder
+# its group can change passes only when no account but root can use that
+# group: Debian computers installed long ago keep /usr/local root:staff 2775,
+# and staff has no members there.
+only_root_uses_group() {
+  local members name
+  IFS=: read -r name _ _ members < <(getent group "$1") && [[ -n $name ]] || return 1
+  IFS=, read -ra members <<< "$members"
+  for name in "${members[@]}"; do [[ $name == root ]] || return 1; done
+  # Nor is it any other account's primary group.
+  ! getent passwd | awk -F: -v gid="$1" '$4 == gid && $3 != 0 { found = 1 } END { exit !found }'
+}
 if [[ $(id -u) == 0 ]]; then
   part=$prefix
   while :; do
     if [[ -e $part ]]; then
-      read -r owner mode < <(stat -L -c '%u %a' -- "$part")
-      if [[ $owner != 0 ]] || (((8#$mode & 8#022) != 0)); then
+      read -r owner group mode < <(stat -L -c '%u %g %a' -- "$part")
+      if [[ $owner != 0 ]] || (((8#$mode & 8#002) != 0)) ||
+        { (((8#$mode & 8#020) != 0)) && ! only_root_uses_group "$group"; }; then
         echo "As root, install into a folder only root can change, such as /usr/local: $part is not." >&2
         exit 2
       fi
