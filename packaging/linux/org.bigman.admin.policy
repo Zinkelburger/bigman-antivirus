@@ -526,7 +526,7 @@
 
   <action id="org.bigman.admin.helper-on">
     <description>Turn on reader identification</description>
-    <message>Bigman asks to turn on its reader-identification service, /usr/bin/bigman-canary-helper running as root, which names the process and account behind each access to a person's own decoy files.</message>
+    <message>Bigman asks to turn on its reader-identification service, /usr/bin/bigman-canary-helper running as root. Every account on this computer can then learn the process and account behind each access to a file it owns, as Bigman does for its decoy files.</message>
     <defaults>
       <allow_any>auth_admin</allow_any>
       <allow_inactive>auth_admin</allow_inactive>
@@ -550,7 +550,7 @@
 
   <action id="org.bigman.admin.lock-allow">
     <description>Allow account locking</description>
-    <message>Bigman asks to let its reader-identification service lock the account that asked when one of that account's decoy files is touched by that account. Until an administrator unlocks it, the account then cannot log in or use sudo.</message>
+    <message>Bigman asks to let its reader-identification service lock the account that asked whenever any program running as that account asks it to. Bigman asks when that account touches one of its decoy files. Until an administrator unlocks it, the account then cannot log in or use sudo.</message>
     <defaults>
       <allow_any>auth_admin</allow_any>
       <allow_inactive>auth_admin</allow_inactive>

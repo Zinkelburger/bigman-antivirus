@@ -637,7 +637,7 @@ pub fn actions() -> Vec<Action> {
     add(
         "helper-on".into(),
         "Turn on reader identification".into(),
-        "Bigman asks to turn on its reader-identification service, /usr/bin/bigman-canary-helper running as root, which names the process and account behind each access to a person's own decoy files.".into(),
+        "Bigman asks to turn on its reader-identification service, /usr/bin/bigman-canary-helper running as root. Every account on this computer can then learn the process and account behind each access to a file it owns, as Bigman does for its decoy files.".into(),
     );
     add(
         "helper-off".into(),
@@ -647,7 +647,7 @@ pub fn actions() -> Vec<Action> {
     add(
         "lock-allow".into(),
         "Allow account locking".into(),
-        "Bigman asks to let its reader-identification service lock the account that asked when one of that account's decoy files is touched by that account. Until an administrator unlocks it, the account then cannot log in or use sudo.".into(),
+        "Bigman asks to let its reader-identification service lock the account that asked whenever any program running as that account asks it to. Bigman asks when that account touches one of its decoy files. Until an administrator unlocks it, the account then cannot log in or use sudo.".into(),
     );
     out
 }
@@ -755,6 +755,20 @@ mod tests {
                 .unwrap()
                 .ends_with("$(command_line)"));
         }
+        // Root cannot tell a decoy from any other file, or a touched decoy
+        // from a program that just asks: the helper serves every account,
+        // for any file it owns, and locks an account that opted in whenever
+        // a program running as it asks.
+        let lock = message("lock-allow").unwrap();
+        assert!(
+            lock.contains("any program running as that account"),
+            "{lock}"
+        );
+        let helper = message("helper-on").unwrap();
+        assert!(
+            helper.contains("Every account on this computer") && helper.contains("a file it owns"),
+            "{helper}"
+        );
     }
 
     #[test]
