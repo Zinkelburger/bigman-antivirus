@@ -152,7 +152,9 @@ class Box:
         return report
 
     def record(self, case: str, ok, detail=''):
-        status = {True: 'PASS', False: 'FAIL', None: 'NOTE'}[ok]
+        """ok: True PASS, False FAIL, None NOTE (ran, with a limit of the
+        container), 'skip' SKIP (not run here, and why)."""
+        status = {True: 'PASS', False: 'FAIL', None: 'NOTE', 'skip': 'SKIP'}[ok]
         self.results.append((case, status, str(detail)[:600]))
         print(f'[{self.distro}] {status} {case}' + (f': {detail}'[:400] if detail and ok is not True else ''), flush=True)
 
@@ -309,8 +311,20 @@ class Box:
                                  ('kptr-restrict', 'kernel.kptr_restrict', '/etc/sysctl.d/90-bigman-kptr-restrict.conf'),
                                  ('dmesg-restrict', 'kernel.dmesg_restrict', '/etc/sysctl.d/90-bigman-dmesg-restrict.conf')]:
             e = self.admin('--explain', f'sysctl-set.{short}', user='alice', uid=None)
+            now = self.out(f'cat /proc/sys/{key.replace(".", "/")}')
+            if e['outcome'] == 'refused' and now != '0' and 'not 0' in e.get('error', ''):
+                # Containers share the host kernel's settings, and Bigman sets
+                # one to 1 only from 0. What can be checked: root is refused too
+                # and writes nothing.
+                r = self.admin(f'sysctl-set.{short}')
+                self.record(f'sysctl-set.{short}: with {key} at {now}, refused as root and nothing written',
+                            r['outcome'] == 'refused' and 'not 0' in r.get('error', '') and self.out(f'test -e {file} && echo present || echo gone') == 'gone',
+                            r.get('error'))
+                self.record(f'sysctl-set.{short} and sysctl-reset.{short}: not exercised', 'skip',
+                            f'this host\'s kernel has {key} = {now}, not 0, so there is nothing for Bigman to set')
+                continue
             if e['outcome'] != 'explained':
-                self.record(f'sysctl-set.{short}: explained', None, e.get('error'))
+                self.record(f'sysctl-set.{short}: explained', False, e.get('error'))
                 continue
             r = self.admin(f'sysctl-set.{short}', f'--expect={e["digest"]}')
             content = self.out(f'cat {file}; stat -c "%U %a" {file}')
@@ -476,7 +490,7 @@ def main() -> int:
     out.write_text(json.dumps(summary, indent=1))
     failed = [(d, c, why) for d, s in summary.items() for c, st, why in s['results'] if st == 'FAIL']
     for d, s in summary.items():
-        counts = {k: sum(1 for _, st, _ in s['results'] if st == k) for k in ('PASS', 'FAIL', 'NOTE')}
+        counts = {k: sum(1 for _, st, _ in s['results'] if st == k) for k in ('PASS', 'FAIL', 'NOTE', 'SKIP')}
         print(f'{d}: {counts}')
     print(f'details in {out}')
     return 1 if failed else 0
