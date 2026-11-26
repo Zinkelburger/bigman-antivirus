@@ -317,7 +317,11 @@ class Box:
         path = paths[self.distro]
         if r:
             text = self.out(f'cat {path}; stat -c "%U %a" {path}')
-            self.record('hook-install: hook file written for /usr/bin/bigman, root:root 0644', '/usr/bin/bigman receipt --preview' in text and 'root 644' in text, text[-200:])
+            # dnf5's actions format writes a space inside one argument as
+            # backslash-space (libdnf5-actions(8)), so there the words of
+            # `/usr/bin/sh -c '...'` are joined by "\ ".
+            calls = re.search(r'/usr/bin/bigman(\\?) receipt\1 --preview', text)
+            self.record('hook-install: hook file written for /usr/bin/bigman, root:root 0644', bool(calls) and 'root 644' in text, text[-200:])
             if self.distro == 'fedora':
                 self.record('hook-install: dnf actions plugin installed first', self.sh('rpm -q libdnf5-plugin-actions').returncode == 0)
             u = self.explained_run(['hook-remove'], 'hook-remove (undo)')
