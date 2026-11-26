@@ -254,7 +254,7 @@ pub fn assess(r: &mut Report, files: &[File], git_config: Option<&str>) {
                             format!("Opening this folder in VS Code runs \"{label}\"")
                         },
                         evidence(f, at, &extra),
-                        "Read the task before opening the folder in a trusted window; VS Code asks only once per folder. Fake job interviews use exactly this: opening the project is the attack.",
+                        "Read the task before opening the folder in a trusted window; VS Code asks only once per folder. Fake job interviews use exactly this: opening the project runs their code.",
                     );
                 }
             }

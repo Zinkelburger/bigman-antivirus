@@ -2,7 +2,7 @@
 
 > Generated from `crates/core/src/rules/mod.rs`. Do not edit by hand: run `BIGMAN_UPDATE_RULES_DOC=1 cargo test -p bigman-core --test fixtures`.
 
-Every finding Bigman shows comes from one of these rules. Each has a synthetic fixture in `fixtures/<rule-id>/` that must fire it.
+Every finding the desktop app, the `bigman` command and `bigmand` show comes from one of these rules. Each has a synthetic fixture in `fixtures/<rule-id>/` that must fire it. The browser extension's link and page checks (`domain.*`, `url.*`, `email.*`, `phone.*`, `page.clickfix`, `list.match`) are its own, in `browser-extension/link-detector.js` with their tests in `browser-extension/tests/`, and are not listed here.
 
 | Rule | Severity | Title | Threats |
 |---|---|---|---|
@@ -980,7 +980,7 @@ What you can do: Move the key to /etc/apt/keyrings and reference it with signed-
 
 **An apt source accepts expired metadata** (Review)
 
-check-valid-until=no lets a mirror keep serving an old snapshot that hides security updates (a freeze attack).
+check-valid-until=no lets a mirror keep serving an old snapshot that hides security updates.
 
 What you can do: Remove the option unless the source is an archive snapshot pinned on purpose.
 

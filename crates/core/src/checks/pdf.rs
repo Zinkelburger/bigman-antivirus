@@ -12,7 +12,7 @@ fn scan_pdf_inner(store: &Store, path: &Path, stop: &Cancel) -> Result<Report> {
     }
     let mut r = Report::new("PDF triage", path.display());
     r.sha256 = Some(digest(&bytes));
-    r.coverage.push("Deterministic PDF triage, not an exploit/safety verdict. Encrypted/compressed content and deceptive links can require further inspection. Parsing never executes document actions.".into());
+    r.coverage.push("Deterministic PDF triage, not a verdict on the document. Encrypted/compressed content and deceptive links can require further inspection. Parsing never executes document actions.".into());
     let mut normalized = vec![];
     let mut i = 0;
     while i < bytes.len() {

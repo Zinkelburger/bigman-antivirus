@@ -333,7 +333,7 @@ pub const RULES: &[Rule] = &[
         "A keyring in /etc/apt/trusted.gpg.d or the legacy trusted.gpg that no distribution ships can sign packages for any source, the distribution's own included.",
         "Move the key to /etc/apt/keyrings and reference it with signed-by= from its own source.", ["DP-03"]),
     rule!("channel.expiry-check-off", Review, "An apt source accepts expired metadata",
-        "check-valid-until=no lets a mirror keep serving an old snapshot that hides security updates (a freeze attack).",
+        "check-valid-until=no lets a mirror keep serving an old snapshot that hides security updates.",
         "Remove the option unless the source is an archive snapshot pinned on purpose.", ["DP-05"]),
     rule!("channel.stale-metadata", Review, "Package lists are more than two weeks old",
         "The newest metadata from the distribution's own repositories was published over 14 days ago. Either the lists are not being refreshed, or a mirror is serving a frozen copy.",
@@ -631,7 +631,7 @@ pub fn infos() -> Vec<RuleInfo> {
 /// docs/rules.md, generated from the registry; a test keeps the file current.
 pub fn markdown() -> String {
     let mut out = String::from(
-        "# Bigman rules\n\n> Generated from `crates/core/src/rules/mod.rs`. Do not edit by hand: run `BIGMAN_UPDATE_RULES_DOC=1 cargo test -p bigman-core --test fixtures`.\n\nEvery finding Bigman shows comes from one of these rules. Each has a synthetic fixture in `fixtures/<rule-id>/` that must fire it.\n\n| Rule | Severity | Title | Threats |\n|---|---|---|---|\n",
+        "# Bigman rules\n\n> Generated from `crates/core/src/rules/mod.rs`. Do not edit by hand: run `BIGMAN_UPDATE_RULES_DOC=1 cargo test -p bigman-core --test fixtures`.\n\nEvery finding the desktop app, the `bigman` command and `bigmand` show comes from one of these rules. Each has a synthetic fixture in `fixtures/<rule-id>/` that must fire it. The browser extension's link and page checks (`domain.*`, `url.*`, `email.*`, `phone.*`, `page.clickfix`, `list.match`) are its own, in `browser-extension/link-detector.js` with their tests in `browser-extension/tests/`, and are not listed here.\n\n| Rule | Severity | Title | Threats |\n|---|---|---|---|\n",
     );
     for r in RULES {
         out.push_str(&format!(

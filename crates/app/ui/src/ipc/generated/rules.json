@@ -1089,7 +1089,7 @@
     "id": "channel.expiry-check-off",
     "severity": "review",
     "title": "An apt source accepts expired metadata",
-    "explanation": "check-valid-until=no lets a mirror keep serving an old snapshot that hides security updates (a freeze attack).",
+    "explanation": "check-valid-until=no lets a mirror keep serving an old snapshot that hides security updates.",
     "remediation": "Remove the option unless the source is an archive snapshot pinned on purpose.",
     "threats": [
       "DP-05"

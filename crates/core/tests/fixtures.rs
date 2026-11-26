@@ -526,6 +526,32 @@ fn rule_ids_in_source_and_registry_match() {
 }
 
 #[test]
+fn rule_text_has_no_alarm_or_reassurance_words() {
+    // PRODUCT.md's voice: no alarm words and no reassurance words in what a
+    // rule tells you (the same list the UI's gallery test holds). Names that
+    // only contain one, such as Secure Boot, are not the word.
+    let banned = regex::Regex::new(
+        r"(?i)\b(threats?|attacks?|infected|dangers?|dangerous|critical|safe|safely|safety|clean|protected|secure)\b",
+    )
+    .unwrap();
+    let mut found = vec![];
+    for r in rules::RULES {
+        for text in [r.title, r.explanation, r.remediation] {
+            let text = text
+                .replace("Secure Boot", "")
+                .replace("password-protected", "");
+            if let Some(m) = banned.find(&text) {
+                found.push(format!("{}: {:?}", r.id, m.as_str()));
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "alarm or reassurance words in rule text: {found:?}"
+    );
+}
+
+#[test]
 fn ui_rules_snapshot_is_current() {
     // Browser dev mode has no daemon; its mock serves this copy of the registry.
     let path = repo().join("crates/app/ui/src/ipc/generated/rules.json");
