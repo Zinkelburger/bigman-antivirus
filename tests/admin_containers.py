@@ -49,7 +49,9 @@ RUN groupadd -f docker && useradd -m -u 1000 alice && usermod -aG docker alice \
 CMD ["/sbin/init"]
 ''',
     'arch': '''FROM docker.io/library/archlinux:latest
-RUN pacman -Syu --noconfirm --needed polkit firewalld ufw openssh cups-browsed rpcbind procps-ng expect python iptables-nft nftables \\
+# cups: cups-browsed.service Requires= cups.service, and Arch's cups-browsed
+# depends only on libcups, so without it the service cannot start.
+RUN pacman -Syu --noconfirm --needed polkit firewalld ufw openssh cups cups-browsed rpcbind procps-ng expect python iptables-nft nftables \\
  && pacman -Scc --noconfirm
 RUN groupadd -f docker && useradd -m -u 1000 alice && usermod -aG docker alice \\
  && echo 'root:rootpw' | chpasswd && echo 'alice:alicepw' | chpasswd
