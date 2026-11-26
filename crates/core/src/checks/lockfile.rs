@@ -143,25 +143,21 @@ fn yarn(text: &str) -> Vec<Locked> {
                 install_script: false,
             });
         } else if let Some(c) = current.as_mut() {
-            let t = line.trim();
-            let value = |k: &str| {
-                t.strip_prefix(k)
-                    .map(|v| v.trim().trim_matches('"').to_string())
+            // The entry's own fields sit two spaces in; deeper lines belong to
+            // `dependencies:` and the like, whose keys are package names.
+            if line.len() - line.trim_start_matches(' ').len() != 2 {
+                continue;
+            }
+            let Some((key, v)) = yarn_field(line.trim()) else {
+                continue;
             };
-            if berry {
-                if let Some(v) = value("version:") {
-                    c.version = v;
-                } else if let Some(v) = value("resolution:") {
-                    c.resolved = Some(berry_source(&v));
-                } else if let Some(v) = value("checksum:") {
-                    c.integrity = Some(v);
-                }
-            } else if let Some(v) = value("version ") {
-                c.version = v;
-            } else if let Some(v) = value("resolved ") {
-                c.resolved = Some(v);
-            } else if let Some(v) = value("integrity ") {
-                c.integrity = Some(v);
+            match (berry, key) {
+                (_, "version") => c.version = v,
+                (true, "resolution") => c.resolved = Some(berry_source(&v)),
+                (true, "checksum") => c.integrity = Some(v),
+                (false, "resolved") => c.resolved = Some(v),
+                (false, "integrity") => c.integrity = Some(v),
+                _ => {}
             }
         }
     }
@@ -173,6 +169,29 @@ fn yarn(text: &str) -> Vec<Locked> {
             .is_some_and(|r| r.starts_with("workspace:"))
     });
     out
+}
+
+/// One `key value` field line of a Yarn lockfile, as both formats accept it:
+/// the key bare or quoted, then a colon (always in Berry's YAML, optional in
+/// v1), then the value, bare or quoted.
+fn yarn_field(t: &str) -> Option<(&str, String)> {
+    let (key, rest) = match t.strip_prefix(['"', '\'']) {
+        Some(q) => {
+            let end = q.find(['"', '\''])?;
+            (&q[..end], &q[end + 1..])
+        }
+        None => {
+            let end = t
+                .find(|c: char| c == ':' || c.is_whitespace())
+                .unwrap_or(t.len());
+            (&t[..end], &t[end..])
+        }
+    };
+    let rest = rest.strip_prefix(':').unwrap_or(rest);
+    if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    Some((key, rest.trim().trim_matches(['"', '\'']).to_string()))
 }
 
 /// Where a Berry `resolution` downloads from: `npm:1.2.0`, `https://…`,
@@ -207,8 +226,21 @@ fn pnpm(text: &str) -> Vec<Locked> {
     let mut out = vec![];
     let mut in_packages = false;
     let mut current: Option<Locked> = None;
+    // Inside a `resolution:` written as a block rather than `{...}`.
+    let mut block = false;
     let indent = |l: &str| l.len() - l.trim_start_matches(' ').len();
+    let resolution = |c: &mut Locked, part: &str| match part
+        .split_once(": ")
+        .map(|(k, v)| (k.trim(), v.trim().trim_matches(['\'', '"'])))
+    {
+        Some(("integrity", v)) => c.integrity = Some(v.into()),
+        Some(("tarball", v)) => c.resolved = Some(v.into()),
+        Some(("repo", v)) => c.resolved = Some(format!("git+{v}")),
+        Some(("directory", v)) => c.resolved = Some(format!("file:{v}")),
+        _ => {}
+    };
     for line in text.lines() {
+        let line = yaml_uncommented(line);
         if line.trim().is_empty() {
             continue;
         }
@@ -221,6 +253,13 @@ fn pnpm(text: &str) -> Vec<Locked> {
             continue;
         }
         let t = line.trim();
+        if block && indent(line) > 4 {
+            if let Some(c) = current.as_mut() {
+                resolution(c, t);
+            }
+            continue;
+        }
+        block = false;
         if indent(line) == 2 && t.ends_with(':') {
             out.extend(current.take());
             let key = t.trim_end_matches(':').trim_matches(['\'', '"']);
@@ -233,15 +272,11 @@ fn pnpm(text: &str) -> Vec<Locked> {
                 install_script: false,
             });
         } else if let Some(c) = current.as_mut().filter(|_| indent(line) == 4) {
-            if let Some(rest) = t.strip_prefix("resolution: {") {
+            if t == "resolution:" {
+                block = true;
+            } else if let Some(rest) = t.strip_prefix("resolution: {") {
                 for part in rest.trim_end_matches('}').split(", ") {
-                    match part.split_once(": ") {
-                        Some(("integrity", v)) => c.integrity = Some(v.into()),
-                        Some(("tarball", v)) => c.resolved = Some(v.into()),
-                        Some(("repo", v)) => c.resolved = Some(format!("git+{v}")),
-                        Some(("directory", v)) => c.resolved = Some(format!("file:{v}")),
-                        _ => {}
-                    }
+                    resolution(c, part);
                 }
             } else if let Some(v) = t.strip_prefix("name: ") {
                 c.name = v.trim_matches(['\'', '"']).into();
@@ -254,6 +289,41 @@ fn pnpm(text: &str) -> Vec<Locked> {
     }
     out.extend(current);
     out
+}
+
+/// A YAML line without its comment: from a `#` that starts the line or
+/// follows a space, outside quotes.
+fn yaml_uncommented(line: &str) -> &str {
+    let mut quote = None;
+    let mut prev = ' ';
+    for (i, c) in line.char_indices() {
+        match (quote, c) {
+            (None, '#') if prev == ' ' => return line[..i].trim_end(),
+            (None, '\'' | '"') => quote = Some(c),
+            (Some(q), c) if c == q => quote = None,
+            _ => {}
+        }
+        prev = c;
+    }
+    line
+}
+
+/// Why the `packages:` map of a pnpm lockfile was not read in full: written
+/// inline, or with its entries indented other than the two spaces pnpm writes.
+fn pnpm_layout(text: &str) -> Option<String> {
+    let mut lines = text.lines().map(yaml_uncommented);
+    let header = lines.find(|l| l.starts_with("packages:"))?;
+    let inline = header["packages:".len()..].trim();
+    if !inline.is_empty() && inline != "{}" {
+        return Some("Its packages are written inline, which Bigman does not read".into());
+    }
+    let first = lines.find(|l| !l.trim().is_empty())?;
+    let indent = first.len() - first.trim_start_matches(' ').len();
+    (indent != 0 && indent != 2).then(|| {
+        format!(
+            "Its packages are indented by {indent} spaces; Bigman reads the two that pnpm writes"
+        )
+    })
 }
 
 /// Name and version from a pnpm package key, leaving both empty when the key is
@@ -313,8 +383,29 @@ fn bun(text: &str) -> Result<Vec<Locked>> {
         .collect())
 }
 
-/// Cargo: `[[package]]` tables with `name`, `version`, `source`, `checksum`.
+/// Cargo: `[[package]]` tables with `name`, `version`, `source`, `checksum`,
+/// read as TOML. A file that is not TOML, which Cargo would refuse, is read
+/// line by line as Cargo writes it.
 fn cargo(text: &str) -> Vec<Locked> {
+    if let Ok(t) = text.parse::<toml::Table>() {
+        let s = |p: &toml::Value, k: &str| p.get(k).and_then(|v| v.as_str()).map(str::to_string);
+        return t
+            .get("package")
+            .and_then(|p| p.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|p| {
+                Some(Locked {
+                    name: s(p, "name").unwrap_or_default(),
+                    version: s(p, "version").unwrap_or_default(),
+                    // Workspace members have no source; they are the project itself.
+                    resolved: Some(s(p, "source")?),
+                    integrity: s(p, "checksum"),
+                    install_script: false,
+                })
+            })
+            .collect();
+    }
     let mut out = vec![];
     let mut current: Option<Locked> = None;
     for line in text.lines() {
@@ -370,6 +461,9 @@ pub fn unsupported(format: Format, text: &str, parsed: &[Locked]) -> Option<Stri
             return Some(format!(
                 "pnpm lockfileVersion {version:?} is not one Bigman reads (5, 6 and 9 are)"
             ));
+        }
+        if let Some(why) = pnpm_layout(text) {
+            return Some(why);
         }
     }
     let unnamed = parsed
@@ -750,6 +844,53 @@ mod tests {
         assert_eq!(
             x.integrity, None,
             "an owner name starting with sha is not a hash"
+        );
+    }
+
+    /// The rules that fire on one lockfile, and whether it was read in full.
+    fn lint(format: Format, text: &str) -> (Vec<String>, bool) {
+        let parsed = parse(format, text).unwrap();
+        let mut r = Report::new("Lockfile check", "test");
+        assess(&mut r, "lock", &parsed, None);
+        let complete = unsupported(format, text, &parsed).is_none();
+        (r.findings.into_iter().map(|f| f.rule).collect(), complete)
+    }
+
+    #[test]
+    fn a_git_source_is_seen_however_the_lockfile_spells_it() {
+        let git = "lockfile.non-registry".to_string();
+        // Yarn v1 accepts a quoted key and a colon after a key; a field under
+        // `dependencies:` is a dependency's name, not the entry's own field.
+        for text in [
+            "x@^1:\n  version \"1.0.0\"\n  \"resolved\" \"git+ssh://git@example.invalid/x.git#abc\"\n  integrity sha512-abc\n",
+            "x@^1:\n  version \"1.0.0\"\n  resolved: \"git+ssh://git@example.invalid/x.git#abc\"\n  integrity sha512-abc\n",
+            "x@^1:\n  version \"1.0.0\"\n  resolved \"git+ssh://git@example.invalid/x.git#abc\"\n  integrity sha512-abc\n  dependencies:\n    resolved \"https://registry.yarnpkg.com/resolved/-/resolved-1.0.0.tgz\"\n",
+        ] {
+            let (fired, complete) = lint(Format::Yarn, text);
+            assert_eq!((fired, complete), (vec![git.clone()], true), "{text}");
+        }
+        // Yarn Berry is YAML: a quoted key is the same key.
+        let berry = "__metadata:\n  version: 8\n\n\"x@npm:^1\":\n  version: 1.0.0\n  \"resolution\": \"x@git+ssh://git@example.invalid/x.git#commit=abc\"\n  checksum: 10c0/abc\n";
+        assert_eq!(lint(Format::Yarn, berry), (vec![git.clone()], true));
+        // Cargo.lock is TOML: spacing around `=` is free.
+        let cargo = "version = 4\n\n[[package]]\nname=\"x\"\nversion=\"1.0.0\"\nsource=\"git+https://example.invalid/x.git#abc\"\n";
+        assert_eq!(lint(Format::Cargo, cargo), (vec![git.clone()], true));
+        // pnpm is YAML too. A block-style resolution, entries indented by four
+        // and a flow mapping were read as nothing, silently.
+        let block = "lockfileVersion: '9.0'\n\npackages:\n\n  x@1.0.0:\n    resolution:\n      tarball: https://example.invalid/x.tgz\n";
+        let indented = "lockfileVersion: '9.0'\n\npackages:\n\n    x@1.0.0:\n        resolution: {tarball: https://example.invalid/x.tgz}\n";
+        let flow = "lockfileVersion: '9.0'\npackages: {x@1.0.0: {resolution: {tarball: https://example.invalid/x.tgz}}}\n";
+        for text in [block, indented, flow] {
+            let (fired, complete) = lint(Format::Pnpm, text);
+            assert!(fired.contains(&git) || !complete, "{text}: {fired:?}");
+        }
+        // A comment after a key is still that key.
+        let comment = "lockfileVersion: '9.0'\n\npackages:\n\n  x@1.0.0: # pinned\n    resolution: {tarball: https://example.invalid/x.tgz}\n";
+        assert_eq!(lint(Format::Pnpm, comment), (vec![git], true));
+        // pnpm's own empty map is complete.
+        assert_eq!(
+            lint(Format::Pnpm, "lockfileVersion: '9.0'\npackages: {}\n"),
+            (vec![], true)
         );
     }
 
