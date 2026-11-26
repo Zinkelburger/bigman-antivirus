@@ -10,7 +10,7 @@ use bigman_core::{
 use serde::{Deserialize, Serialize};
 use std::{
     io::{Read, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 const MAX_MESSAGE: usize = 64 * 1024;
 #[derive(Deserialize)]
@@ -68,32 +68,23 @@ pub fn handle(store: &Store, req: Request, stop: &Cancel) -> Result<Response> {
         if url.scheme() != "https" {
             bail!("Native installer previews require HTTPS URLs; select local scripts in the desktop app");
         }
-        inspect::inspect(
-            store,
-            req.url
-                .as_deref()
-                .ok_or_else(|| anyhow::anyhow!("Missing URL"))?,
-            stop,
-        )?
-    } else {
-        let p = PathBuf::from(
-            req.file_path
+        // The address as parsed, not the text sent: the parser accepts "HTTPS://" and
+        // leading spaces, which the inspector would read as a local file path.
+        inspect::inspect(store, url.as_str(), stop)?
+    } else if ["", "scan", "pdf", "inspect-file"].contains(&req.op.as_str()) {
+        let p = download_path(
+            &req.file_path
                 .ok_or_else(|| anyhow::anyhow!("Missing filePath"))?,
-        );
-        if std::fs::symlink_metadata(&p)?.file_type().is_symlink() {
-            bail!("Download path must not be a symlink");
-        }
-        let p = std::fs::canonicalize(p)?;
-        let downloads = std::fs::canonicalize(setup::downloads())?;
-        if !p.starts_with(downloads) || !p.is_file() {
-            bail!("Browser scans are restricted to regular files in ~/Downloads. Open other files explicitly in the desktop app.");
-        }
+            &setup::downloads(),
+            &bigman_core::store::home(),
+        )?;
         match req.op.as_str() {
             "" | "scan" => scan::scan(store, &p, stop)?,
             "pdf" => pdf::scan_pdf(store, &p, stop)?,
-            "inspect-file" => inspect::inspect(store, &p.to_string_lossy(), stop)?,
-            _ => bail!("Unsupported native operation"),
+            _ => inspect::inspect(store, &p.to_string_lossy(), stop)?,
         }
+    } else {
+        bail!("Unsupported native operation");
     };
     Ok(Response {
         status: status_of(&report).into(),
@@ -111,6 +102,35 @@ fn status_of(report: &Report) -> &'static str {
     } else {
         "NO_FINDINGS"
     }
+}
+/// The file a browser download handoff names, if it is a regular file in the
+/// downloads folder. A browser extension can send any path, so every other
+/// answer is the same refusal: it does not tell which files exist elsewhere.
+fn download_path(requested: &str, downloads: &Path, home: &Path) -> Result<PathBuf> {
+    let downloads = std::fs::canonicalize(downloads).map_err(|e| {
+        anyhow::anyhow!(
+            "Your downloads folder {} cannot be read: {e}",
+            downloads.display()
+        )
+    })?;
+    // A downloads folder that is the home folder, or one above it, would let a
+    // handoff read any file there (XDG_DOWNLOAD_DIR="$HOME/Downloads/..", a link to $HOME).
+    if std::fs::canonicalize(home).is_ok_and(|home| home.starts_with(&downloads)) {
+        bail!("Your downloads folder is {}, which is your home folder or above it, so Bigman does not take files from the browser. Set XDG_DOWNLOAD_DIR in ~/.config/user-dirs.dirs to a folder of its own.", downloads.display());
+    }
+    let refused = || {
+        anyhow::anyhow!("Browser scans are restricted to regular files in your downloads folder ({}). Open other files explicitly in the desktop app.", downloads.display())
+    };
+    let p = PathBuf::from(requested);
+    // The file itself must not be a link; links in the folders above it resolve below.
+    if std::fs::symlink_metadata(&p).map_or(true, |m| m.file_type().is_symlink()) {
+        return Err(refused());
+    }
+    let p = std::fs::canonicalize(p).map_err(|_| refused())?;
+    if !p.starts_with(&downloads) || !p.is_file() {
+        return Err(refused());
+    }
+    Ok(p)
 }
 pub fn host(store: &Store, stop: &Cancel) -> Result<()> {
     let response = match read_frame(&mut std::io::stdin()).and_then(|r| handle(store, r, stop)) {
@@ -168,6 +188,121 @@ mod tests {
                 .unwrap();
             assert!(e.to_string().contains("repository address"), "{url}: {e}");
         }
+    }
+    fn request(op: &str, file_path: Option<&str>, url: Option<&str>) -> Request {
+        Request {
+            op: op.into(),
+            file_path: file_path.map(Into::into),
+            url: url.map(Into::into),
+        }
+    }
+    #[test]
+    fn installer_previews_inspect_the_address_that_was_checked() {
+        // The URL parser accepts an upper-case scheme and leading spaces; the
+        // inspector must get the address it checked, never the raw text, which
+        // it would read as a local file path.
+        let d = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(d.path().join("state"))).unwrap();
+        for url in [
+            "HTTPS://user:pw@example.invalid/install.sh",
+            "  https://user:pw@example.invalid/install.sh",
+            "ht\ttps://user:pw@example.invalid/install.sh",
+        ] {
+            let r = handle(
+                &store,
+                request("inspect-url", None, Some(url)),
+                &bigman_core::runner::cancel(),
+            )
+            .unwrap()
+            .report
+            .unwrap();
+            assert!(
+                r.subject.starts_with("https://user:"),
+                "{url:?}: {}",
+                r.subject
+            );
+            assert!(
+                !r.errors.iter().any(|e| e.contains("Cannot open")),
+                "{url:?}: {:?}",
+                r.errors
+            );
+        }
+    }
+    #[test]
+    fn a_download_handoff_reads_only_regular_files_in_the_downloads_folder() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        let downloads = home.join("Downloads");
+        std::fs::create_dir_all(downloads.join("sub")).unwrap();
+        std::fs::write(downloads.join("sub/tool.sh"), "echo hi\n").unwrap();
+        std::fs::write(home.join(".secret"), "key").unwrap();
+        std::os::unix::fs::symlink(home.join(".secret"), downloads.join("link")).unwrap();
+        std::os::unix::fs::symlink(&home, downloads.join("up")).unwrap();
+        let ok = download_path(
+            downloads.join("sub/tool.sh").to_str().unwrap(),
+            &downloads,
+            &home,
+        )
+        .unwrap();
+        assert_eq!(
+            ok,
+            std::fs::canonicalize(downloads.join("sub/tool.sh")).unwrap()
+        );
+        // Every refusal reads the same, so the answer does not tell which files exist elsewhere.
+        let refusals: Vec<String> = [
+            home.join(".secret"),
+            home.join("missing"),
+            downloads.join("link"),
+            downloads.join("up/.secret"),
+            downloads.join("sub"),
+            downloads.join("../.secret"),
+            PathBuf::from("/etc/hostname"),
+            PathBuf::from("/nonexistent-bigman-test/file"),
+        ]
+        .iter()
+        .map(|p| {
+            download_path(p.to_str().unwrap(), &downloads, &home)
+                .unwrap_err()
+                .to_string()
+        })
+        .collect();
+        assert!(refusals.iter().all(|r| r == &refusals[0]), "{refusals:#?}");
+        assert!(refusals[0].contains("Downloads"), "{}", refusals[0]);
+    }
+    #[test]
+    fn a_downloads_folder_that_is_the_home_folder_or_above_it_is_refused() {
+        // XDG_DOWNLOAD_DIR="$HOME/Downloads/..", a Downloads link to $HOME, or "/":
+        // the handoff would read any file under it.
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        std::fs::create_dir_all(home.join("Downloads")).unwrap();
+        std::fs::write(home.join(".secret"), "key").unwrap();
+        for downloads in [
+            home.join("Downloads/.."),
+            d.path().to_path_buf(),
+            PathBuf::from("/"),
+        ] {
+            let e = download_path(home.join(".secret").to_str().unwrap(), &downloads, &home)
+                .unwrap_err();
+            assert!(
+                e.to_string().contains("home folder"),
+                "{}: {e}",
+                downloads.display()
+            );
+        }
+    }
+    #[test]
+    fn an_unknown_operation_is_refused_before_any_file_is_looked_at() {
+        let d = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(d.path().join("state"))).unwrap();
+        let e = handle(
+            &store,
+            request("delete", Some("/nonexistent-bigman-test/file"), None),
+            &bigman_core::runner::cancel(),
+        )
+        .err()
+        .unwrap();
+        assert_eq!(e.to_string(), "Unsupported native operation");
     }
     #[test]
     fn status_says_what_the_report_says() {
