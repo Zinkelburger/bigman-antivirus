@@ -695,7 +695,11 @@ pub fn changes(store: &Store, stop: &Cancel) -> Result<Report> {
         .filter(|e| e.hash.is_none())
         .count();
     if metadata_only > 0 {
-        r.coverage.push(format!("{metadata_only} files are readable only by root, so their mode, owner and size are compared but not their content."));
+        r.coverage.push(if metadata_only == 1 {
+            "1 file is readable only by root, so its mode, owner and size are compared but not its content.".to_string()
+        } else {
+            format!("{metadata_only} files are readable only by root, so their mode, owner and size are compared but not their content.")
+        });
     }
     r.coverage.push("sudoers and root's crontab need the optional helper; project workflow files are not covered yet.".into());
     let old = accepted(store, &mut r)?;
@@ -798,7 +802,11 @@ fn shadowing(
             system.display()
         ),
         evidence(path, e, a),
-        &format!("Every `{name}` you type now runs this file. Read it; if you did not put it there, delete it and check what you ran just before it appeared."),
+        &if first_seen {
+            format!("Every `{name}` you type runs this file. Tools installed with pip or npm for your account often put a newer copy of a system command here. Read it; if you did not put it there, delete it.")
+        } else {
+            format!("Every `{name}` you type now runs this file. Read it; if you did not put it there, delete it and check what you ran just before it appeared.")
+        },
     );
     true
 }
@@ -1114,6 +1122,44 @@ mod live {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// On the first inventory, a pip-installed ~/.local/bin/idna that hides
+    /// /usr/bin/idna was told it "now runs" and to check what ran "just before
+    /// it appeared", though it was there before Bigman looked.
+    #[test]
+    fn a_command_already_there_is_not_told_it_just_appeared() {
+        let entry = Entry {
+            hash: Some("ab".into()),
+            bytes: 2,
+            mode: 0o100755,
+            uid: 1000,
+            gid: 1000,
+            caps: None,
+            category: Category::Commands,
+            shadows: Some("/usr/bin/tool".into()),
+            version: None,
+        };
+        let path = Path::new("/home/u/.local/bin/tool");
+        let mut first = Report::new("t", "t");
+        assert!(shadowing(&mut first, path, &entry, None, true));
+        let f = &first.findings[0];
+        assert_eq!(
+            (f.severity, f.summary.as_str()),
+            (
+                Severity::Review,
+                "/home/u/.local/bin/tool runs instead of /usr/bin/tool"
+            )
+        );
+        assert!(
+            !f.action.contains(" now ") && !f.action.contains("appeared"),
+            "{}",
+            f.action
+        );
+        let mut new = Report::new("t", "t");
+        shadowing(&mut new, path, &entry, None, false);
+        assert_eq!(new.findings[0].severity, Severity::High);
+        assert!(new.findings[0].action.contains("now runs"));
+    }
 
     #[test]
     fn extensions_are_keyed_by_id_and_skip_obsolete_folders() {
