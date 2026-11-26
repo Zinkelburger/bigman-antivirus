@@ -164,12 +164,22 @@ pub fn inventory(path: &Path) -> Result<Report> {
                 gyp_build(&mut r, p, &value, &gyp, &text);
             }
             if let Some(scripts) = value["scripts"].as_object() {
-                for command in scripts.values().filter_map(|s| s.as_str()) {
+                let dependency = in_dependency(p);
+                for (name, command) in scripts.iter().filter_map(|(n, s)| Some((n, s.as_str()?))) {
+                    // The shell rules read what runs on install, and the project's
+                    // own shell scripts; other JavaScript is not shell, and its
+                    // words (`source =`, `node --test`) are not findings.
+                    let hook = install_hook(name, dependency);
+                    if dependency && !hook {
+                        continue;
+                    }
                     for token in command.split_whitespace().filter(|t| {
-                        t.ends_with(".js")
-                            || t.ends_with(".cjs")
-                            || t.ends_with(".mjs")
-                            || t.ends_with(".sh")
+                        let t = t.trim_matches(['\'', '"']);
+                        t.ends_with(".sh")
+                            || (hook
+                                && (t.ends_with(".js")
+                                    || t.ends_with(".cjs")
+                                    || t.ends_with(".mjs")))
                     }) {
                         let candidate = p.parent().unwrap().join(token.trim_matches(['\'', '"']));
                         if let Ok(c) = fs::canonicalize(candidate) {
@@ -467,21 +477,56 @@ fn meta_line(meta: &fs::Metadata) -> String {
     }
 }
 
+/// Scripts npm runs by itself on `npm install`. In the project's own manifest
+/// that includes prepublish and prepare; an installed dependency runs only its
+/// install hooks (and prepare when it came from git, which the lockfile rules
+/// name). prepack runs only when a package is packed for publishing.
+fn install_hook(name: &str, dependency: bool) -> bool {
+    matches!(name, "preinstall" | "install" | "postinstall")
+        || (!dependency && matches!(name, "prepublish" | "prepare"))
+}
+
+/// A manifest of an installed dependency rather than of the project.
+fn in_dependency(p: &Path) -> bool {
+    p.components().any(|c| c.as_os_str() == "node_modules")
+}
+
 pub(crate) fn manifest(r: &mut Report, p: &Path, b: &[u8]) -> Result<()> {
     let v: serde_json::Value =
         serde_json::from_slice(b).with_context(|| format!("Invalid manifest {}", p.display()))?;
+    let dependency = in_dependency(p);
     if let Some(scripts) = v["scripts"].as_object() {
         for (name, command) in scripts {
-            let lifecycle = [
-                "preinstall",
-                "install",
-                "postinstall",
-                "prepare",
-                "prepublish",
-                "prepack",
-            ]
-            .contains(&name.as_str());
-            r.add(if lifecycle{"package.lifecycle"}else{"package.script"},if lifecycle{Severity::Review}else{Severity::Info},&format!("{}@{}: {name}",v["name"].as_str().unwrap_or("unnamed"),v["version"].as_str().unwrap_or("unknown")),format!("{}\n{}",p.display(),command.as_str().unwrap_or("invalid script")),"Review referenced source. Installation approvals do not constrain later runtime behavior.");
+            let lifecycle = install_hook(name, dependency);
+            // A dependency's other scripts (test, build, prepack) run only if
+            // someone runs them inside node_modules; npm never does.
+            if dependency && !lifecycle {
+                continue;
+            }
+            let rule = if lifecycle {
+                "package.lifecycle"
+            } else {
+                "package.script"
+            };
+            r.add(
+                rule,
+                if lifecycle {
+                    Severity::Review
+                } else {
+                    Severity::Info
+                },
+                &format!(
+                    "{}@{}: {name}",
+                    v["name"].as_str().unwrap_or("unnamed"),
+                    v["version"].as_str().unwrap_or("unknown")
+                ),
+                format!(
+                    "{}\n{}",
+                    p.display(),
+                    command.as_str().unwrap_or("invalid script")
+                ),
+                crate::rules::get(rule).map_or("", |r| r.remediation),
+            );
             if let Some(s) = command.as_str() {
                 source_findings(r, p, s.as_bytes());
             }
@@ -591,6 +636,46 @@ mod tests {
         let r = packages(&store, &project).unwrap();
         assert!(r.findings.iter().any(|f| f.rule == "package.lifecycle"));
         assert!(!project.join("MUST_NOT_EXIST").exists());
+    }
+
+    /// A real project's node_modules gave thousands of findings: every
+    /// dependency's test and build script (which npm never runs), prepack and
+    /// prepare of registry packages as install hooks, and shell rules matched
+    /// against the JavaScript those scripts named (`source = ...`).
+    #[test]
+    fn only_what_npm_install_runs_is_an_install_hook() {
+        let d = tempfile::tempdir().unwrap();
+        let project = d.path().join("project");
+        let dep = project.join("node_modules/dep");
+        fs::create_dir_all(dep.join("scripts")).unwrap();
+        fs::write(
+            project.join("package.json"),
+            r#"{"name":"app","version":"1","scripts":{"test":"node --test","prepare":"husky","prepack":"npm run build"}}"#,
+        )
+        .unwrap();
+        fs::write(
+            dep.join("package.json"),
+            r#"{"name":"dep","version":"2","scripts":{"test":"node -e 1","build":"node scripts/build.js","prepare":"tsc","prepack":"tsc","postinstall":"node scripts/install.js"}}"#,
+        )
+        .unwrap();
+        fs::write(dep.join("scripts/build.js"), "source = read();\n").unwrap();
+        fs::write(dep.join("scripts/install.js"), "const x = 1;\n").unwrap();
+        let r = inventory(&project).unwrap();
+        let mut got: Vec<(&str, &str)> = r
+            .findings
+            .iter()
+            .map(|f| (f.rule.as_str(), f.summary.as_str()))
+            .collect();
+        got.sort();
+        assert_eq!(
+            got,
+            [
+                ("package.lifecycle", "app@1: prepare"),
+                ("package.lifecycle", "dep@2: postinstall"),
+                ("package.script", "app@1: prepack"),
+                ("package.script", "app@1: test"),
+            ]
+        );
     }
 
     #[test]

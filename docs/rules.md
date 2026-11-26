@@ -276,7 +276,7 @@ What you can do: Read the ShellCheck code linked in the message to see what can 
 
 **Package runs a script during install** (Review)
 
-A preinstall, install, postinstall or prepare script runs automatically when the package is installed.
+A preinstall, install or postinstall script runs automatically when the package is installed; in the project's own package.json, so do prepare and prepublish on npm install.
 
 What you can do: Read the script and the files it calls. Turning off automatic install scripts for the project stops them running.
 
@@ -284,7 +284,7 @@ What you can do: Read the script and the files it calls. Turning off automatic i
 
 **Package defines a script** (Info)
 
-A script that runs only when you ask for it, for example npm test.
+A script in the project's package.json that runs only when you ask for it, for example npm test. Installed dependencies' own scripts are not listed: npm never runs them.
 
 What you can do: Read it before you run it.
 
