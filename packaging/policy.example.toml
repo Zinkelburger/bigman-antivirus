@@ -42,8 +42,9 @@
 # Check each new file in Downloads as it finishes downloading.
 # watch_downloads = true
 
-# Check each new project folder cloned or unpacked into ~/Projects, ~/src,
-# ~/code or Downloads.
+# Check each new project folder cloned or unpacked into ~/Projects,
+# ~/projects, ~/src, ~/code, ~/Code, ~/git, ~/dev, ~/repos, ~/workspace,
+# ~/Developer, ~/work or Downloads.
 # watch_projects = true
 
 # Download ClamAV's malware signatures once a day into Bigman's private folder

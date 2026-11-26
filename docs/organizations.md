@@ -12,7 +12,7 @@ It gives you three things:
 2. **Settings you lock** with a root-owned file, `/etc/bigman/policy.toml`: which automatic checks run, which notifications appear, and where records are written and what they contain.
 3. **A heartbeat** that says Bigman is running, which checks are on, whether your policy is in force and which version of it.
 
-It does not give you a server, a console, agent enrolment or remote control. There is nothing to connect to: **your SIEM is the console**. Bigman sends nothing over the network itself, cannot be told to run a scan, change a setting or fetch a file from a distance, and is not an EDR: it observes and explains; it does not block, quarantine on its own or respond to incidents.
+It does not give you a server, a console, agent enrolment or remote control. There is nothing to connect to: **your SIEM is the console**. Bigman sends no records over the network itself (its own network use is downloading public security data and malware signatures), cannot be told to run a scan, change a setting or fetch a file from a distance, and is not an EDR: it observes and explains; it does not block, quarantine on its own or respond to incidents.
 
 ## Rolling Bigman out
 
@@ -262,7 +262,7 @@ url = "https://intranet.example/security"
 |---|---|---|
 | `checks.check_updates` | true/false | The daily security-update check (downloads public advisory data; no package list is sent) |
 | `checks.watch_downloads` | true/false | Check each new file in Downloads |
-| `checks.watch_projects` | true/false | Check each new project folder in `~/Projects`, `~/src`, `~/code` or Downloads |
+| `checks.watch_projects` | true/false | Check each new project folder in `~/Projects`, `~/projects`, `~/src`, `~/code`, `~/Code`, `~/git`, `~/dev`, `~/repos`, `~/workspace`, `~/Developer`, `~/work` or Downloads |
 | `checks.update_signatures` | true/false | Download ClamAV's malware signatures once a day into Bigman's private folder (public data; nothing is sent) |
 | `notifications.findings` | true/false | Desktop notifications for anything rated Review or High |
 | `notifications.new_connections` | true/false | … for a program reaching the network or somewhere new for the first time |
@@ -271,10 +271,10 @@ url = "https://intranet.example/security"
 | `notifications.denials` | true/false | … for SELinux and AppArmor denials |
 | `export.journald` | true/false | Write records to the system journal (recommended) |
 | `export.file` | path or `false` | Write records as JSON lines to this file; `%u` is the user name, `%h` the home folder, `%%` a percent sign. `false` keeps the file sink off |
-| `export.min_severity` | `"info"`, `"review"`, `"high"` | Timeline entries below this are not sent; heartbeats and lifecycle records always are |
+| `export.min_severity` | `"info"`, `"review"`, `"high"` | Timeline entries below this are not sent, nor the `item_closed` and `item_reopened` records of an entry below it; heartbeats and the other lifecycle records always are |
 | `export.evidence` | `"full"`, `"none"` | Whether records include each entry's evidence (matched lines, up to 8 KiB) |
 | `export.heartbeat_secs` | 60 to 86400 | Seconds between heartbeats |
-| `contact.name`, `contact.email`, `contact.url` | text, one line each | Shown to the employee in Setup as who to ask |
+| `contact.name`, `contact.email`, `contact.url` | text, one line of at most 200 characters each | Shown to the employee in Setup as who to ask |
 
 Notifications only choose what interrupts the employee; Activity and the export keep every entry whatever they say.
 
@@ -291,7 +291,7 @@ sudo install -D -o root -g root -m 0644 policy.toml /etc/bigman/policy.toml
 ### Checking a file
 
 ```sh
-bigman policy check policy.toml --skip-ownership     # in your repository: everything but the ownership test
+bigman policy check policy.toml --skip-ownership     # in your repository: the contents only, without the ownership, symbolic-link and size tests
 bigman policy check /etc/bigman/policy.toml          # on a laptop: exactly as bigmand reads it
 bigman --json policy check /etc/bigman/policy.toml   # the same as JSON
 bigman policy status                                 # what bigmand applies now, and why not; --json
@@ -310,7 +310,7 @@ bigman policy status                                 # what bigmand applies now,
 | Owned by someone other than root, or writable by group or others (the file or a folder above it) | Nothing applies | `policy_error: "untrusted"` |
 | A symbolic link (the file or a folder above it) | Nothing applies | `policy_error: "symlink"` |
 | Cannot be read (mode 0600, not a regular file, over 64 KiB, not UTF-8) | Nothing applies | `policy_error: "unreadable"` |
-| The file disappears | Nothing applies; the employee's own settings come back | A policy_changed record with `from` and no `to`, `lowered: true`; heartbeats then say `managed: false` |
+| The file disappears | Nothing applies; the employee's own settings come back | A policy_changed record with `from` and no `to`, and `lowered: true` when the file locked any setting; heartbeats then say `managed: false` |
 
 In every case `bigmand` keeps running, Setup tells the employee, and the fact reaches your SIEM in the next record. A file that was in force and stops being usable is never kept in force from memory: what applies is always what the file says now, so a laptop's behaviour does not depend on when `bigmand` last started.
 
