@@ -740,7 +740,7 @@ What you can do: Show and remove the characters before an AI tool reads the file
 
 **A workflow uses an action by tag** (Review)
 
-A GitHub Actions workflow refers to a third-party action by tag or branch, which its owner (or someone who takes over the account) can move to different code.
+A GitHub Actions workflow refers to a third-party action by tag or branch, which its owner (or someone who takes over the account) can move to different code. GitHub's own actions (actions/… and github/…) are not counted.
 
 What you can do: Pin third-party actions to a full commit SHA.
 

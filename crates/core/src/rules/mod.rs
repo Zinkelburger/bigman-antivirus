@@ -243,7 +243,7 @@ pub const RULES: &[Rule] = &[
         "An instruction file for AI coding tools (CLAUDE.md, AGENTS.md, .cursorrules, a skill's Markdown and similar) contains zero-width, bidirectional or tag characters, which can carry instructions a reader never sees.",
         "Show and remove the characters before an AI tool reads the file.", ["SC-21", "CR-19"]),
     rule!("repo.workflow-unpinned", Review, "A workflow uses an action by tag",
-        "A GitHub Actions workflow refers to a third-party action by tag or branch, which its owner (or someone who takes over the account) can move to different code.",
+        "A GitHub Actions workflow refers to a third-party action by tag or branch, which its owner (or someone who takes over the account) can move to different code. GitHub's own actions (actions/… and github/…) are not counted.",
         "Pin third-party actions to a full commit SHA.", ["SC-15"]),
     rule!("repo.workflow-pull-request-target", Review, "A workflow uses pull_request_target",
         "pull_request_target runs with the repository's secrets and write access. Checking out the pull request's own code in it (its head ref or SHA, refs/pull, or gh pr checkout) is rated High.",

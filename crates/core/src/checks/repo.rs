@@ -682,6 +682,14 @@ fn git_config_findings(r: &mut Report, config: &str) {
     }
 }
 
+/// GitHub's own actions (actions/checkout, github/codeql-action): the rule is
+/// about third-party ones, whose owner or a new owner of the account can move a
+/// tag. Nearly every workflow uses GitHub's by tag, as GitHub's documentation does.
+fn first_party_action(action: &str) -> bool {
+    let owner = action.split('/').next().unwrap_or("").to_ascii_lowercase();
+    owner == "actions" || owner == "github"
+}
+
 fn workflow(r: &mut Report, f: &File) {
     // One finding per action, naming every line that uses it.
     let mut unpinned: Vec<(String, Vec<usize>)> = vec![];
@@ -690,7 +698,11 @@ fn workflow(r: &mut Report, f: &File) {
             continue;
         };
         let action = &c[1];
-        if action.starts_with("./") || action.starts_with("docker://") || PINNED.is_match(action) {
+        if action.starts_with("./")
+            || action.starts_with("docker://")
+            || PINNED.is_match(action)
+            || first_party_action(action)
+        {
             continue;
         }
         match unpinned.iter_mut().find(|(a, _)| a == action) {
@@ -1320,6 +1332,26 @@ mod tests {
                 ("skill.exfil-endpoint", "skills/fmt/SKILL.md"),
                 ("skill.npm-plugin", "opencode.json"),
                 ("skill.runs-on-load", ".claude/skills/status/SKILL.md"),
+            ]
+        );
+    }
+
+    /// actions/checkout@v4 and friends fired in nearly every project with a
+    /// workflow, although the rule is about third-party actions.
+    #[test]
+    fn github_s_own_actions_by_tag_are_not_findings() {
+        let f = File {
+            path: ".github/workflows/ci.yml".into(),
+            text: "on: push\njobs:\n  b:\n    steps:\n      - uses: actions/checkout@v4\n      - uses: Actions/setup-node@v4\n      - uses: github/codeql-action/init@v3\n      - uses: actions-rs/toolchain@v1\n      - uses: pnpm/action-setup@v4\n".into(),
+        };
+        let mut r = Report::new("t", "t");
+        assess(&mut r, &[f], None);
+        let named: Vec<&str> = r.findings.iter().map(|f| f.summary.as_str()).collect();
+        assert_eq!(
+            named,
+            [
+                "A workflow uses actions-rs/toolchain@v1 by tag, not by commit",
+                "A workflow uses pnpm/action-setup@v4 by tag, not by commit",
             ]
         );
     }
