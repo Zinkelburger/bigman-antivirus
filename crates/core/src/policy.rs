@@ -432,8 +432,20 @@ impl Trust {
         }
     }
 
+    /// Any owner and mode, and the folders above the file are not looked at:
+    /// `bigman policy check --skip-ownership`, for a file still in a
+    /// repository, where those folders are not the ones it is installed in.
+    /// Every test of the file itself still applies: not a link, a regular
+    /// file, at most `MAX_BYTES`, UTF-8.
+    pub fn ownership_unchecked() -> Trust {
+        Trust { owners: vec![] }
+    }
+
     /// Sec-1's one rule for files root relies on, with these owners.
     fn check(&self, path: &Path, meta: &std::fs::Metadata) -> std::result::Result<(), String> {
+        if self.owners.is_empty() {
+            return Ok(());
+        }
         bigman_canary_helper::trust::closed_to_others(path, meta, &self.owners)
     }
 }
@@ -464,6 +476,9 @@ pub fn read(path: &Path, trust: &Trust) -> Read {
     }
     let mut folders: Vec<&Path> = path.ancestors().skip(1).collect();
     folders.reverse();
+    if trust.owners.is_empty() {
+        folders.clear();
+    }
     for folder in folders {
         let meta = match std::fs::symlink_metadata(folder) {
             Ok(m) => m,

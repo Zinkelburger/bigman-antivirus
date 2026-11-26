@@ -1508,21 +1508,14 @@ fn policy_command(command: PolicyCommands, json: bool) -> Result<()> {
         } => {
             let path = std::path::absolute(&file)?;
             let account = policy::Account::current();
-            let read = if skip_ownership {
-                match std::fs::read_to_string(&path) {
-                    Ok(text) => policy::Read::Text {
-                        sha256: store::digest(text.as_bytes()),
-                        text,
-                    },
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => policy::Read::Missing,
-                    Err(e) => policy::Read::Refused(
-                        policy::PolicyError::Unreadable,
-                        format!("{} cannot be read: {e}", path.display()),
-                    ),
-                }
+            // Without the ownership test, every other test bigmand makes
+            // still applies: a link or an oversized file is refused.
+            let trust = if skip_ownership {
+                policy::Trust::ownership_unchecked()
             } else {
-                policy::read(&path, &policy::Trust::root())
+                policy::Trust::root()
             };
+            let read = policy::read(&path, &trust);
             let applied = Applied::from_read(&path, true, read, &account);
             let clean = applied.in_force()
                 && applied.policy.unknown.is_empty()

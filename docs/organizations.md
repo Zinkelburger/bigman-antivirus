@@ -291,7 +291,7 @@ sudo install -D -o root -g root -m 0644 policy.toml /etc/bigman/policy.toml
 ### Checking a file
 
 ```sh
-bigman policy check policy.toml --skip-ownership     # in your repository: the contents only, without the ownership, symbolic-link and size tests
+bigman policy check policy.toml --skip-ownership     # in your repository: every test but who owns it and the folders above it (a link or a file over 64 KiB is still refused)
 bigman policy check /etc/bigman/policy.toml          # on a laptop: exactly as bigmand reads it
 bigman --json policy check /etc/bigman/policy.toml   # the same as JSON
 bigman policy status                                 # what bigmand applies now, and why not; --json
