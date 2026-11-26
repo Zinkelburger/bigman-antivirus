@@ -160,6 +160,20 @@ fn run(program: &str, args: &[&str], seconds: u64, stop: &Cancel) -> Result<runn
     Ok(out)
 }
 
+/// The newest kernel-core `rpm -q` lists, when it is not the running kernel.
+/// rpm exits 1 and prints "package kernel-core is not installed" where there
+/// is none: nothing to restart into.
+fn fedora_newer_kernel(running: &str, rpm: &runner::Output) -> Option<String> {
+    if rpm.code != Some(0) {
+        return None;
+    }
+    let newest = rpm
+        .stdout
+        .lines()
+        .max_by(|a, b| compare(Scheme::Rpm, a, b))?;
+    (newest != running).then(|| format!("Running kernel {running}; kernel {newest} is installed and takes effect after a restart."))
+}
+
 /// Running kernel against the newest installed one (Fedora) or the distribution's flag.
 fn reboot(family: Family, stop: &Cancel) -> Option<String> {
     let running = std::fs::read_to_string("/proc/sys/kernel/osrelease")
@@ -169,8 +183,7 @@ fn reboot(family: Family, stop: &Cancel) -> Option<String> {
     match family {
         Family::Fedora => {
             let out = run("rpm", &["-q", "kernel-core", "--qf", "%{VERSION}-%{RELEASE}.%{ARCH}\\n"], 30, stop).ok()?;
-            let newest = out.stdout.lines().max_by(|a, b| compare(Scheme::Rpm, a, b))?.to_string();
-            (newest != running).then(|| format!("Running kernel {running}; kernel {newest} is installed and takes effect after a restart."))
+            fedora_newer_kernel(&running, &out)
         }
         Family::Debian => {
             let flag = Path::new("/run/reboot-required");
@@ -413,5 +426,36 @@ mod tests {
             ["--cacheonly", "--assumeno", "advisory", "list", "--json"]
         );
         assert_eq!(dnf_args(false, &query), query);
+    }
+
+    /// Where kernel-core is not installed (a container or toolbox, or a
+    /// kernel-rt computer), rpm prints "package kernel-core is not installed"
+    /// and exits 1. That is not a newer kernel waiting for a restart.
+    #[test]
+    fn no_restart_note_without_an_installed_kernel_core() {
+        let rpm = |code, stdout: &str| runner::Output {
+            code: Some(code),
+            stdout: stdout.into(),
+            stderr: String::new(),
+            interrupted: false,
+            truncated: false,
+        };
+        let running = "7.3.4-200.fc44.x86_64";
+        assert_eq!(
+            fedora_newer_kernel(running, &rpm(1, "package kernel-core is not installed\n")),
+            None
+        );
+        assert_eq!(
+            fedora_newer_kernel(running, &rpm(0, "7.3.4-200.fc44.x86_64\n")),
+            None
+        );
+        assert_eq!(
+            fedora_newer_kernel(
+                running,
+                &rpm(0, "7.3.4-200.fc44.x86_64\n7.3.6-200.fc44.x86_64\n")
+            )
+            .as_deref(),
+            Some("Running kernel 7.3.4-200.fc44.x86_64; kernel 7.3.6-200.fc44.x86_64 is installed and takes effect after a restart.")
+        );
     }
 }
