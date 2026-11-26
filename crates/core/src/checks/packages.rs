@@ -478,12 +478,17 @@ fn meta_line(meta: &fs::Metadata) -> String {
 }
 
 /// Scripts npm runs by itself on `npm install`. In the project's own manifest
-/// that includes prepublish and prepare; an installed dependency runs only its
-/// install hooks (and prepare when it came from git, which the lockfile rules
-/// name). prepack runs only when a package is packed for publishing.
+/// that includes prepublish and prepare, with preprepare and postprepare
+/// around it; an installed dependency runs only its install hooks (and
+/// prepare when it came from git, which the lockfile rules name). prepack
+/// runs only when a package is packed for publishing.
 fn install_hook(name: &str, dependency: bool) -> bool {
     matches!(name, "preinstall" | "install" | "postinstall")
-        || (!dependency && matches!(name, "prepublish" | "prepare"))
+        || (!dependency
+            && matches!(
+                name,
+                "prepublish" | "preprepare" | "prepare" | "postprepare"
+            ))
 }
 
 /// A manifest of an installed dependency rather than of the project.

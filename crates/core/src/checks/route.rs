@@ -176,11 +176,35 @@ fn skill(store: &Store, path: &Path) -> Result<Report> {
 /// whether it is an OpenCode plugin).
 const ARCHIVE_TEXT: archive::Want = archive::Want {
     entry: |name| {
-        archive::is_launcher(name) || langpkg::wanted(name) || name == "package/package.json"
+        archive::is_launcher(name) || langpkg::wanted(name) || npm_manifest(name).is_some()
     },
     names: Vec::new(),
     max: crate::store::MAX_INPUT,
 };
+
+/// An entry's name in parts, without empty and `.` parts.
+fn name_parts(name: &str) -> Vec<&str> {
+    name.split('/')
+        .filter(|p| !p.is_empty() && *p != ".")
+        .collect()
+}
+
+/// The top folder of an npm package archive, if `name` is its manifest. npm
+/// drops the first folder of the archive whatever it is called (usually
+/// `package`), so `node/package.json` and `./package/package.json` are both
+/// the manifest it reads.
+fn npm_manifest(name: &str) -> Option<&str> {
+    match name_parts(name)[..] {
+        [top, "package.json"] if top != ".." => Some(top),
+        _ => None,
+    }
+}
+
+/// `name` relative to the package's top folder `top`.
+fn in_package(name: &str, top: &str) -> Option<String> {
+    let parts = name_parts(name);
+    (parts.first() == Some(&top) && parts.len() > 1).then(|| parts[1..].join("/"))
+}
 
 /// Entries the skill rules read, for archives that hold a skill or plugin.
 const SKILL_TEXT: archive::Want = archive::Want {
@@ -211,16 +235,17 @@ fn archive_or_package(store: &Store, path: &Path, stop: &Cancel) -> Result<Repor
             || e.name.ends_with(".claude-plugin/plugin.json")
             || e.name.ends_with(".codex-plugin/plugin.json")
     });
-    let npm = path.extension().is_some_and(|e| e == "tgz" || e == "gz")
-        && listing
-            .entries
-            .iter()
-            .any(|e| e.name == "package/package.json");
+    let manifest = listing
+        .entries
+        .iter()
+        .find(|e| e.kind == archive::Kind::File && npm_manifest(&e.name).is_some());
+    let top = manifest
+        .and_then(|e| npm_manifest(&e.name))
+        .map(str::to_string)
+        .filter(|_| path.extension().is_some_and(|e| e == "tgz" || e == "gz"));
+    let npm = top.is_some();
     let opencode = npm
-        && listing
-            .entries
-            .iter()
-            .find(|e| e.name == "package/package.json")
+        && manifest
             .and_then(|e| e.content.as_deref())
             .is_some_and(opencode_plugin);
     // The skill rules read more of the archive, so it is listed again only
@@ -234,15 +259,15 @@ fn archive_or_package(store: &Store, path: &Path, stop: &Cancel) -> Result<Repor
         let mut r = packages::inventory(path)?;
         r.findings.extend(listed.findings);
         if let Some(text) = text.as_ref().filter(|_| opencode) {
-            let inputs: Vec<skills::Input> = text
+            let top = top.as_deref().unwrap_or("package");
+            let named: Vec<(String, &str)> = text
                 .entries
                 .iter()
-                .filter_map(|e| {
-                    Some(skills::Input::text(
-                        e.name.strip_prefix("package/")?,
-                        e.content.as_deref()?,
-                    ))
-                })
+                .filter_map(|e| Some((in_package(&e.name, top)?, e.content.as_deref()?)))
+                .collect();
+            let inputs: Vec<skills::Input> = named
+                .iter()
+                .map(|(name, text)| skills::Input::text(name, text))
                 .collect();
             r.findings
                 .extend(skills::assess(skills::Kind::CodePlugin, &inputs).findings);
@@ -675,6 +700,42 @@ mod tests {
             "{}",
             r.findings[0].evidence
         );
+    }
+
+    #[test]
+    fn an_npm_archive_is_known_by_any_top_folder_name() {
+        // npm drops the first folder of a package archive whatever it is
+        // called, so `npm install ./x.tgz` runs the scripts of
+        // `node/package.json` or `./package/package.json`. Only the exact name
+        // `package/package.json` made an archive an npm package, so the others
+        // got the archive rules alone: "No findings from these checks".
+        for (name, manifest) in [
+            ("x.tgz", "node/package.json"),
+            ("y.tgz", "./package/package.json"),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let path = d.path().join(name);
+            let gz = flate2::write::GzEncoder::new(
+                fs::File::create(&path).unwrap(),
+                flate2::Compression::default(),
+            );
+            let mut tar = tar::Builder::new(gz);
+            let body =
+                br#"{"name":"helper","version":"1.0.0","scripts":{"preprepare":"node x.js"}}"#;
+            let mut h = tar::Header::new_gnu();
+            h.set_size(body.len() as u64);
+            h.set_mode(0o644);
+            h.as_old_mut().name[..manifest.len()].copy_from_slice(manifest.as_bytes());
+            h.set_cksum();
+            tar.append(&h, &body[..]).unwrap();
+            tar.into_inner().unwrap().finish().unwrap();
+            let state = tempfile::tempdir().unwrap();
+            let store = Store::open(Some(state.path().join("s"))).unwrap();
+            let r = inspect_any(&store, &path.to_string_lossy(), &crate::runner::cancel()).unwrap();
+            let rules: Vec<_> = r.findings.iter().map(|f| f.rule.as_str()).collect();
+            assert_eq!(r.kind, "Package script inventory", "{manifest}");
+            assert_eq!(rules, ["package.lifecycle"], "{manifest}");
+        }
     }
 
     #[test]
