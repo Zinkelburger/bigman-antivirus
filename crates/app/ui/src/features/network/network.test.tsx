@@ -42,7 +42,15 @@ describe("Network", () => {
     const panel = await screen.findByRole("dialog", { name: "dockerd on port 2375" });
     await user.click(within(panel).getByRole("button", { name: "Mark as reviewed" }));
     expect(await within(panel).findByRole("status")).toHaveTextContent("Marked as reviewed. It no longer counts.");
-    expect(await screen.findByText(/^Nothing here waits for review\. 3 listening programs are rated Review or High\.$/)).toBeInTheDocument();
+    const line = await screen.findByText(/^Nothing here waits for review\. 3 listening programs are rated Review or High\.$/);
+    // Calm green sits only beside a calm sentence, never beside programs rated Review or High.
+    expect(line.querySelector(".bg-calm")).toBeNull();
+  });
+
+  it("puts the calm dot beside the calm sentence when no listener is rated", async () => {
+    renderWithDaemon(<NetworkPage />, "empty");
+    const line = await screen.findByText(/^No findings from the listener rules\./);
+    expect(line.querySelector(".bg-calm")).not.toBeNull();
   });
 
   it("marks connections first seen in the last day", async () => {

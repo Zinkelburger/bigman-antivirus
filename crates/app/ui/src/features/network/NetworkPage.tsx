@@ -166,7 +166,8 @@ function ExposureLine({ listeners, onOpen }: { listeners: ListenerRow[]; onOpen:
   if (!first) {
     return (
       <p className="m-0 flex items-center gap-2 text-body text-ink">
-        <span aria-hidden className="size-2 shrink-0 rounded-full bg-calm" />
+        {/* Calm green only beside the calm sentence: never beside programs a rule rates. */}
+        {others === 0 && <span aria-hidden className="size-2 shrink-0 rounded-full bg-calm" />}
         {others > 0
           ? `Nothing here waits for review. ${plural(others, "listening program")} ${others === 1 ? "is" : "are"} rated Review or High.`
           : `No findings from the listener rules. ${plural(listeners.length, "program")} listening right now.`}
