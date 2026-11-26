@@ -124,7 +124,11 @@ impl Batch {
         open: u32,
         still_open: impl Fn(&Event) -> bool,
     ) -> Option<Notice> {
-        let since = self.since?;
+        // A time still to come was taken before the clock was set back: count
+        // the waits from now, or they would last as long as the clock went back.
+        let since = self.since?.min(now);
+        self.since = Some(since);
+        self.last_sent = self.last_sent.map(|t| t.min(now));
         if settings.paused(now) {
             self.pending.clear();
             self.since = None;
@@ -273,6 +277,27 @@ mod tests {
             "within a minute of the last one"
         );
         assert!(b.due(&s, 190, 3, |_| true).is_some());
+    }
+
+    #[test]
+    fn a_clock_set_back_delays_a_notification_by_the_usual_wait_only() {
+        let s = NotificationSettings::default();
+        let finding = |summary| event(SourceId::Scan, Severity::Review, 0, summary);
+        let mut b = Batch::default();
+        b.push(&s, &finding("first"), true, 10_000);
+        assert!(b.due(&s, 10_030, 1, |_| true).is_some());
+        // The time of day goes back an hour (set by hand, or by NTP after a
+        // resume) while the next entry waits.
+        b.push(&s, &finding("second"), true, 6_500);
+        assert_eq!(b.due(&s, 6_529, 2, |_| true), None);
+        assert!(
+            b.due(&s, 6_600, 2, |_| true).is_some(),
+            "not an hour later, when the clock is back where it was"
+        );
+        // And an entry gathered before the clock went back is not held either.
+        b.push(&s, &finding("third"), true, 20_000);
+        assert!(b.due(&s, 16_500, 3, |_| true).is_none());
+        assert!(b.due(&s, 16_590, 3, |_| true).is_some());
     }
 
     #[test]
