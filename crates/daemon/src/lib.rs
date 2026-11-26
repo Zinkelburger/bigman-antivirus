@@ -45,6 +45,26 @@ pub struct Daemon {
     settings: Mutex<()>,
 }
 
+/// The file in the data folder a running bigmand holds locked.
+pub const INSTANCE_LOCK: &str = "bigmand.lock";
+
+/// Another bigmand already runs with this data folder. Like
+/// `server::AlreadyRunning`, not a failure: there is nothing for this one to do.
+#[derive(Debug)]
+pub struct StateInUse(pub std::path::PathBuf);
+
+impl std::fmt::Display for StateInUse {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(
+            f,
+            "Another bigmand is already running with the data folder {}",
+            self.0.display()
+        )
+    }
+}
+
+impl std::error::Error for StateInUse {}
+
 /// A replacement for one group of settings, applied by `Daemon::change_settings`.
 pub enum Setting {
     Preferences(Preferences),

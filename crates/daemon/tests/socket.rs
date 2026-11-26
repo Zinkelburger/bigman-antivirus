@@ -1,6 +1,7 @@
 //! What a client can and cannot do to the daemon over its socket: one that
 //! stops reading is ended rather than buffered for without limit, running out
-//! of descriptors refuses clients for a moment instead of ending the daemon.
+//! of descriptors refuses clients for a moment instead of ending the daemon,
+//! and a second bigmand on the same data folder does not run beside the first.
 use bigman_core::{
     ipc::{
         client::Client, read_frame, write_frame, ClientFrame, Live, Request, Response, ServerFrame,
@@ -328,4 +329,31 @@ fn running_out_of_descriptors_refuses_clients_for_a_moment_and_the_daemon_carrie
     ));
     let err = daemon.output();
     assert!(!err.contains("panicked"), "{err}");
+}
+
+#[test]
+fn a_second_bigmand_on_the_same_data_folder_does_not_run() {
+    let dir = runtime_dir("bm-two");
+    let root = dir.path();
+    let state = root.join("state");
+    let (first_socket, second_socket) =
+        (root.join("one/bigmand.sock"), root.join("two/bigmand.sock"));
+    let mut first = Bigmand::spawn(root, &state, &first_socket, None);
+    first.wait_for(&first_socket);
+    // Another start with the same data folder and its own socket (another
+    // BIGMAN_SOCKET, or --socket): two daemons would write one store and
+    // send every record twice.
+    let mut second = Bigmand::spawn(root, &state, &second_socket, None);
+    let status = second.exited_within(Duration::from_secs(30));
+    let err = second.output();
+    assert!(status.is_some(), "the second bigmand kept running: {err}");
+    assert!(err.contains("already"), "{err}");
+    assert!(!second_socket.exists());
+    // The first one carries on.
+    assert!(first.exited_within(Duration::ZERO).is_none());
+    let mut client = Client::connect_to(&first_socket).unwrap();
+    assert!(matches!(
+        client.request(Request::Health).unwrap(),
+        Response::Health(_)
+    ));
 }

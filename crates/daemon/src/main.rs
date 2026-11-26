@@ -37,6 +37,10 @@ fn main() {
             eprintln!("bigmand: {running}; nothing to do.");
             return;
         }
+        if let Some(running) = e.downcast_ref::<bigman_daemon::StateInUse>() {
+            eprintln!("bigmand: {running}; nothing to do.");
+            return;
+        }
         eprintln!("bigmand: {}", model::clean(&format!("{e:#}")));
         std::process::exit(2);
     }
@@ -45,6 +49,12 @@ fn main() {
 fn run() -> Result<()> {
     let args = Args::parse();
     let store = Store::open(args.state)?;
+    // One bigmand per data folder, whatever socket each was given: two would
+    // collect into one store and send every export record twice. Held until
+    // the process ends, so it is never left behind by a crash.
+    let _one = store
+        .try_lock(bigman_daemon::INSTANCE_LOCK)?
+        .ok_or_else(|| bigman_daemon::StateInUse(store.root.clone()))?;
     // Files from Downloads and new projects are parsed in a child with memory
     // and time limits, so one that defeats a parser cannot stop this process
     // and the canary monitor in it.

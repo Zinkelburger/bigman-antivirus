@@ -128,6 +128,22 @@ impl Store {
         fs2::FileExt::lock_exclusive(&f)?;
         Ok(f)
     }
+    /// `lock` without waiting: None while another process holds it.
+    pub fn try_lock(&self, name: &str) -> Result<Option<File>> {
+        let f = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(self.path(name)?)?;
+        match fs2::FileExt::try_lock_exclusive(&f) {
+            Ok(()) => Ok(Some(f)),
+            Err(e) if e.raw_os_error() == fs2::lock_contended_error().raw_os_error() => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
     pub fn save(&self, r: &Report) -> Result<()> {
         self.write(&format!("reports/{}.json", r.id), r)?;
         let mut summary = r.clone();
