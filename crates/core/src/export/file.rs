@@ -83,9 +83,46 @@ pub fn check_dir(path: &Path) -> Result<()> {
                     dir.display()
                 );
             }
-            Ok(())
+            match OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+                .open(path)
+            {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(e).with_context(|| format!("Cannot open {}", path.display())),
+                Ok(file) => {
+                    if !file.metadata()?.is_file() {
+                        bail!("The export file must be a regular file: {}", path.display());
+                    }
+                    check_ours(&file, path)
+                }
+            }
         }
     }
+}
+
+/// How every record line starts.
+const RECORD_START: &[u8] = b"{\"bigman\":";
+
+/// Refuses a file that holds something other than Bigman's records: the sink
+/// appends to it, sets its mode and renames it when it grows, which would
+/// damage any other file (`~/.ssh/config`). An empty file, or one whose first
+/// line is a record (whole, or cut short by a full disk), is fine.
+fn check_ours(file: &File, path: &Path) -> Result<()> {
+    let len = file.metadata()?.len();
+    if len == 0 {
+        return Ok(());
+    }
+    let mut start = vec![0u8; RECORD_START.len().min(len as usize)];
+    file.read_exact_at(&mut start, 0)
+        .with_context(|| format!("Cannot read {}", path.display()))?;
+    if start != RECORD_START[..start.len()] {
+        bail!(
+            "{} already holds something other than Bigman's records; choose a new file for them",
+            path.display()
+        );
+    }
+    Ok(())
 }
 
 /// The path of rotated file `n` (`events.jsonl.1`).
@@ -164,6 +201,7 @@ impl FileSink {
                     self.path.display()
                 );
             }
+            check_ours(&file, &self.path)?;
             if meta.mode() & 0o777 != self.mode {
                 file.set_permissions(fs::Permissions::from_mode(self.mode))?;
             }
@@ -393,6 +431,38 @@ mod tests {
         };
         assert_eq!(ids(&rotated(&path, 1)), ["1"]);
         assert_eq!(ids(&path), ["2", "3"]);
+    }
+
+    #[test]
+    fn a_file_that_holds_something_else_is_left_alone() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("ssh");
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        let path = dir.join("config");
+        let before = "Host example\n    User me\n";
+        fs::write(&path, before).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        // Refused when the setting is previewed, and by the sink itself.
+        let refused = check_dir(&path).unwrap_err().to_string();
+        assert!(refused.contains("something other than"), "{refused}");
+        let mut sink = FileSink::new(&path).with_max_bytes(10);
+        let error = sink.send(&[record(1), record(2)]).unwrap_err();
+        assert_eq!(error.sent, 0);
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
+        assert!(!rotated(&path, 1).exists());
+        // An empty file, and one Bigman wrote, are used.
+        let empty = dir.join("events.jsonl");
+        fs::write(&empty, "").unwrap();
+        check_dir(&empty).unwrap();
+        FileSink::new(&empty).send(&[record(1)]).unwrap();
+        check_dir(&empty).unwrap();
+        FileSink::new(&empty).send(&[record(2)]).unwrap();
+        assert_eq!(lines(&empty).len(), 2);
     }
 
     #[test]
