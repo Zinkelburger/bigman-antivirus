@@ -444,6 +444,7 @@ class Box:
         self.record('a wrong password: pkexec exits 127 and nothing changes', code == 127 and self.unit_state(ssh)[1] != 'active', f'exit {code}: {text.strip().splitlines()[-1] if text.strip() else ""}')
         code, text = auth('rootpw', 'pkexec', ADMIN, 'service-on.sshd', '--enable', ssh)
         self.record('the undo through pkexec turned it back on', code == 0 and self.unit_state(ssh)[1] == 'active', f'exit {code}')
+        self.limits(auth)
         code, text = auth('rootpw', 'pkexec', ADMIN, 'zone-close', 'public', '1025-65535/tcp')
         line = next((l for l in text.split('\n') if 'Bigman asks to close' in l), '')
         self.record('zone-close: the message names the zone and ranges ($(command_line) expanded)', 'zone-close public 1025-65535/tcp' in line and '$(' not in line, line)
@@ -456,6 +457,39 @@ class Box:
         text = p.stdout.replace('\r', '')
         self.record("Start it again's D-Bus path: systemd's manage-units action and message", 'org.freedesktop.systemd1.manage-units' in text and "Authentication is required to start 'cups-browsed.service'" in text, '\n'.join(text.split('\n')[:3]))
         self.dialogs.append('\n'.join(text.split('\n')[:3]))
+
+    def limits(self, auth):
+        """pkexec passes on the caller's resource limits and ignored signals
+        (crates/admin/src/exec.rs, reset_inherited). alice runs hook-install
+        through pkexec with a 16-byte file-size limit and SIGXFSZ ignored; the
+        exec keeps pkexec's parent the agent's shell, which polkit asks about."""
+        path = {'fedora': '/etc/dnf/libdnf5-plugins/actions.d/bigman-preview.actions', 'debian': '/etc/apt/apt.conf.d/80bigman-preview', 'arch': '/etc/pacman.d/hooks/bigman-preview.hook'}[self.distro]
+
+        def lowered(limit):
+            wrap = f'trap "" XFSZ; exec prlimit --fsize={limit} "$@"'
+            bites = self.sh(f'sh -c \'{wrap}\' sh sh -c "head -c 4096 /dev/zero > /tmp/fsize-probe"; echo rc=$?; stat -c %s /tmp/fsize-probe; rm -f /tmp/fsize-probe', user='alice').stdout.split()
+            code, text = auth('rootpw', 'sh', '-c', wrap, 'sh', 'pkexec', ADMIN, 'hook-install')
+            size = self.out(f'stat -c %s {path} 2>/dev/null || echo 0')
+            report = text[text.find('{"version"'):].split('\n')[0] if '{"version"' in text else ''
+            self.admin('hook-remove')
+            # The limit holds as alice: a 4 KiB write stops at 16 bytes.
+            ok = bites[:2] == ['rc=1', '16']
+            return ok, code, report, int(size) if size.isdigit() else 0, f'the limit as alice: {bites}; pkexec exit {code}; hook {size} bytes; {report[:300] or text.strip()[-300:]}'
+
+        ok, code, report, size, detail = lowered('16:unlimited')
+        self.record("a caller's 16-byte file limit and ignored SIGXFSZ do not reach root: hook-install through pkexec writes the whole hook",
+                    ok and code == 0 and '"outcome":"done"' in report and size > 16, detail)
+        # A hard limit too: root raises it with CAP_SYS_RESOURCE, which root in
+        # a rootless container lacks; there bigman-admin refuses and changes
+        # nothing, rather than run dnf to SIGXFSZ part way through.
+        can_raise = self.sh("prlimit --fsize=16:16 sh -c 'prlimit --pid $$ --fsize=unlimited:unlimited'").returncode == 0
+        ok, code, report, size, detail = lowered('16:16')
+        if can_raise:
+            self.record("a caller's 16-byte hard file limit: root raises it and hook-install writes the whole hook",
+                        ok and code == 0 and '"outcome":"done"' in report and size > 16, detail)
+        else:
+            self.record("a caller's 16-byte hard file limit, which root here cannot raise: refused, nothing run or written",
+                        ok and code != 0 and '"outcome":"refused"' in report and 'file size' in report and '"ran"' not in report.replace('"ran":0', '') and size == 0, detail)
 
     def cli(self):
         """The real caller: bigman's preview and apply, as alice, through pkexec."""
