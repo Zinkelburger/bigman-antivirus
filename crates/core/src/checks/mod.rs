@@ -18,6 +18,8 @@ pub mod isolated;
 pub mod known;
 pub mod langpkg;
 pub mod lockfile;
+#[cfg(test)]
+mod mutation;
 pub mod network;
 pub mod packages;
 pub mod pdf;

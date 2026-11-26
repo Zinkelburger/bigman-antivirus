@@ -25,7 +25,7 @@ const MAX_OBJECT_STREAMS: usize = 100_000;
 
 /// Adds to `counts` each name in `TAGS` written in `bytes`, also when written
 /// with `#xx` escapes (`/J#61vaScript`). The escapes are decoded in place.
-fn count_tags(mut bytes: Vec<u8>, counts: &mut [usize; TAGS.len()]) {
+pub(crate) fn count_tags(mut bytes: Vec<u8>, counts: &mut [usize; TAGS.len()]) {
     let hex = |b: u8| (b as char).to_digit(16);
     let (mut i, mut w) = (0, 0);
     while i < bytes.len() {
@@ -62,7 +62,7 @@ fn count_tags(mut bytes: Vec<u8>, counts: &mut [usize; TAGS.len()]) {
 /// What the document's object streams held: the inflated objects of each one
 /// read, and why some were not read.
 #[derive(Default)]
-struct Streams {
+pub(crate) struct Streams {
     read: Vec<Vec<u8>>,
     unread: Option<String>,
 }
@@ -81,7 +81,7 @@ fn find(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
 /// runs to `endstream`. Only FlateDecode without a predictor is decoded; a
 /// stream with any other filter, or one that does not inflate (an encrypted
 /// document), is named in `unread`.
-fn object_streams(bytes: &[u8]) -> Streams {
+pub(crate) fn object_streams(bytes: &[u8]) -> Streams {
     let mut out = Streams::default();
     let mut budget = crate::limits::Budget::new(MAX_INFLATED);
     let mut unread = 0usize;
