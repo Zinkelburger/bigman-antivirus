@@ -184,7 +184,18 @@ fn reboot(family: Family, stop: &Cancel) -> Option<String> {
     }
 }
 
-fn fedora(r: &mut Report, inputs: &mut Inputs, stop: &Cancel) -> Result<()> {
+/// dnf's arguments for one query. Offline, dnf answers from the metadata already
+/// in its cache (`--cacheonly`) instead of refreshing it from the repositories.
+pub fn dnf_args<'a>(offline: bool, args: &[&'a str]) -> Vec<&'a str> {
+    let mut out = Vec::with_capacity(args.len() + 1);
+    if offline {
+        out.push("--cacheonly");
+    }
+    out.extend_from_slice(args);
+    out
+}
+
+fn fedora(r: &mut Report, inputs: &mut Inputs, opts: Options, stop: &Cancel) -> Result<()> {
     let inventory = run(
         "rpm",
         &[
@@ -199,17 +210,21 @@ fn fedora(r: &mut Report, inputs: &mut Inputs, stop: &Cancel) -> Result<()> {
     r.coverage
         .checked
         .push(format!("{} installed rpm packages", installed.len()));
-    // dnf refreshes repository metadata into your cache, so this uses the network.
+    // dnf refreshes repository metadata into your cache, so this uses the
+    // network unless the check runs offline.
     let list = run(
         "dnf",
-        &[
-            "--assumeno",
-            "advisory",
-            "list",
-            "--security",
-            "--updates",
-            "--json",
-        ],
+        &dnf_args(
+            opts.offline,
+            &[
+                "--assumeno",
+                "advisory",
+                "list",
+                "--security",
+                "--updates",
+                "--json",
+            ],
+        ),
         300,
         stop,
     )?;
@@ -241,14 +256,19 @@ fn fedora(r: &mut Report, inputs: &mut Inputs, stop: &Cancel) -> Result<()> {
     for chunk in names.chunks(50) {
         let mut args = vec!["--assumeno", "advisory", "info", "--json"];
         args.extend(chunk);
-        let out = run("dnf", &args, 300, stop)?;
+        let out = run("dnf", &dnf_args(opts.offline, &args), 300, stop)?;
         info.extend(serde_json::from_str::<Vec<DnfInfo>>(&out.stdout).unwrap_or_default());
     }
     inputs.applies = backends::fedora(&items, &info, &installed);
     r.coverage
         .checked
         .push("Fedora updateinfo through dnf".into());
-    let extras = run("dnf", &["--assumeno", "-q", "list", "--extras"], 120, stop)?;
+    let extras = run(
+        "dnf",
+        &dnf_args(opts.offline, &["--assumeno", "-q", "list", "--extras"]),
+        120,
+        stop,
+    )?;
     inputs.untracked = backends::parse_dnf_extras(&extras.stdout);
     Ok(())
 }
@@ -341,7 +361,7 @@ pub fn advisories(store: &Store, opts: Options, stop: &Cancel) -> Result<Report>
         return Ok(r);
     };
     let gathered = match family {
-        Family::Fedora => fedora(&mut r, &mut inputs, stop),
+        Family::Fedora => fedora(&mut r, &mut inputs, opts, stop),
         Family::Debian => debian(store, &mut r, &mut inputs, opts, stop),
         Family::Arch => arch(store, &mut r, &mut inputs, opts, stop),
     };
@@ -377,4 +397,21 @@ pub fn advisories(store: &Store, opts: Options, stop: &Cancel) -> Result<Report>
     r.findings.sort_by_key(|f| std::cmp::Reverse(f.severity));
     store.save(&r)?;
     Ok(r)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `bigman advisories --offline` promises no network, but dnf refreshes
+    /// expired repository metadata on its own unless told to use its cache.
+    #[test]
+    fn offline_dnf_queries_use_only_the_cache() {
+        let query = ["--assumeno", "advisory", "list", "--json"];
+        assert_eq!(
+            dnf_args(true, &query),
+            ["--cacheonly", "--assumeno", "advisory", "list", "--json"]
+        );
+        assert_eq!(dnf_args(false, &query), query);
+    }
 }
