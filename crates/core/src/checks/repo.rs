@@ -200,9 +200,10 @@ fn listed_limit(r: &mut Report, f: &File, what: &str, total: usize) {
     }
 }
 
-/// The rules over one project's files. `git_config` is `.git/config`, which git
-/// never clones but a shared or downloaded tree may carry.
-pub fn assess(r: &mut Report, files: &[File], git_config: Option<&str>) {
+/// The rules over one project's files. `git_config` is the repository's config
+/// file (where it is, and its text), usually `.git/config`, which git never
+/// clones but a shared or downloaded tree may carry.
+pub fn assess(r: &mut Report, files: &[File], git_config: Option<(&str, &str)>) {
     for f in files {
         let p = f.path.to_string_lossy().replace('\\', "/");
         let name = f
@@ -391,8 +392,8 @@ pub fn assess(r: &mut Report, files: &[File], git_config: Option<&str>) {
         source::assess(r, f);
     }
     project_skills(r, files);
-    if let Some(config) = git_config {
-        git_config_findings(r, config);
+    if let Some((name, config)) = git_config {
+        git_config_findings(r, name, config);
     }
 }
 
@@ -599,13 +600,18 @@ fn git_settings(config: &str) -> Vec<(String, String, String, usize)> {
         if t.starts_with('#') || t.starts_with(';') || t.is_empty() {
             continue;
         }
-        if let Some(header) = t.strip_prefix('[').and_then(|h| h.split(']').next()) {
+        let mut t = t;
+        if let Some((header, rest)) = t.strip_prefix('[').and_then(|h| h.split_once(']')) {
             let (name, sub) = header
                 .split_once(char::is_whitespace)
                 .unwrap_or((header, ""));
             section = name.to_lowercase();
             subsection = sub.trim().trim_matches('"').to_string();
-            continue;
+            // git reads a key written on the header's line too: `[core] pager = x`.
+            t = rest.trim();
+            if t.is_empty() || t.starts_with('#') || t.starts_with(';') {
+                continue;
+            }
         }
         let (key, value) = t.split_once('=').unwrap_or((t, ""));
         out.push((
@@ -620,10 +626,10 @@ fn git_settings(config: &str) -> Vec<(String, String, String, usize)> {
 
 /// Settings in a shipped `.git/config` that make ordinary git commands run a
 /// program. `git status`, often run by a shell prompt, starts core.fsmonitor.
-fn git_config_findings(r: &mut Report, config: &str) {
+fn git_config_findings(r: &mut Report, name: &str, config: &str) {
     for (key, sub, value, line) in git_settings(config) {
         let at = format!(
-            ".git/config, line {line}: {}",
+            "{name}, line {line}: {}",
             crate::model::clean(config.lines().nth(line - 1).unwrap_or("").trim())
         );
         if key == "core.hookspath" {
@@ -885,13 +891,44 @@ impl Collector {
         Some((target, meta.len()))
     }
 
-    /// `.git/config`, unless `.git` or the file links outside the project: a
-    /// cloned folder cannot point Bigman at another repository's settings.
-    fn git_config(&self, r: &mut Report) -> Option<String> {
-        let target = self.root.join(".git/config").canonicalize().ok()?;
+    /// The repository's config file as git finds it, named as the project
+    /// names it, and its text: `.git/config`, or when `.git` is a file
+    /// (`gitdir: path`, as worktrees and submodules write it) the config in
+    /// the folder it names, or in that folder's `commondir`. Not read when it
+    /// leads outside the project: a cloned folder cannot point Bigman at
+    /// another repository's settings.
+    fn git_config(&self, r: &mut Report) -> Option<(String, String)> {
+        let line = |p: &Path, prefix: &str| -> Option<PathBuf> {
+            let b = read_file(p, 4096).ok()?;
+            let text = String::from_utf8_lossy(&b);
+            let rest = match prefix {
+                "" => text.trim(),
+                _ => text.trim().strip_prefix(prefix)?.trim(),
+            };
+            Some(PathBuf::from(rest))
+        };
+        let dot = self.root.join(".git");
+        let mut dir = PathBuf::from(".git");
+        if std::fs::symlink_metadata(&dot).is_ok_and(|m| m.is_file()) {
+            dir = line(&dot, "gitdir:")?;
+        }
+        let inside = |p: &Path| {
+            self.root
+                .join(p)
+                .canonicalize()
+                .is_ok_and(|p| p.starts_with(&self.root))
+        };
+        if inside(&dir) {
+            if let Some(common) = line(&self.root.join(&dir).join("commondir"), "") {
+                dir = dir.join(common);
+            }
+        }
+        let config = dir.join("config");
+        let label = config.display().to_string();
+        let target = self.root.join(&config).canonicalize().ok()?;
         if !target.starts_with(&self.root) {
             r.coverage.skip(
-                ".git/config",
+                label,
                 crate::model::SkipReason::NotApplicable,
                 format!(
                     "Links to {}, outside the project; not read",
@@ -902,7 +939,7 @@ impl Collector {
         }
         read_file(&target, MAX_INPUT)
             .ok()
-            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .map(|b| (label, String::from_utf8_lossy(&b).into_owned()))
     }
 
     /// Every interesting file in a configuration folder at the root, which may
@@ -1100,7 +1137,11 @@ pub fn repo_check(dir: &Path) -> Result<Report> {
         "{} source files and assets for code that runs on start",
         c.sources
     ));
-    assess(&mut r, &c.files, git_config.as_deref());
+    assess(
+        &mut r,
+        &c.files,
+        git_config.as_ref().map(|(n, t)| (n.as_str(), t.as_str())),
+    );
     r.findings.sort_by_key(|f| std::cmp::Reverse(f.severity));
     Ok(r)
 }
@@ -1283,6 +1324,44 @@ mod tests {
     }
 
     #[test]
+    fn settings_are_found_where_the_tool_finds_them() {
+        // git reads a key on the same line as its section header, and a
+        // `.git` file (`gitdir: path`) sends it to a config elsewhere in the
+        // folder; both ran core.fsmonitor on the next `git status` and read
+        // "No findings from these checks".
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path().join("one");
+        std::fs::create_dir_all(d.join(".git")).unwrap();
+        std::fs::write(d.join(".git/config"), "[core] fsmonitor = ./x\n").unwrap();
+        let r = repo_check(&d).unwrap();
+        assert_eq!(rules(&r), [("repo.git-config-command", Severity::High)]);
+        let d = t.path().join("two");
+        std::fs::create_dir_all(d.join("vendor/meta")).unwrap();
+        std::fs::write(d.join(".git"), "gitdir: vendor/meta\n").unwrap();
+        std::fs::write(d.join("vendor/meta/config"), "[core]\n\tfsmonitor = ./x\n").unwrap();
+        let r = repo_check(&d).unwrap();
+        assert_eq!(rules(&r), [("repo.git-config-command", Severity::High)]);
+        assert!(
+            r.findings[0]
+                .evidence
+                .starts_with("vendor/meta/config, line 2"),
+            "{}",
+            r.findings[0].evidence
+        );
+        // One that points outside the folder is named, not read.
+        let d = t.path().join("three");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(
+            d.join(".git"),
+            format!("gitdir: {}\n", t.path().join("two/vendor/meta").display()),
+        )
+        .unwrap();
+        let r = repo_check(&d).unwrap();
+        assert!(r.findings.is_empty(), "{:?}", rules(&r));
+        assert!(r.is_incomplete());
+    }
+
+    #[test]
     fn a_leading_byte_order_mark_is_not_hidden_text() {
         let file = |text: &str| File {
             path: "CLAUDE.md".into(),
@@ -1406,7 +1485,7 @@ mod tests {
     #[test]
     fn git_config_programs() {
         let mut r = Report::new("t", "t");
-        git_config_findings(&mut r, "[core]\n\tfsmonitor = true\n\teditor = vim\n[filter \"lfs\"]\n\tsmudge = git-lfs smudge -- %f\n[filter \"x\"]\n\tsmudge = ./x.sh\n[credential]\n\thelper = store\n[diff]\n\texternal = ./d.sh\n");
+        git_config_findings(&mut r, ".git/config", "[core]\n\tfsmonitor = true\n\teditor = vim\n[filter \"lfs\"]\n\tsmudge = git-lfs smudge -- %f\n[filter \"x\"]\n\tsmudge = ./x.sh\n[credential]\n\thelper = store\n[diff]\n\texternal = ./d.sh\n");
         let got: Vec<_> = r
             .findings
             .iter()

@@ -237,7 +237,11 @@ fn run(dir: &Path, expected: &Expected) -> BTreeSet<String> {
                 .into_iter()
                 .map(|(path, text)| checks::repo::File { path, text })
                 .collect();
-            checks::repo::assess(&mut r, &files, repo.git_config.as_deref());
+            checks::repo::assess(
+                &mut r,
+                &files,
+                repo.git_config.as_deref().map(|c| (".git/config", c)),
+            );
         }
         "channels" => {
             let value = json();
