@@ -215,10 +215,13 @@ static FLAG: LazyLock<Regex> = LazyLock::new(|| {
 /// `configure` command: `aws configure set aws_secret_access_key VALUE`,
 /// `git config github.token VALUE`, `yarn config set npmAuthToken VALUE`.
 /// The name ends in token, password, secret or passphrase, or in `key` as a
-/// word of its own (`user.signingkey` names a key, it is not one).
+/// word of its own (`user.signingkey` names a key, it is not one). A flag is
+/// not a setting's name (`--config FILE ... --tls-key FILE` is common), nor
+/// is a key file (`server.key`, `~/.ssh/deploy_key`): a `key` name has no
+/// `.key` ending and no `/`.
 static CONFIG_SET: LazyLock<Regex> = LazyLock::new(|| {
     re(&format!(
-        r#"(?i)\bconfig(?:ure)?\b[^\n|;&]*?\s[A-Za-z0-9_.:/-]*(?:token|passw(?:or)?d|secret|passphrase|[_.-]key)\s+{}"#,
+        r#"(?i)\bconfig(?:ure)?\b[^\n|;&]*?\s(?:(?:[A-Za-z0-9_.:/][A-Za-z0-9_.:/-]*)?(?:token|passw(?:or)?d|secret|passphrase)|[A-Za-z0-9_.:][A-Za-z0-9_.:-]*[_-]key)\s+{}"#,
         value(r#"[^\s"'-][^\s"']*"#)
     ))
 });
@@ -1107,6 +1110,24 @@ mod tests {
             r(&format!("vault login {}{b62}", "hvs.")),
             format!("vault login hvs.[redacted {} chars]", b62.len() + 4)
         );
+    }
+
+    /// A `config` word anywhere earlier on a line (`--config FILE`, `-F
+    /// ~/.config/ssh/config`) does not make every later flag or key file a
+    /// secret setting: the word after a flag, a key file and the host after
+    /// it are evidence.
+    #[test]
+    fn a_config_word_leaves_flags_key_files_and_hosts_alone() {
+        for kept in [
+            "openssl req -config x.cnf -new -key server.key server.csr",
+            "ExecStart=/usr/bin/foo --config /etc/foo.yml --tls-key /etc/foo/tls.key --listen 0.0.0.0:443",
+            "ssh -F /home/u/.config/ssh/config -i /home/u/.ssh/deploy_key me@host.example",
+            "gpg --config gpg.conf --default-key 3AA5C34371567BD2 --sign f",
+            "./configure --with-ssl-key /usr/lib x",
+            "ansible-playbook --config ansible.cfg --ask-vault-password site.yml",
+        ] {
+            assert_eq!(r(kept), kept);
+        }
     }
 
     #[test]
