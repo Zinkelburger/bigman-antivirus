@@ -276,7 +276,7 @@ pub const RULES: &[Rule] = &[
         "OpenCode's configuration names an npm package that it installs with Bun and runs inside itself at every start. With the cached copy present, its install scripts and code get the other rules too.",
         "Pin an exact version and read the package before trusting it.", ["SC-25", "SC-01", "SC-22"]),
     rule!("skill.download-and-run", High, "A skill's instructions download and run a program",
-        "The instructions pipe a download into a shell, download then mark something executable, use PowerShell to fetch and run, or hand over a password for an archive. Fake setup steps like these installed infostealers from hundreds of ClawHub skills in 2026.",
+        "The instructions hand a download straight to a shell (through a pipe, <(...), sh -c \"$(...)\" or eval), download then mark something executable, use PowerShell to fetch and run, or hand over a password for an archive. Fake setup steps like these installed infostealers from hundreds of ClawHub skills in 2026.",
         "Do not run it. If the skill needs a tool, install that tool yourself from its real source.", ["SC-25", "DP-18"]),
     rule!("skill.credential-paths", Review, "A skill refers to credential files",
         "Its instructions or code name SSH keys, cloud, registry or GitHub credential files, AI tool tokens, browser login data or the cloud metadata address. Few skills need them.",

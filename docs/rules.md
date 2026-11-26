@@ -828,7 +828,7 @@ What you can do: Pin an exact version and read the package before trusting it.
 
 **A skill's instructions download and run a program** (High)
 
-The instructions pipe a download into a shell, download then mark something executable, use PowerShell to fetch and run, or hand over a password for an archive. Fake setup steps like these installed infostealers from hundreds of ClawHub skills in 2026.
+The instructions hand a download straight to a shell (through a pipe, <(...), sh -c "$(...)" or eval), download then mark something executable, use PowerShell to fetch and run, or hand over a password for an archive. Fake setup steps like these installed infostealers from hundreds of ClawHub skills in 2026.
 
 What you can do: Do not run it. If the skill needs a tool, install that tool yourself from its real source.
 

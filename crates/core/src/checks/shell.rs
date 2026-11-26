@@ -9,19 +9,23 @@ use std::sync::LazyLock;
 /// rule registry, so an inspection reads the same as docs/rules.md.
 type Rule = (&'static str, &'static str, Severity);
 
+/// A download handed straight to a shell, on one line: piped into one (by
+/// any path, through sudo, doas or env), given to one as process
+/// substitution, or run with `sh -c "$(...)"` or eval. The skill rules use it
+/// too.
+pub(crate) const EXECUTE_DOWNLOAD: &str = concat!(
+    r"\b(curl|wget)\b[^\n]*\|\s*((sudo|doas)(\s+-[-\w=]*)*\s+)?((/usr(/local)?)?/s?bin/)?(env\s+)?((/usr(/local)?)?/s?bin/)?(ba|z|da|k)?sh\b",
+    r"|\b((ba|z|da|k)?sh|source)\s+(-[-\w]+\s+)*<\(\s*(curl|wget)\b",
+    r"|\b(ba|z|da|k)?sh\s+(-[-\w]+\s+)*-\w*c\w*\s+[\x22']?(\$\(|`)\s*(curl|wget)\b",
+    r"|\beval\s+[\x22']?(\$\(|`)\s*(curl|wget)\b",
+    r"|(^|[;&|(]\s*)\.\s+<\(\s*(curl|wget)\b",
+);
+
 const RULES: [Rule; 9] = [
     ("shell.download", r"\b(curl|wget)\b", Severity::Review),
     (
         "shell.execute-download",
-        // Piped into a shell (by any path, through sudo, doas or env), given to
-        // one as process substitution, or run with sh -c "$(...)" or eval.
-        concat!(
-            r"\b(curl|wget)\b[^\n]*\|\s*((sudo|doas)(\s+-[-\w=]*)*\s+)?((/usr(/local)?)?/s?bin/)?(env\s+)?((/usr(/local)?)?/s?bin/)?(ba|z|da|k)?sh\b",
-            r"|\b((ba|z|da|k)?sh|source)\s+(-[-\w]+\s+)*<\(\s*(curl|wget)\b",
-            r"|\b(ba|z|da|k)?sh\s+(-[-\w]+\s+)*-\w*c\w*\s+[\x22']?(\$\(|`)\s*(curl|wget)\b",
-            r"|\beval\s+[\x22']?(\$\(|`)\s*(curl|wget)\b",
-            r"|(^|[;&|(]\s*)\.\s+<\(\s*(curl|wget)\b",
-        ),
+        EXECUTE_DOWNLOAD,
         Severity::High,
     ),
     (
