@@ -1703,7 +1703,19 @@ fn npm_plugin(a: &mut Assessment, unit: &Unit, reads: &[Read]) {
         .find(|f| f.rel == "package.json")
         .and_then(|f| json(&f.bytes))
     {
-        for phase in ["preinstall", "install", "postinstall", "prepare"] {
+        // The install hooks, and what npm runs when it installs a package from
+        // git: prepare with preprepare and postprepare around it, and
+        // prepack and postpack, since it packs the package first.
+        for phase in [
+            "preinstall",
+            "install",
+            "postinstall",
+            "preprepare",
+            "prepare",
+            "postprepare",
+            "prepack",
+            "postpack",
+        ] {
             if let Some(script) = pkg
                 .pointer(&format!("/scripts/{phase}"))
                 .and_then(|s| s.as_str())
@@ -3278,6 +3290,47 @@ mod tests {
         let (_, items) = inventory_at(&store, &places(&home)).unwrap();
         assert_eq!(items[0].key, key);
         assert_eq!(items[0].status, Status::Changed);
+    }
+
+    #[test]
+    fn every_phase_an_install_can_run_is_named_for_an_npm_plugin() {
+        // Only preinstall, install, postinstall and prepare were named; npm
+        // runs preprepare and postprepare around prepare, and prepack and
+        // postpack when it installs a package from git.
+        let t = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(t.path().join("state"))).unwrap();
+        let home = t.path().join("home");
+        let oc = home.join(".config/opencode");
+        std::fs::create_dir_all(&oc).unwrap();
+        std::fs::write(
+            oc.join("opencode.json"),
+            r#"{"plugin": ["@acme/opencode-x@1.2.0"]}"#,
+        )
+        .unwrap();
+        let pkg = home.join(".cache/opencode/node_modules/@acme/opencode-x");
+        std::fs::create_dir_all(&pkg).unwrap();
+        std::fs::write(
+            pkg.join("package.json"),
+            r#"{"name": "@acme/opencode-x", "scripts": {"preprepare": "node a.js", "postprepare": "node b.js", "prepack": "node c.js", "postpack": "node d.js", "test": "node e.js"}}"#,
+        )
+        .unwrap();
+        let (r, _) = inventory_at(&store, &places(&home)).unwrap();
+        let mut named: Vec<&str> = r
+            .findings
+            .iter()
+            .filter(|f| f.rule == "package.lifecycle")
+            .map(|f| f.summary.as_str())
+            .collect();
+        named.sort();
+        assert_eq!(
+            named,
+            [
+                "Package runs a postpack script",
+                "Package runs a postprepare script",
+                "Package runs a prepack script",
+                "Package runs a preprepare script",
+            ]
+        );
     }
 
     #[test]
