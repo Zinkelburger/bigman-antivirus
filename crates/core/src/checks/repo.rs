@@ -786,8 +786,8 @@ struct Collector {
     /// Source files read for `checks::source`, and their bytes.
     sources: usize,
     source_bytes: usize,
-    /// Source files left out by the limits above.
-    sources_skipped: usize,
+    /// Source files left out by the limits above, by their path in the project.
+    sources_skipped: crate::checks::archive::Group,
     /// Configuration files read, charged with their bytes, and those left out.
     config_budget: crate::limits::Budget,
     configs_skipped: usize,
@@ -804,7 +804,7 @@ impl Collector {
             return;
         }
         if self.sources >= MAX_SOURCE_FILES {
-            self.sources_skipped += 1;
+            self.sources_skipped.push(rel.display().to_string());
             return;
         }
         let Some((target, size)) = self.target(r, &rel) else {
@@ -817,7 +817,7 @@ impl Collector {
             size
         } as usize;
         if self.source_bytes + cost > MAX_SOURCE_BYTES || (!head && size > MAX_SOURCE_FILE) {
-            self.sources_skipped += 1;
+            self.sources_skipped.push(rel.display().to_string());
             return;
         }
         let read = if head {
@@ -831,7 +831,7 @@ impl Collector {
                 self.source_bytes += bytes.len();
                 self.push(rel, &bytes);
             }
-            _ => self.sources_skipped += 1,
+            _ => self.sources_skipped.push(rel.display().to_string()),
         }
     }
 
@@ -975,7 +975,7 @@ pub fn repo_check(dir: &Path) -> Result<Report> {
         taken: BTreeSet::new(),
         sources: 0,
         source_bytes: 0,
-        sources_skipped: 0,
+        sources_skipped: Default::default(),
         config_budget: crate::limits::Budget::new(MAX_CONFIG_BYTES),
         configs_skipped: 0,
         walk_errors: vec![],
@@ -1075,11 +1075,20 @@ pub fn repo_check(dir: &Path) -> Result<Report> {
             ),
         );
     }
-    if c.sources_skipped > 0 {
+    let unread = c.sources_skipped.0.len();
+    if unread > 0 {
+        // Named, so the reader can tell a large data file from code.
         r.coverage.skip(
-            format!("{} source files", c.sources_skipped),
+            if unread == 1 {
+                "1 source file".to_string()
+            } else {
+                format!("{unread} source files")
+            },
             crate::model::SkipReason::LimitReached,
-            format!("Files over 2 MiB, or past the first {MAX_SOURCE_FILES} source files or 64 MiB, were not read for loaders"),
+            format!(
+                "Files over 2 MiB, or past the first {MAX_SOURCE_FILES} source files or 64 MiB, were not read for loaders:\n{}",
+                c.sources_skipped.evidence()
+            ),
         );
     }
     let git_config = c.git_config(&mut r);
@@ -1333,6 +1342,29 @@ mod tests {
                 ("skill.npm-plugin", "opencode.json"),
                 ("skill.runs-on-load", ".claude/skills/status/SKILL.md"),
             ]
+        );
+    }
+
+    /// A project with one large data file was Incomplete with "1 source files"
+    /// and no word of which file, so nobody could tell data from code.
+    #[test]
+    fn a_source_file_left_unread_is_named() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir(d.path().join("data")).unwrap();
+        std::fs::write(
+            d.path().join("data/players.json"),
+            vec![b' '; (MAX_SOURCE_FILE + 1) as usize],
+        )
+        .unwrap();
+        std::fs::write(d.path().join("index.js"), "console.log(1)\n").unwrap();
+        let r = repo_check(d.path()).unwrap();
+        let s = &r.coverage.skipped;
+        assert_eq!(s.len(), 1, "{s:?}");
+        assert_eq!(s[0].what, "1 source file");
+        assert!(
+            s[0].detail.ends_with("\ndata/players.json"),
+            "{}",
+            s[0].detail
         );
     }
 
