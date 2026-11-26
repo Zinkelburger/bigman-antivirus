@@ -17,7 +17,8 @@ import hardening_fakes
 binary = Path(sys.argv[1]).resolve()
 # The hardening part makes administrator changes through a stand-in pkexec,
 # which only a debug build uses: refuse any other before running anything.
-hardening_fakes.require_stand_ins(binary)
+# Every child then gets hardening_fakes.child_env: stand-ins only.
+hardening_fakes.hermetic(binary)
 with tempfile.TemporaryDirectory(prefix='bigman-integration-') as work:
     root = Path(work)
     home = root / 'home'
@@ -27,7 +28,8 @@ with tempfile.TemporaryDirectory(prefix='bigman-integration-') as work:
     state = root / 'state'
     tools = root / 'tools'
     tools.mkdir()
-    env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / '.config'), PATH=str(tools))
+    runtime = root / 'runtime'
+    env = hardening_fakes.child_env(tools, home, runtime)
     # A contract fixture implements ClamAV's output/exit conventions, not malware detection.
     clam = tools / 'clamscan'
     clam.write_text(f'''#!{sys.executable}
@@ -107,6 +109,16 @@ sys.exit(1 if detected else 0)
     decoy = downloads / 'decoy.env'
     c = run('canary', 'create', decoy)
     run('canary', 'create', decoy, codes=(2,), raw=True)
+    # What a touch runs reaches only stand-ins (crates/core/src/acting.rs): the
+    # notification and your script are recorders in the stand-in folder, and
+    # nmcli and loginctl have none there, so turning networking off and
+    # locking the screen are refused, never run.
+    stood_in = root / 'stood-in'
+    for name in ('notify-send', 'respond.sh'):
+        recorder = tools / name
+        recorder.write_text(f'#!{sys.executable}\nimport sys\nopen({str(stood_in)!r}, "a").write(" ".join([{name!r}, *sys.argv[1:]]) + "\\n")\n')
+        recorder.chmod(0o700)
+    run('canary', 'respond', c['id'], '--network-off', '--lock-screen', '--script', tools / 'respond.sh', raw=True)
     monitor = subprocess.Popen([str(binary), '--state', str(state), 'watch'], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
         deadline = time.monotonic() + 8
@@ -124,6 +136,23 @@ sys.exit(1 if detected else 0)
         else: raise AssertionError('Expected durable canary trigger')
         # Decoys are excluded from ordinary AV scans, including outside the state directory.
         assert decoy.exists()
+        # A real read of the decoy, after the 3 seconds in which events join the
+        # test read's entry: the responses run, each only as a stand-in.
+        time.sleep(3.5)
+        decoy.read_bytes()
+        while time.monotonic() < deadline + 8:
+            touches = [a for a in run('canary', 'log', c['id']) if not a.get('self_test')]
+            if touches and len(touches[0]['outcomes']) == 3: break
+            time.sleep(.2)
+        else: raise AssertionError(f'Expected the responses to run: {run("canary", "log", c["id"])}')
+        outcomes = {o['action']: o for o in touches[0]['outcomes']}
+        assert outcomes['Run your script']['ok'], outcomes
+        for refused in ('Turn networking off', 'Lock the screen'):
+            assert not outcomes[refused]['ok'] and 'A test reached' in outcomes[refused]['detail'] and 'Nothing was run' in outcomes[refused]['detail'], outcomes
+        ran = stood_in.read_text().splitlines()
+        assert 'respond.sh' in ran and any(line.startswith('notify-send --app-name=Bigman -- Bigman canary triggered') for line in ran), ran
+        (tools / 'notify-send').unlink()
+        (tools / 'respond.sh').unlink()
     finally:
         monitor.send_signal(signal.SIGINT)
         monitor.communicate(timeout=5)
@@ -186,7 +215,7 @@ if sys.argv[1] == 'start': sys.exit(7)
     hhome = root / 'harden-home'
     htools = root / 'harden-tools'
     hhome.mkdir()
-    henv = dict(env, HOME=str(hhome), XDG_CONFIG_HOME=str(hhome / '.config'), **hardening_fakes.install(htools))
+    henv = dict(hardening_fakes.child_env(htools, hhome, runtime), **hardening_fakes.install(htools))
     hardening_fakes.prepare_home(hhome)
 
     def harden(*args, codes=(0,)):
@@ -287,7 +316,7 @@ if sys.argv[1] == 'start': sys.exit(7)
     shutil.copy('/usr/bin/sleep', copy)
     # It lives until the test ends it, however long the checks take on a busy
     # machine, in a process group of its own so ending it reaches nothing else.
-    child = subprocess.Popen([str(copy), 'infinity'], process_group=0)
+    child = subprocess.Popen([str(copy), 'infinity'], env=env, process_group=0)
     try:
         for _ in range(200):
             if os.readlink(f'/proc/{child.pid}/exe') == str(copy): break

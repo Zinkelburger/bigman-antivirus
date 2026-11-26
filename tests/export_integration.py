@@ -23,7 +23,11 @@ import sys
 import tempfile
 import time
 
+import hardening_fakes
+
 bin_dir = Path(sys.argv[1]).resolve()
+# Only a debug build runs stand-ins alone; every child gets child_env.
+hardening_fakes.hermetic(bin_dir / 'bigman', bin_dir / 'bigmand')
 repo = Path(__file__).resolve().parent.parent
 runtime = Path(os.environ.get('XDG_RUNTIME_DIR', tempfile.gettempdir()))
 LAUNCHER = '[Desktop Entry]\nType=Application\nName={name}\nExec=sh -c "echo fixture"\nIcon=application-pdf\n'
@@ -74,9 +78,8 @@ with tempfile.TemporaryDirectory(prefix='bigman-export-', dir=runtime) as work:
     journal_path = root / 'journal.sock'
     xdg_state = home / '.local' / 'state'
     export_file = xdg_state / 'bigman' / 'export' / 'events.jsonl'
-    env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / '.config'),
-               XDG_DATA_HOME=str(home / '.local/share'), XDG_STATE_HOME=str(xdg_state),
-               PATH=str(tools), BIGMAN_SOCKET=str(sock), BIGMAN_JOURNAL_SOCKET=str(journal_path))
+    env = hardening_fakes.child_env(tools, home, root / 'xdg-runtime', XDG_STATE_HOME=xdg_state,
+                                    BIGMAN_SOCKET=sock, BIGMAN_JOURNAL_SOCKET=journal_path)
 
     journal = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
     journal.bind(str(journal_path))

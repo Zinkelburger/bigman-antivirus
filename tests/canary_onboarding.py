@@ -9,7 +9,11 @@ import sys
 import tempfile
 import time
 
+import hardening_fakes
+
 binary = Path(sys.argv[1]).resolve()
+# Only a debug build runs stand-ins alone; every child gets child_env.
+hardening_fakes.hermetic(binary, binary.parent / 'bigmand')
 # The monitor runs inside bigmand, whose socket path must stay short.
 runtime = Path(os.environ.get('XDG_RUNTIME_DIR', tempfile.gettempdir()))
 with tempfile.TemporaryDirectory(prefix='bigman onboarding ', dir=runtime) as work:
@@ -19,7 +23,7 @@ with tempfile.TemporaryDirectory(prefix='bigman onboarding ', dir=runtime) as wo
     state = root / 'state'
     tools = root / 'tools'
     tools.mkdir()
-    env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / '.config'), PATH=str(tools), BIGMAN_SOCKET=str(root / 'd.sock'))
+    env = hardening_fakes.child_env(tools, home, root / 'xdg-runtime', BIGMAN_SOCKET=root / 'd.sock')
     def run(*args, codes=(0,)):
         result = subprocess.run([str(binary), '--state', str(state), '--json', 'canary', *map(str,args)], env=env, capture_output=True, timeout=30)
         assert result.returncode in codes, (args, result.returncode, result.stdout.decode(), result.stderr.decode())
