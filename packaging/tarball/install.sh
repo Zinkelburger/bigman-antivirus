@@ -23,6 +23,24 @@ if [[ $prefix != /* || $prefix == *$'\n'* || $prefix == *$'\r'* || $prefix == *'
   echo 'Use an absolute installation prefix without desktop-file metacharacters.' >&2
   exit 2
 fi
+# As root, every folder of the prefix that exists must be root's and closed to
+# group and others: in a folder another account can change (sudo -E keeps
+# your HOME, so the default prefix is yours), root would follow that
+# account's links when it writes, chmods or deletes files there.
+if [[ $(id -u) == 0 ]]; then
+  part=$prefix
+  while :; do
+    if [[ -e $part ]]; then
+      read -r owner mode < <(stat -L -c '%u %a' -- "$part")
+      if [[ $owner != 0 ]] || (((8#$mode & 8#022) != 0)); then
+        echo "As root, install into a folder only root can change, such as /usr/local: $part is not." >&2
+        exit 2
+      fi
+    fi
+    [[ $part == / ]] && break
+    part=$(dirname -- "$part")
+  done
+fi
 sizes=(32x32 128x128 256x256 512x512)
 admin=/usr/libexec/bigman/bigman-admin
 policy=/usr/share/polkit-1/actions/org.bigman.admin.policy
