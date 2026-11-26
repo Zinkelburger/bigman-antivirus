@@ -126,8 +126,8 @@ pub struct Listing {
     #[serde(default)]
     pub truncated: Option<String>,
     /// Every entry was listed, but the text of some wanted entries was not
-    /// kept (the kept-text total was reached); rules that read text did not
-    /// see them.
+    /// kept (too large, encrypted, compressed in a way this listing does not
+    /// read, or past the kept-text total); rules that read text did not see them.
     #[serde(default)]
     pub unread_text: Option<String>,
 }
@@ -173,7 +173,7 @@ pub fn check_with(path: &Path, stop: &Cancel, want: &Want) -> Result<(Report, Li
     }
     if let Some(why) = &listing.unread_text {
         r.coverage.skip(
-            "Text of later entries",
+            "Text of some entries",
             SkipReason::LimitReached,
             why.clone(),
         );
@@ -357,6 +357,13 @@ fn text_limit() -> String {
     )
 }
 
+fn unread_size(name: &str, size: u64, max: u64) -> String {
+    format!(
+        "{name} is {size} bytes, more than the {} read of one entry; its text was not read.",
+        limits::size(max)
+    )
+}
+
 /// One pending extension record (GNU long name or link, pax header) applies to
 /// the next real entry.
 #[derive(Default)]
@@ -494,7 +501,11 @@ fn tar(reader: impl Read, stop: &Cancel, want: &Want) -> Result<Listing> {
         }
         let mode = header.mode().unwrap_or(0);
         let size = e.size();
-        let wanted = kind == Kind::File && want.keeps(&name) && size <= want.max;
+        let named = kind == Kind::File && want.keeps(&name);
+        if named && size > want.max && listing.unread_text.is_none() {
+            listing.unread_text = Some(unread_size(&name, size, want.max));
+        }
+        let wanted = named && size <= want.max;
         // The entry's reader ends at its size, so what is read is at most that.
         let keep = wanted && kept.text.take(size);
         if wanted && !keep && listing.unread_text.is_none() {
@@ -510,6 +521,11 @@ fn tar(reader: impl Read, stop: &Cancel, want: &Want) -> Result<Listing> {
                     .map(|_| String::from_utf8_lossy(&b).into_owned())
             })
             .flatten();
+        if keep && content.is_none() && listing.unread_text.is_none() {
+            listing.unread_text = Some(format!(
+                "{name} could not be read to its end; its text was not read."
+            ));
+        }
         listing.entries.push(Entry {
             name,
             kind,
@@ -643,15 +659,25 @@ fn zip(file: &mut File, want: &Want) -> Result<Listing> {
         };
         let wanted = kind == Kind::Symlink || (kind == Kind::File && want.keeps(&name));
         let fits = kind == Kind::Symlink || size <= kept.text.left();
-        if wanted && kind == Kind::File && size <= max && !fits && listing.unread_text.is_none() {
-            listing.unread_text = Some(text_limit());
-        }
         let keep = wanted && flags & 1 == 0 && size <= max && fits;
         // Read no more than the entry declares: entries may share one stream, and
         // an entry whose data runs past its declared size is not read at all.
         let data = keep
             .then(|| zip_data(file, local, packed, method, size).ok())
             .flatten();
+        // A wanted text or link target that was not read: the rules that read
+        // it did not see it, so the listing says so.
+        if wanted && data.is_none() && listing.unread_text.is_none() {
+            listing.unread_text = Some(if flags & 1 != 0 {
+                format!("{name} is encrypted; its text was not read.")
+            } else if size > max {
+                unread_size(&name, size, max)
+            } else if !fits {
+                text_limit()
+            } else {
+                format!("{name} is stored with compression method {method}, which this listing does not read, or its data is damaged; its text was not read.")
+            });
+        }
         if kind == Kind::File {
             kept.text.take(data.as_ref().map_or(0, |d| d.len() as u64));
         }
@@ -1344,6 +1370,77 @@ pub(crate) mod tests {
                 assert!(f.evidence.contains("l/x is written through l"));
             },
         );
+    }
+
+    /// `zip_file`, with every entry stored under compression `method`.
+    fn zip_file_method(path: &Path, entries: &[(&str, u32, &[u8])], method: u16) {
+        zip_file(path, entries);
+        let mut b = std::fs::read(path).unwrap();
+        let mut i = 0;
+        while i + 4 <= b.len() {
+            match &b[i..i + 4] {
+                b"PK\x03\x04" => b[i + 8..i + 10].copy_from_slice(&method.to_le_bytes()),
+                b"PK\x01\x02" => b[i + 10..i + 12].copy_from_slice(&method.to_le_bytes()),
+                _ => {}
+            }
+            i += 1;
+        }
+        std::fs::write(path, b).unwrap();
+    }
+
+    #[test]
+    fn a_wanted_entry_whose_text_is_not_read_leaves_the_listing_incomplete() {
+        // A wheel's .pth compressed with bzip2 or LZMA (which pip reads), a
+        // launcher over its size limit and a link whose target is compressed
+        // that way were listed without their text and in silence, so the rules
+        // that read them passed: "No findings from these checks".
+        let want = Want {
+            entry: |n| n.ends_with(".pth") || is_launcher(n),
+            names: Vec::new(),
+            max: 64,
+        };
+        let d = tempfile::tempdir().unwrap();
+        for (what, entries, method) in [
+            (
+                "bzip2 .pth",
+                vec![("evil.pth", 0o100644, b"import os".as_slice())],
+                12u16,
+            ),
+            (
+                "lzma link",
+                vec![("link", 0o120777, b"/etc".as_slice())],
+                14,
+            ),
+            (
+                "large launcher",
+                vec![("x.desktop", 0o100644, [b'#'; 65].as_slice())],
+                0,
+            ),
+        ] {
+            let path = d.path().join("w.zip");
+            zip_file_method(&path, &entries, method);
+            let (r, l) = check_with(&path, &runner::cancel(), &want).unwrap();
+            assert!(l.unread_text.is_some(), "{what}");
+            assert_eq!(r.status(), "Incomplete", "{what}");
+        }
+        // The same in a tar: a wanted entry over the size limit.
+        let path = d.path().join("w.tar");
+        let mut tar = tar::Builder::new(File::create(&path).unwrap());
+        let mut h = tar::Header::new_gnu();
+        h.set_size(65);
+        h.set_mode(0o644);
+        tar.append_data(&mut h, "evil.pth", &[b'#'; 65][..])
+            .unwrap();
+        tar.into_inner().unwrap().flush().unwrap();
+        let (r, l) = check_with(&path, &runner::cancel(), &want).unwrap();
+        assert!(l.unread_text.is_some());
+        assert_eq!(r.status(), "Incomplete");
+        // An entry nobody wants the text of is listed in full as before.
+        let path = d.path().join("w.zip");
+        zip_file_method(&path, &[("data.bin", 0o100644, &[0u8; 100])], 12);
+        let (r, l) = check_with(&path, &runner::cancel(), &want).unwrap();
+        assert!(l.unread_text.is_none());
+        assert_eq!(r.status(), "No findings from these checks");
     }
 
     #[test]

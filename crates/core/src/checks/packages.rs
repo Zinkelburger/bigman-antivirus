@@ -56,7 +56,7 @@ pub fn inventory(path: &Path) -> Result<Report> {
         }
         if let Some(why) = &listing.unread_text {
             r.coverage.skip(
-                "Text of later entries",
+                "Text of some entries",
                 SkipReason::LimitReached,
                 why.clone(),
             );

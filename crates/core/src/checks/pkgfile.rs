@@ -443,7 +443,8 @@ fn deb(path: &Path, stop: &Cancel) -> Result<Package> {
         .context("The .deb has no control archive")?;
     let control = archive::list_part(path, control.1, control.2, stop, &DEB_CONTROL)
         .context("Cannot list the .deb's control archive")?;
-    let control_limit = control.truncated.or(control.unread_text);
+    // Scripts that were not read are reported one by one (`Script::unread`).
+    let control_limit = control.truncated;
     for e in control.entries {
         let name = control_name(&e.name);
         if !DEB_MEMBERS.contains(&name.as_str()) || e.kind == EntryKind::Dir {
@@ -492,7 +493,8 @@ fn arch(path: &Path, stop: &Cancel) -> Result<Package> {
     let listing = archive::list_with(path, format, stop, &ARCH_META)?;
     let mut p = Package {
         format: "pacman".into(),
-        truncated: listing.truncated.or(listing.unread_text),
+        // An .INSTALL that was not read is reported as such (`Script::unread`).
+        truncated: listing.truncated,
         ..Default::default()
     };
     for mut e in listing.entries {
