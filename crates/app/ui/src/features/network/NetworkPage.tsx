@@ -185,8 +185,9 @@ function ExposureLine({ listeners, onOpen }: { listeners: ListenerRow[]; onOpen:
           </span>
         )}
       </p>
+      {/* Not "Open … on port …", which reads as a statement that the port is open. */}
       <ActionButton variant="quiet" onClick={() => onOpen(first)}>
-        Open {program(first)} on port {first.socket.local.split(":").at(-1)}
+        Look at {program(first)} on port {first.socket.local.split(":").at(-1)}
       </ActionButton>
     </div>
   );

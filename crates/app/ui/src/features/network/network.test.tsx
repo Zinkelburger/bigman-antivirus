@@ -38,7 +38,9 @@ describe("Network", () => {
     expect(beam).toHaveTextContent("Dealt with");
     const ssh = within(table).getByText("A system program (root)").closest("tr");
     expect(ssh).not.toHaveTextContent("Dealt with");
-    await user.click(screen.getByRole("button", { name: "Open dockerd on port 2375" }));
+    // A verb that cannot be read as "dockerd is open on port 2375".
+    expect(screen.queryByRole("button", { name: /^Open dockerd/ })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Look at dockerd on port 2375" }));
     const panel = await screen.findByRole("dialog", { name: "dockerd on port 2375" });
     await user.click(within(panel).getByRole("button", { name: "Mark as reviewed" }));
     expect(await within(panel).findByRole("status")).toHaveTextContent("Marked as reviewed. It no longer counts.");
