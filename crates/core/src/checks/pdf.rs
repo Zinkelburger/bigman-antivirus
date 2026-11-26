@@ -102,8 +102,10 @@ pub(crate) fn object_streams(bytes: &[u8]) -> Streams {
             Some([b'\n', _]) | Some([b'\r', _]) => at + 1,
             _ => continue,
         };
-        // The dictionary: back to this object's `obj`, at most 64 KiB away.
-        let Some(obj) = obj.filter(|o| start - o <= 64 * 1024) else {
+        // The dictionary: back to this object's `obj`, at most 64 KiB away. An
+        // object holds one stream, so a keyword heads one stream at most and
+        // each byte is copied into a dictionary once.
+        let Some(obj) = obj.take().filter(|o| start - o <= 64 * 1024) else {
             continue;
         };
         let dict = String::from_utf8_lossy(&bytes[obj..start]).replace(['\r', '\n', '\t'], " ");
@@ -352,6 +354,38 @@ mod tests {
                 pdf.extend("stream\n".repeat(1 << 20).as_bytes());
                 let r = triage(&pdf);
                 assert!(r.findings.is_empty());
+            },
+        );
+    }
+
+    #[test]
+    fn one_obj_keyword_heads_one_stream() {
+        // Each `stream` took its dictionary from the last `obj` keyword seen,
+        // even one an earlier stream had already used, so thousands of empty
+        // streams behind one `obj` and 60 KiB of filler each copied those 60
+        // KiB again: about 2 GB of copying for an 8 MiB file, eight times
+        // that at the 64 MiB the triage reads.
+        crate::testing::bounded(
+            crate::test_name!("one_obj_keyword_heads_one_stream"),
+            64 << 20,
+            20,
+            || {
+                let mut pdf = b"%PDF-1.7\n".to_vec();
+                while pdf.len() < 8 << 20 {
+                    pdf.extend_from_slice(b"1 0 obj\n<< ");
+                    pdf.extend(std::iter::repeat_n(b' ', 60 * 1024));
+                    pdf.extend_from_slice(b">>\n");
+                    for _ in 0..240 {
+                        pdf.extend_from_slice(b"stream\nendstream\n");
+                    }
+                }
+                let streams = object_streams(&pdf);
+                assert!(streams.read.is_empty() && streams.unread.is_none());
+                // A stream still finds the dictionary of its own object.
+                let objects = b"2 0 << /OpenAction 3 0 R >>";
+                let pdf = object_stream_pdf(objects, "", |b| b.to_vec());
+                let streams = object_streams(&pdf);
+                assert_eq!(streams.read.len(), 1);
             },
         );
     }
