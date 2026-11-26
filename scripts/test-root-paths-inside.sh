@@ -676,6 +676,12 @@ check "all 20,000 arrived" test "$got" = 20000
 # (user@UID.service) shares it, bigmand and his other services alike.
 shared() { # how many of a 3,000-entry backlog arrive while bob's other service logs 7,000
   local since
+  # journald's 30 s window starts at the first entry after the last window
+  # ended. bigmand stays stopped through the 31 s of quiet (backlog starts
+  # it), so its own records (a heartbeat, the backlog's tail) cannot start a
+  # window that ends in the middle of the burst and give each half a fresh
+  # allowance; that is how Arch once kept all 10,000.
+  ustl bob stop bigmand.service
   sleep 31
   since=$(date '+%Y-%m-%d %H:%M:%S')
   as_user bob python3 /srv/client.py burst other-service 7000
