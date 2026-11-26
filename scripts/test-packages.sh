@@ -28,6 +28,9 @@ if command -v apt-get >/dev/null; then
 elif command -v dnf >/dev/null; then
   dnf install -y -q "$dist/bigman-${version}-1.x86_64.rpm"
 elif command -v pacman >/dev/null; then
+  # The archlinux image's pacman.conf leaves out /usr/share/doc, where the package
+  # puts the policy example; a computer's does not (test-root-paths.sh does the same).
+  sed -i '/^NoExtract *= *usr\/share\/gtk-doc/d' /etc/pacman.conf
   pacman -Syu --noconfirm --needed -q base-devel >/dev/null
   id builder >/dev/null 2>&1 || useradd -m builder
   build="$(mktemp -d)"
