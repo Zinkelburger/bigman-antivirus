@@ -123,10 +123,18 @@
         document.documentElement.append(pageNotice);
     }
     // Documentation shows the command it asks you to paste; ClickFix puts it on the clipboard unseen.
+    // Shown means drawn: a command in an element that is hidden, transparent, without size or
+    // placed off the page is not one the page shows you, so adding one does not avoid the note.
+    function drawn(el) {
+        if (typeof el.checkVisibility !== 'function') return true;
+        if (!el.checkVisibility({ opacityProperty: true, visibilityProperty: true, contentVisibilityAuto: true })) return false;
+        const box = el.getBoundingClientRect();
+        return box.width >= 8 && box.height >= 8 && box.right + window.scrollX > 0 && box.bottom + window.scrollY > 0;
+    }
     function showsCommand() {
         for (const el of document.querySelectorAll('pre, code, samp')) {
             const text = el.textContent.trim();
-            if (text.length >= 8 && /\S\s+\S/.test(text)) return true;
+            if (text.length >= 8 && /\S\s+\S/.test(text) && drawn(el)) return true;
         }
         return false;
     }
@@ -167,7 +175,9 @@
                     if (link.getAttribute('data-bigman-warning') !== result.reason) link.setAttribute('data-bigman-warning', result.reason);
                 } else link.removeAttribute('data-bigman-warning');
             }
-            const page = showsCommand() ? null : detector.analyzePage(pageText());
+            // The words first: whether a command is drawn needs layout, so it is asked only of a page that reads like ClickFix.
+            const instructions = detector.analyzePage(pageText());
+            const page = instructions && !showsCommand() ? instructions : null;
             showPageNotice(page);
             if (page) { next.suspicious++; next.details.push({ text: 'Page instructions', url: location.href, ...page }); }
             results = next;

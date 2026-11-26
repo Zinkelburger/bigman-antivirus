@@ -148,4 +148,32 @@ describe('ClickFix', () => {
         await wait();
         expect(notice()).toBeNull();
     });
+    test('a command the page does not draw is not one it shows you', async () => {
+        // jsdom has no layout: stand in for the browser's answer about what is drawn.
+        const proto = window.Element.prototype;
+        const box = proto.getBoundingClientRect;
+        proto.checkVisibility = function () { return !this.closest('[hidden], .unseen'); };
+        proto.getBoundingClientRect = function () {
+            if (this.closest('.offpage')) return { width: 200, height: 20, right: -9800, bottom: 20 };
+            if (this.closest('.nosize')) return { width: 0, height: 0, right: 0, bottom: 0 };
+            return { width: 200, height: 20, right: 200, bottom: 20 };
+        };
+        try {
+            for (const hiding of ['hidden', 'class="unseen"', 'class="offpage"', 'class="nosize"']) {
+                document.body.innerHTML = lure + `<pre ${hiding}><code>winget install Example.Tool</code></pre>`;
+                load('https://verify.example/');
+                await wait();
+                expect([hiding, notice() !== null]).toEqual([hiding, true]);
+                notice().remove();
+            }
+            // Drawn, it is documentation again.
+            document.body.innerHTML = lure + '<pre><code>winget install Example.Tool</code></pre>';
+            load('https://docs.example/');
+            await wait();
+            expect(notice()).toBeNull();
+        } finally {
+            delete proto.checkVisibility;
+            proto.getBoundingClientRect = box;
+        }
+    });
 });
