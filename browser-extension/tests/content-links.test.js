@@ -96,6 +96,21 @@ test('a short link is let through, and the page it opens is checked against its 
     expect(page.of('adClick')).toEqual([{ action: 'adClick', kind: 'link', shown: ['example.org'], via: ['t.co'], newTab: true }]);
 });
 
+test('a claim whose page never opened is not carried to the next link you follow', async () => {
+    // The short link started a download, or its page was stopped before it loaded:
+    // the next link from the same page goes to a site its text names, and is no claim's landing.
+    document.body.innerHTML = '<a id="short" href="https://t.co/AbCd">example.org/a</a><a id="bank" href="https://www.bank.example/login">Sign in to your bank</a>';
+    const page = load('https://news.example.org/');
+    await wait();
+    page.press(document.getElementById('short'));
+    await sleep(10);
+    expect(page.of('adClick')).toHaveLength(1);
+    page.press(document.getElementById('bank'));
+    await sleep(10);
+    const last = page.sent.filter(m => ['adClick', 'adClear'].includes(m.action)).at(-1);
+    expect(last).toEqual({ action: 'adClear' });
+});
+
 test('a link that brought you somewhere other than its text said is replaced by a warning', async () => {
     const record = { kind: 'link', shown: ['example.org'], via: ['t.co'], from: 'https://x.com/someone/status/1', created: Date.now() };
     let page = load('https://login.other.example/', { landing: { key: 'ad:5', record } });

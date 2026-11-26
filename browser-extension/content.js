@@ -211,6 +211,7 @@
             event.preventDefault(); event.stopImmediatePropagation();
             chrome.runtime.sendMessage({ action: 'warn', url: hrefOf(link), reason: result?.reason || 'Link check is not ready', rule: result?.rule || 'check.unavailable' }).catch(() => {});
         } else if (result.rule === 'domain.claimed') rememberClaim(event, link, result);
+        else forgetClaim(event, link);
     }
     function opensNewTab(event, link) {
         const target = link.target?.baseVal ?? link.target ?? '';
@@ -218,11 +219,19 @@
     }
     // A link whose text names a site its address does not show (a short link, a
     // newsletter's tracker): the pages it opens are checked against the text, as an ad's are.
+    let claimed = false;
     function rememberClaim(event, link, result) {
         if (!topFrame || engine() || (event.type === 'auxclick' && event.button !== 1)) return;
         const record = { action: 'adClick', kind: 'link', shown: [result.details.visibleDomain], via: [result.details.actualDomain], newTab: opensNewTab(event, link) };
         // After the page's own handlers: a click the page handles itself opens nothing.
-        setTimeout(() => { if (!event.defaultPrevented) chrome.runtime.sendMessage(record).catch(() => {}); }, 0);
+        setTimeout(() => { if (!event.defaultPrevented) { claimed = true; chrome.runtime.sendMessage(record).catch(() => {}); } }, 0);
+    }
+    // Any other link followed from a page that made a claim: a claim whose page never
+    // opened (a download, a load you stopped) does not follow you to where this one goes.
+    function forgetClaim(event, link) {
+        if (!claimed || !topFrame || engine() || (event.type === 'auxclick' && event.button !== 1)) return;
+        const newTab = opensNewTab(event, link);
+        setTimeout(() => { if (!event.defaultPrevented) chrome.runtime.sendMessage(newTab ? { action: 'adClick', notAd: true, newTab } : { action: 'adClear' }).catch(() => {}); }, 0);
     }
     // An ad click records where the ad said it leads, so the page it opens can be
     // compared with that. Any other click on a results page forgets the last ad.
