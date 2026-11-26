@@ -1,4 +1,4 @@
-exit 1
+exit 0
 {
   "id": "<uuid>",
   "created": 0,
@@ -103,13 +103,6 @@ exit 1
       "summary": "opensnitch-ui is not installed",
       "evidence": "Application firewall interface",
       "action": "Open Setup for an installation plan. Optional tools are not required for unrelated features."
-    },
-    {
-      "rule": "clamav.no-definitions",
-      "severity": "high",
-      "summary": "No definitions found in known locations",
-      "evidence": "Private Bigman signatures and /var/lib/clamav checked",
-      "action": "Update definitions or confirm a custom ClamAV database location."
     }
   ],
   "coverage": {

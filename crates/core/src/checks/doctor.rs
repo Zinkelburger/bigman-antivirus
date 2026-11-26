@@ -107,23 +107,32 @@ pub fn assess(r: &mut Report, inputs: &DoctorInputs) {
             r.add("tool.missing",Severity::Info,&format!("{} is not installed", tool.name),&tool.purpose,"Open Setup for an installation plan. Optional tools are not required for unrelated features.");
         }
     }
+    // Without ClamAV there is nothing for signatures to serve: its tool.missing
+    // line says so, and a High finding about signatures would only repeat it.
+    let clamav_missing = inputs
+        .tools
+        .iter()
+        .any(|t| t.name == "clamscan" && !t.available);
+    let remedy = |rule: &str| crate::rules::get(rule).map_or("", |r| r.remediation);
     match &inputs.signatures {
+        _ if clamav_missing => {}
         None => r.add(
             "clamav.no-definitions",
             Severity::High,
-            "No definitions found in known locations",
-            "Private Bigman signatures and /var/lib/clamav checked",
-            "Update definitions or confirm a custom ClamAV database location.",
+            "No malware signatures found",
+            "Bigman's private signature folder and /var/lib/clamav have no daily.cvd or daily.cld",
+            remedy("clamav.no-definitions"),
         ),
         Some(sig) if inputs.now.saturating_sub(sig.updated) > SIGNATURES_STALE_SECS => r.add(
             "clamav.stale",
             Severity::Review,
-            "Definitions appear stale",
+            "Malware signatures are out of date",
             format!(
-                "Daily database file is {} days old",
+                "The daily signature file in {} is {} days old",
+                sig.location.display(),
                 inputs.now.saturating_sub(sig.updated) / 86400
             ),
-            "Update definitions. File age is a freshness signal, not a verified database version.",
+            remedy("clamav.stale"),
         ),
         Some(_) => {}
     }
@@ -240,5 +249,30 @@ mod tests {
         );
         assert_eq!(rules(&inputs(true, fresh)), ["monitor.stopped"]);
         assert_eq!(rules(&inputs(false, fresh - 1)), ["clamav.stale"]);
+    }
+
+    /// A computer without ClamAV got a red High "No malware signatures found"
+    /// next to the Info line saying clamscan is not installed.
+    #[test]
+    fn signatures_are_not_a_finding_without_clamav() {
+        let missing = |name: &str| ToolState {
+            name: name.into(),
+            purpose: String::new(),
+            available: false,
+        };
+        let mut i = inputs(false, 0);
+        i.signatures = None;
+        i.tools = vec![missing("clamscan"), missing("freshclam")];
+        assert_eq!(rules(&i), ["tool.missing", "tool.missing"]);
+        i.signatures = Some(SignatureState {
+            updated: 0,
+            location: "/var/lib/clamav".into(),
+            stale: true,
+        });
+        assert_eq!(rules(&i), ["tool.missing", "tool.missing"]);
+        i.tools[0].available = true;
+        assert_eq!(rules(&i), ["tool.missing", "clamav.stale"]);
+        i.signatures = None;
+        assert_eq!(rules(&i), ["tool.missing", "clamav.no-definitions"]);
     }
 }
