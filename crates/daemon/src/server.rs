@@ -16,7 +16,10 @@ use std::{
         },
     },
     path::{Path, PathBuf},
-    sync::{atomic::Ordering, Arc},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
     time::Duration,
 };
 
@@ -99,27 +102,84 @@ fn peer_uid(stream: &UnixStream) -> std::io::Result<u32> {
     Ok(cred.uid)
 }
 
+/// How long one write to a client may block before the client is dropped. A
+/// client that stopped reading (a frozen window, a stopped process) would
+/// otherwise hold its connection, and everything queued for it, forever.
+pub const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Pushes a subscriber may have waiting to be written before its subscription
+/// is ended as fallen behind, the same as the timeline's own backlog: the
+/// client subscribes again and reloads.
+const PUSHES_WAITING: usize = 4096;
+
 /// Accepts clients until `stop` is set.
 pub fn serve(socket: &Socket, daemon: Arc<Daemon>, stop: &Cancel) -> Result<()> {
+    serve_with(socket, daemon, stop, WRITE_TIMEOUT)
+}
+
+/// An accept that failed for want of a resource, or because that one client
+/// went away: the listener is fine, and a later accept can work.
+fn passing(e: &std::io::Error) -> bool {
+    matches!(
+        e.raw_os_error(),
+        Some(
+            libc::EMFILE
+                | libc::ENFILE
+                | libc::ENOBUFS
+                | libc::ENOMEM
+                | libc::ECONNABORTED
+                | libc::EINTR
+                | libc::EPROTO
+                | libc::EPERM
+        )
+    )
+}
+
+/// `serve` with another write timeout, for tests.
+pub fn serve_with(
+    socket: &Socket,
+    daemon: Arc<Daemon>,
+    stop: &Cancel,
+    write_timeout: Duration,
+) -> Result<()> {
     let own_uid = unsafe { libc::geteuid() };
+    // Short of descriptors: said once, until an accept works again.
+    let mut short = false;
     while !stop.load(Ordering::Relaxed) {
         match socket.listener.accept() {
             Ok((stream, _)) => {
+                short = false;
                 // Root may call in too: package-manager hooks run as root and ask the
                 // daemon of the user who started the transaction.
                 if !peer_uid(&stream).is_ok_and(|uid| uid == own_uid || uid == 0) {
                     continue;
                 }
-                stream.set_nonblocking(false)?;
+                if stream.set_nonblocking(false).is_err()
+                    || stream.set_write_timeout(Some(write_timeout)).is_err()
+                {
+                    continue;
+                }
                 let daemon = daemon.clone();
-                std::thread::spawn(move || {
-                    if let Err(e) = connection(stream, &daemon) {
-                        eprintln!("bigmand: client connection ended: {e}");
-                    }
-                });
+                // A thread that cannot be started drops this client, not the daemon.
+                let _ = std::thread::Builder::new()
+                    .name("client".into())
+                    .spawn(move || {
+                        if let Err(e) = connection(stream, &daemon) {
+                            eprintln!("bigmand: client connection ended: {e}");
+                        }
+                    });
             }
             Err(e) if e.kind() == ErrorKind::WouldBlock => {
                 std::thread::sleep(Duration::from_millis(50));
+            }
+            // Clients wait in the listen queue, or are refused once it is
+            // full, until descriptors are free again; the daemon carries on.
+            Err(e) if passing(&e) => {
+                if !short {
+                    eprintln!("bigmand: cannot take a client now: {e}");
+                }
+                short = true;
+                std::thread::sleep(Duration::from_millis(250));
             }
             Err(e) => return Err(e.into()),
         }
@@ -136,7 +196,9 @@ enum Event {
     Done(ServerFrame),
 }
 
-/// Forwards timeline pushes until the client goes away or falls too far behind.
+/// Forwards timeline pushes until the client goes away or falls too far behind:
+/// the timeline's backlog filled, or `waiting` (pushes handed to the
+/// connection and not yet written to the client) reached `PUSHES_WAITING`.
 fn subscription(
     daemon: &Daemon,
     id: u64,
@@ -144,37 +206,32 @@ fn subscription(
     samples: bool,
     stop: &Cancel,
     tx: &std::sync::mpsc::Sender<Event>,
+    waiting: &AtomicUsize,
 ) -> Response {
     use std::sync::mpsc::RecvTimeoutError;
+    let behind =
+        || error("The subscription fell behind and was ended; subscribe again and reload.");
     let pushes = daemon.timeline.subscribe(events, samples);
+    let send = |response: Response| {
+        waiting.fetch_add(1, Ordering::Relaxed);
+        tx.send(Event::Push(ServerFrame { id, response })).is_ok()
+    };
     if events {
         // Start from the current open count, so a client needs no separate request.
         if let Ok(attention) = daemon.timeline.db.attention() {
-            let _ = tx.send(Event::Push(ServerFrame {
-                id,
-                response: Response::Live(bigman_core::ipc::Live::Attention(attention)),
-            }));
+            send(Response::Live(bigman_core::ipc::Live::Attention(attention)));
         }
     }
     while !stop.load(Ordering::Relaxed) {
         match pushes.recv_timeout(Duration::from_millis(250)) {
+            Ok(_) if waiting.load(Ordering::Relaxed) >= PUSHES_WAITING => return behind(),
             Ok(push) => {
-                if tx
-                    .send(Event::Push(ServerFrame {
-                        id,
-                        response: Response::Live(push),
-                    }))
-                    .is_err()
-                {
+                if !send(Response::Live(push)) {
                     break;
                 }
             }
             Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => {
-                return error(
-                    "The subscription fell behind and was ended; subscribe again and reload.",
-                );
-            }
+            Err(RecvTimeoutError::Disconnected) => return behind(),
         }
     }
     Response::Done(Box::new(bigman_core::actions::ActionOutcome {
@@ -206,14 +263,19 @@ fn connection(stream: UnixStream, daemon: &Arc<Daemon>) -> Result<()> {
     let mut writer = stream;
     let mut queue = std::collections::VecDeque::new();
     let mut running: Option<Cancel> = None;
+    // The client closed its side: it may still read the answer it waits for.
     let mut closed = false;
+    // A write failed or timed out: nothing more is written to this client.
+    let mut gone = false;
+    let waiting = Arc::new(AtomicUsize::new(0));
     let start = |frame: ClientFrame, tx: &std::sync::mpsc::Sender<Event>| -> Cancel {
         let stop = bigman_core::runner::cancel();
-        let (daemon, job_stop, tx) = (daemon.clone(), stop.clone(), tx.clone());
+        let (daemon, job_stop, tx, waiting) =
+            (daemon.clone(), stop.clone(), tx.clone(), waiting.clone());
         std::thread::spawn(move || {
             let response = match frame.request {
                 Request::Subscribe { events, samples } => {
-                    subscription(&daemon, frame.id, events, samples, &job_stop, &tx)
+                    subscription(&daemon, frame.id, events, samples, &job_stop, &tx, &waiting)
                 }
                 request => daemon.handle(request, &job_stop),
             };
@@ -224,19 +286,25 @@ fn connection(stream: UnixStream, daemon: &Arc<Daemon>) -> Result<()> {
         });
         stop
     };
+    let mut send = |frame: &ServerFrame, gone: &mut bool| {
+        if !*gone && write_frame(&mut writer, frame).is_err() {
+            *gone = true;
+        }
+    };
     for event in rx {
         match event {
+            Event::Frame(_) if gone => {}
             Event::Frame(frame) if running.is_some() => queue.push_back(frame),
             Event::Frame(frame) => running = Some(start(frame, &tx)),
             Event::Closed(problem) => {
                 if let Some(message) = problem {
                     // A malformed frame gets one error reply, then the connection closes.
-                    let _ = write_frame(
-                        &mut writer,
+                    send(
                         &ServerFrame {
                             id: 0,
                             response: error(message),
                         },
+                        &mut gone,
                     );
                 }
                 closed = true;
@@ -246,8 +314,9 @@ fn connection(stream: UnixStream, daemon: &Arc<Daemon>) -> Result<()> {
                 }
             }
             Event::Push(frame) => {
-                if write_frame(&mut writer, &frame).is_err() {
-                    closed = true;
+                send(&frame, &mut gone);
+                waiting.fetch_sub(1, Ordering::Relaxed);
+                if gone {
                     if let Some(stop) = &running {
                         stop.store(true, Ordering::Relaxed);
                     }
@@ -256,10 +325,8 @@ fn connection(stream: UnixStream, daemon: &Arc<Daemon>) -> Result<()> {
             Event::Done(frame) => {
                 running = None;
                 // A client that half-closed to cancel still reads the cancelled report.
-                if write_frame(&mut writer, &frame).is_err() {
-                    closed = true;
-                }
-                if closed {
+                send(&frame, &mut gone);
+                if closed || gone {
                     break;
                 }
                 if let Some(next) = queue.pop_front() {
@@ -268,5 +335,8 @@ fn connection(stream: UnixStream, daemon: &Arc<Daemon>) -> Result<()> {
             }
         }
     }
+    // Ends the reader thread's read too, which holds the socket open while a
+    // client that stopped reading sends nothing either; the client sees the end.
+    let _ = writer.shutdown(std::net::Shutdown::Both);
     Ok(())
 }
