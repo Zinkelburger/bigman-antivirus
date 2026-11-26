@@ -8,9 +8,12 @@ export function PathText({ path, className = "" }: { path: string; className?: s
   const name = cut >= 0 ? path.slice(cut + 1) : path;
   return (
     <span title={path} className={`flex min-w-0 font-mono ${className}`}>
-      {/* Never narrower than "/h…": a folder cut to nothing would read as a different path. */}
+      {/* Never narrower than "/h…": a folder cut to nothing would read as a different path.
+          The folder gives way first; the name keeps its full width up to what the folder's
+          4ch leave, and past that ends in its own ellipsis, so it is never clipped mid-word
+          into another name ("install-tool.s"). */}
       {folder && <span className="min-w-[4ch] truncate">{folder}</span>}
-      <span className="max-w-full shrink-0 truncate">{name}</span>
+      <span className={`shrink-0 truncate ${folder ? "max-w-[calc(100%-4ch)]" : "max-w-full"}`}>{name}</span>
     </span>
   );
 }
