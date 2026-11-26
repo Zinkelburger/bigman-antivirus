@@ -102,11 +102,15 @@ struct Blob {
     path: PathBuf,
 }
 
+/// `ls-tree -z` records: `mode kind oid<TAB>path`. A path is any bytes but
+/// NUL, not necessarily UTF-8, and is kept as git stores it.
 fn tree(raw: &[u8]) -> Vec<Blob> {
+    use std::os::unix::ffi::OsStrExt;
     raw.split(|b| *b == 0)
         .filter_map(|rec| {
-            let rec = std::str::from_utf8(rec).ok()?;
-            let (meta, path) = rec.split_once('\t')?;
+            let tab = rec.iter().position(|b| *b == b'\t')?;
+            let meta = std::str::from_utf8(&rec[..tab]).ok()?;
+            let path = std::ffi::OsStr::from_bytes(&rec[tab + 1..]);
             let mut m = meta.split(' ');
             let (mode, kind, oid) = (m.next()?, m.next()?, m.next()?);
             (kind == "blob").then(|| Blob {
@@ -599,6 +603,11 @@ mod tests {
         let t = tree(b"100644 blob aaaa\t.vscode/tasks.json\x00120000 blob bbbb\tlink\x00160000 commit cccc\tsub\x00");
         assert_eq!(t.len(), 2);
         assert_eq!(t[0].path, Path::new(".vscode/tasks.json"));
+        // A path git stores that is not UTF-8 was dropped from the file list,
+        // and with it whatever the rules would have found in the file.
+        let t = tree(b"100644 blob aaaa\t.github/workflows/b\xffd.yml\x00");
+        assert_eq!(t.len(), 1);
+        assert!(t[0].path.starts_with(".github/workflows"));
         let b = batch(b"aaaa blob 3\nabc\ndddd missing\nbbbb blob 2\nxy\n");
         assert_eq!(b["aaaa"], b"abc");
         assert_eq!(b["bbbb"], b"xy");
