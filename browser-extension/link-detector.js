@@ -65,9 +65,9 @@ class LinkDetector {
         const skeleton = [...decoded].map(c => confusables[c] || c).join('');
         for (const [brand, domains] of Object.entries(this.config.brandDomains)) {
             if (this.isCanonical(host, domains)) continue;
-            if (skeleton !== host && this.isCanonical(skeleton, domains)) return this.result('review', 'Internationalized hostname resembles a protected domain', 'domain.confusable', { ...details, decoded, brand });
+            if (skeleton !== host && this.isCanonical(skeleton, domains)) return this.result('review', 'Internationalized hostname looks like a known brand\'s domain', 'domain.confusable', { ...details, decoded, brand });
             const label = domain.split('.')[0];
-            if (label.length >= 5 && brand.length >= 5 && this.distance(label, brand) === 1) return this.result('review', 'Hostname is one character away from a protected brand', 'domain.typo', { ...details, brand });
+            if (label.length >= 5 && brand.length >= 5 && this.distance(label, brand) === 1) return this.result('review', 'Hostname is one character away from a known brand', 'domain.typo', { ...details, brand });
             const subdomains = host.slice(0, host.length - domain.length).split('.');
             if ([label, ...subdomains].includes(brand) || label.startsWith(brand + '-')) return this.result('review', 'Brand name appears outside its known domain', 'domain.brand', { ...details, brand });
         }

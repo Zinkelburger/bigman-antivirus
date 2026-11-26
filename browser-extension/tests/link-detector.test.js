@@ -82,3 +82,14 @@ describe('deterministic destination rules', () => {
         expect(global.fetch).not.toHaveBeenCalled(); delete global.fetch;
     });
 });
+
+describe('voice', () => {
+    // PRODUCT.md: no alarm words and no reassurance words in what you read.
+    // The quoted text of the files whose strings reach the page or the popup.
+    const ALARM = /\b(threats?|attacks?|infected|dangers?|dangerous|critical|safe|safety|clean|protected|secure)\b/i;
+    test.each(['link-detector.js', 'popup.js', 'popup.html', 'warning.html', 'warning.js', 'content.js'])('%s', file => {
+        const source = require('fs').readFileSync(require('path').join(__dirname, '..', file), 'utf8');
+        const quoted = source.match(/'(?:[^'\\\n]|\\.)*'|`[^`]*`|>[^<>]+</g) || [];
+        expect(quoted.filter(text => ALARM.test(text))).toEqual([]);
+    });
+});
