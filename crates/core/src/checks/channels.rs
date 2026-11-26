@@ -451,16 +451,27 @@ pub fn assess(r: &mut Report, inputs: &Inputs, now: u64) {
     let (mut third, mut personal) = (vec![], vec![]);
     for c in &inputs.channels {
         let evidence = format!("{}\n{} {}", c.file, c.name, c.url);
+        let plain = c.url.starts_with("http://");
         if !c.signed {
             r.add(
                 "channel.signature-disabled",
                 Severity::High,
-                &format!("{} installs packages without checking signatures", c.name),
+                &format!(
+                    "{} installs packages without checking signatures{}",
+                    c.name,
+                    if plain { ", over plain HTTP" } else { "" }
+                ),
                 &evidence,
-                "Anyone who controls the server, or the network between, can hand you any package. Turn signature checks back on: remove trusted=yes, set gpgcheck=1, or raise SigLevel to Required.",
+                if plain {
+                    "Its address is plain HTTP, so anyone on a network between you and the server, such as a shared Wi-Fi, can hand you any package. Turn signature checks back on (remove trusted=yes, set gpgcheck=1, or raise SigLevel to Required) and use the https:// address if the server has one."
+                } else {
+                    "Anyone who controls the server, or the network between, can hand you any package. Turn signature checks back on: remove trusted=yes, set gpgcheck=1, or raise SigLevel to Required."
+                },
             );
         }
-        if c.url.starts_with("http://") {
+        // Plain HTTP alone is Info because signatures still protect the
+        // packages; without them, the finding above already says it.
+        if plain && c.signed {
             r.add(
                 "channel.plain-http",
                 Severity::Info,
@@ -885,6 +896,38 @@ pub fn channels() -> Report {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An unsigned source over http:// got a second finding saying that
+    /// "signatures still protect the packages", next to one saying they are off.
+    #[test]
+    fn an_unsigned_plain_http_source_is_one_finding_that_says_both() {
+        let mut c = channel(
+            "dnf",
+            "vendor-tools",
+            "http://repo.example.org/fedora/",
+            "/etc/yum.repos.d/vendor.repo",
+        );
+        c.signed = false;
+        let inputs = Inputs {
+            channels: vec![c],
+            ..Default::default()
+        };
+        let mut r = Report::new("Package sources", "test");
+        assess(&mut r, &inputs, 0);
+        let rules: Vec<&str> = r.findings.iter().map(|f| f.rule.as_str()).collect();
+        assert!(!rules.contains(&"channel.plain-http"), "{rules:?}");
+        let f = r
+            .findings
+            .iter()
+            .find(|f| f.rule == "channel.signature-disabled")
+            .unwrap();
+        assert!(f.summary.ends_with("over plain HTTP"), "{}", f.summary);
+        assert!(f.action.contains("https://"), "{}", f.action);
+        assert!(r
+            .findings
+            .iter()
+            .all(|f| !f.action.contains("Signatures still protect")));
+    }
 
     #[test]
     fn reads_apt_sources() {
