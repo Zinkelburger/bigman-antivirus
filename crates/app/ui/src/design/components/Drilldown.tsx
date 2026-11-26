@@ -64,8 +64,11 @@ export function Drilldown() {
           <X aria-hidden size={16} />
         </button>
       </header>
-      {/* Keyed by the panel opened, so one entry's state never carries over to the next. */}
-      <div key={`${String(serial)}-${String(depth)}`} className="relative flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
+      {/* Keyed by the panel opened, so one entry's state never carries over to the next.
+          The body scrolls and what is in it keeps its height: a panel's content is at least
+          as tall as the body (so its decision sits at the foot), and if it could shrink to
+          that, the evidence block, which clips, would give up its lines first. */}
+      <div key={`${String(serial)}-${String(depth)}`} className="relative flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4 *:shrink-0">
         {panel.content}
       </div>
     </aside>
