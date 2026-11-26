@@ -2,13 +2,13 @@
 
 > Part of the [Bigman README](../README.md).
 
-For organizations whose log collector (a Wazuh agent, Fluent Bit, Vector, rsyslog, a SIEM's own agent) gathers security events. When you turn export on, bigmand writes each Activity entry, each time an entry to review is closed or reopened, a heartbeat and a few lifecycle records as JSON, on this computer, to the system journal, a file, or both. The collector the organization already runs forwards them. Bigman itself sends nothing over the network. Export is off until someone at the keyboard turns it on, having seen a real record first, or until an administrator's policy file turns it on ([organizations.md](organizations.md)). A policy needs nobody at the keyboard, so when one turns a sink on, adds one, lowers `min_severity` or includes evidence that was left out, bigmand says what is now sent and where in an Activity entry and one desktop notification, and `bigman export status` names the file and the settings it fixes (the status the app reads carries the same, as `fixed_by`).
+For organizations whose log collector (a Wazuh agent, Fluent Bit, Vector, rsyslog, a SIEM's own agent) gathers security events. When you turn export on, bigmand writes each Activity entry, each time an entry to review is closed or reopened, a heartbeat and a few lifecycle records as JSON, on this computer, to the system journal, a file, or both. The collector the organization already runs forwards them. Bigman itself sends nothing over the network. Export is off until someone at the keyboard turns it on, or until an administrator's policy file turns it on ([organizations.md](organizations.md)). A policy needs nobody at the keyboard, so when one turns a sink on, adds one, lowers `min_severity` or includes evidence that was left out, bigmand says what is now sent and where in an Activity entry and one desktop notification, and `bigman export status` names the file and the settings it fixes (the status the app reads carries the same, as `fixed_by`).
 
 ## Turning it on
 
 In the app: Setup > What leaves this computer > Sending records to a log collector. Each change opens a preview with the destinations, what records can contain and your newest Activity entry as it would be sent; nothing changes until you confirm, and the result offers Undo.
 
-On the command line, `set` shows the same preview and changes nothing without `--apply`:
+On the command line, `set` shows the same preview and changes nothing without `--apply`. With `--apply` it makes the change at once and prints only the result, without the preview or a record, so run it without `--apply` first to see what will be sent:
 
 ```sh
 bigman export set --journald on                 # preview
@@ -153,7 +153,7 @@ One record when what the policy file says changes: it appears, its content chang
 
 ### `source_changed`
 
-One record when a source's status flips: it stops being able to read (or an export sink stops being able to write), works again, or is turned off or on. A status that stays the same, or a source's first status after bigmand starts, is not a change. Heartbeats still carry every source.
+One record when a source's status flips: it stops being able to read (or an export sink stops being able to write), works again, or is turned off or on. A status that stays the same, or a source's first status after bigmand starts, is not a change. Turning an export sink off or on writes no `source_changed` record, only `settings_changed`: a sink that is off is not listed at all. Heartbeats still carry every source.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -176,7 +176,7 @@ An *open item* is something Activity folds together (one `source` and `key`) wit
 | `by` | string | `user` when the person at the keyboard decided (the record's `user` is that account; only it can reach bigmand), `bigmand` for what Bigman closed itself. The same field and values as `settings_changed`'s `by`, which also has `policy` |
 | `through_event_id` | number | The newest entry (`event_id`) the closing covered; an entry after it opens the item again. For `item_reopened`, the newest entry that is open again |
 | `rule` | string | The rule of that entry, when it has one |
-| `severity` | string | That entry's rating, `review` or `high`. There is no `level`: a closing is not itself a finding, and its journal `PRIORITY` is 6 |
+| `severity` | string | That entry's rating, `review` or `high`; left out, with `rule`, when Bigman has no Review or High entry for the item (the summary then names the item's key). There is no `level`: a closing is not itself a finding, and its journal `PRIORITY` is 6 |
 | `summary` | string | `Closed by <account>, <decision>: <the entry's summary>` or `Reopened by <account>, <decision>: …`, with `Bigman` when `by` is `bigmand`; the decision is worded as Activity › Decisions words it (`recognised`, `took back Recognised`, …) |
 
 They are queued like the other lifecycle records, so they have the same delivery: at least once, from when export was turned on (closings from before that are not sent), kept for 30 days while a sink is down. They follow `min_severity` as their entries do: with only High sent, closing or reopening an item rated Review writes no record.
@@ -200,7 +200,7 @@ They are queued like the other lifecycle records, so they have the same delivery
 
   then `systemctl daemon-reload`; it applies from each account's next login (with it, the same test lost nothing). A `LogRateLimitBurst=` in `bigmand.service` itself has no effect, since journald counts the user manager. The file sink is not paced.
 - **Never in the way.** Sending runs on its own thread. A slow or stuck journal delays only the export (each send gives up after 2 seconds and is retried); Bigman's checks and Activity carry on.
-- **Order.** Each sink gets records in the order things happened in bigmand: timeline entries in `event_id` order, and each lifecycle record (closings included) after every entry recorded before it was written. So `stopped` is the last record of a run and `started` the first of the next (entries left unsent from before a restart go out ahead of it), and an `item_closed` follows the entry it covers. After a crash or kill, records resent from the saved position keep this order. `at` comes from different clocks (an entry's is when it was observed), so order by arrival or by `event_id`, and match a closing with its entry by `through_event_id`.
+- **Order.** Each sink gets records in the order things happened in bigmand: timeline entries in `event_id` order, and each lifecycle record (closings included) after every entry recorded before it was written. So `stopped` is the last record of a run and `started` the first of the next (entries left unsent from before a restart go out ahead of it, and so do the `policy_changed` and `settings_changed` records of a policy file that changed while bigmand was stopped, which it reads before it writes `started`), and an `item_closed` follows the entry it covers. After a crash or kill, records resent from the saved position keep this order. `at` comes from different clocks (an entry's is when it was observed), so order by arrival or by `event_id`, and match a closing with its entry by `through_event_id`.
 - **On the way out.** At a normal stop bigmand gives each sink up to 3 seconds to take what is left, the `stopped` record included; what does not make it goes at the next start.
 - **Size.** A record longer than 60,000 bytes once encoded is shortened before it is sent. A heartbeat, `started` or `policy_changed` record can only be that long through `policy_unknown` and `policy_invalid` (a policy file may name thousands of keys), so those lists lose entries from the end first. Then `evidence` is cut, then `summary`, then `key`, each on a character boundary. `evidence_truncated` or `truncated` says so.
 - **Filtering.** Timeline entries below `min_severity` are skipped (their position still moves on), and so are the `item_closed` and `item_reopened` records of an item rated below it. Heartbeats and the other lifecycle records are always sent.
@@ -213,7 +213,7 @@ Secrets are redacted in `summary`, `evidence` and `key` before a record is writt
 
 To send less:
 
-- `bigman export set --evidence none` leaves `evidence` and `evidence_truncated` out of every record. Summaries and keys can still name paths and programs.
+- `bigman export set --evidence none` leaves `evidence` and `evidence_truncated` out of every record. Summaries and keys can still name paths and programs, and some keys hold a hash (of a download's contents, of an AI skill's files).
 - `bigman export set --min-severity review` (or `high`) sends only those timeline entries.
 - Turn off a sink, or all of export, at any time; that is written as a last record.
 

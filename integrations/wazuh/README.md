@@ -1,6 +1,6 @@
 # Bigman for Wazuh
 
-This pack lets an organization that already runs Wazuh collect Bigman's results from employee laptops. Bigman writes each timeline event and a few lifecycle records (started, stopped, heartbeat, a setting changed) in a documented JSON format, `bigman.event/1`. The Wazuh agent on each laptop picks the records up and the manager turns them into alerts. The pack has four parts:
+This pack lets an organization that already runs Wazuh collect Bigman's results from employee laptops. Bigman writes each timeline event and a few lifecycle records (started, stopped, heartbeat, a setting or the policy changed, a source stopped or started working, an entry to review closed or reopened, a test) in a documented JSON format, `bigman.event/1`. The Wazuh agent on each laptop picks the records up and the manager turns them into alerts. The pack has four parts:
 
 - a decoder and a rules file for the manager;
 - configuration snippets for the agent, one for each way Bigman can hand over records;
@@ -185,7 +185,7 @@ Bigman sends a `source_changed` record once when one of its sources (what it rea
 | Rule | Level | Meaning |
 |---|---|---|
 | 117381 | 7 | The source stopped collecting, or the sink stopped writing (`ok` is false; `why` says why, for example `permission_denied`). Until it comes back, this computer reports nothing from it, or nothing through that sink |
-| 117382 | 5 | The source or sink was turned off by a setting (`off` is true). The `settings_changed` record for the same change makes the level 7 alert |
+| 117382 | 5 | The source was turned off by a setting (`off` is true). The `settings_changed` record for the same change makes the level 7 alert when the user made it (117364), level 3 when the policy did (117368). A sink turned off sends no `source_changed` record, only its `settings_changed` |
 | 117380 | 3 | It works again |
 
 A failing sink's `source_changed` record goes out through the other sink at once, and through the failing sink itself when it works again.
@@ -205,7 +205,7 @@ An item is a Review or High finding in Bigman's Activity (one source and key) th
 | 117392 | 8 | The user closed a High item, for example said they recognise it (`mark_known` for a running-system row, `approve` for an AI skill, `accept_baseline` for the startup files), left it as it is, or marked it as reviewed (`looked`: they read it, which is not a judgement that it is harmless) |
 | 117391 | 5 | The user closed a Review item, or one whose severity the record does not give |
 | 117393 | 3 | The user closed an item by doing what Bigman suggested: applied the hardening change (`harden`) or quarantined the flagged files (`quarantine`), whatever its severity |
-| 117390 | 3 | Bigman closed the item itself (`by` is `bigmand`): a later check no longer finds what it was about (`no_longer_applies`), or it was decided before items were tracked (`seen`, `carried_over`) |
+| 117390 | 3 | Bigman closed the item itself (`by` is `bigmand`): a later check no longer finds what it was about (`no_longer_applies`), or it was decided before items were tracked (`seen`; `carried_over` is reserved and not written by this Bigman version) |
 | 117395 | 3 | A closing was taken back; the item is open again |
 
 The descriptions say what the person did, from Bigman's own summary ("Closed by alice, recognised: ..."), and nothing about why.
@@ -306,7 +306,7 @@ At the default interval that is 288 alerts a day per logged-in user.
 
 ## Limits
 
-- **The user can stop Bigman.** `bigmand` runs as the logged-in user, who can stop it, remove its service or change its settings where the policy file does not lock them. What the organization sees: a `stopped` record (if it stopped cleanly), a `settings_changed` record for anything turned off, a `source_changed` record when a sink is turned off, the heartbeat check's "missing" alert while the user stays logged in, and rule 117365 at the next start if Bigman was killed. Nothing reports a Bigman that is not running while nobody is logged in, because then there is no user session for it to run in.
+- **The user can stop Bigman.** `bigmand` runs as the logged-in user, who can stop it, remove its service or change its settings where the policy file does not lock them. What the organization sees: a `stopped` record (if it stopped cleanly), a `settings_changed` record for anything turned off (a sink included), the heartbeat check's "missing" alert while the user stays logged in, and rule 117365 at the next start if Bigman was killed. Nothing reports a Bigman that is not running while nobody is logged in, because then there is no user session for it to run in.
 - **Forged records, journald sink.** journald stamps each entry with the sending program's path, and the agent forwards only entries from `/usr/bin/bigmand`. A user running `logger -t bigman`, `systemd-cat -t bigman` or a script that writes the same fields is filtered out on the laptop. The test checks the hardest of these: a record with every field identical, written through the native journal protocol by `/usr/bin/python3` as the same user, never reaches the manager. A user can still run `/usr/bin/bigmand` itself under a debugger or with `LD_PRELOAD` and make it write anything, so the filter stops casual forgery, not a determined local user. Entries cannot be edited or deleted by the user once written.
 - **Forged records, file sink.** The user owns the file and can write, edit, delete or truncate it, and the manager cannot tell a forged line from a real one. A user can also hide records by deleting lines before the agent reads them.
 - **File sink, first minute.** When the agent first sees a file (a new user, or the export just turned on) it starts at the end of the file, so the lines already in it are skipped; the agent looks for new files every 64 seconds by default (`logcollector.vcheck_files`). The first records Bigman writes to a new export file, typically the `settings_changed` for turning the export on and the first heartbeat, may be lost. Rotation is not affected: after Bigman renames `events.jsonl` to `events.jsonl.1`, the agent finishes the renamed file through the handle it holds and reads the new file from its start (the test checks this).
