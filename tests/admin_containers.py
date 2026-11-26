@@ -82,6 +82,38 @@ catch wait result
 exit [lindex $result 3]
 '''
 
+# agent.sh [--child] COMMAND...: COMMAND as this user with polkit's text agent,
+# pkttyagent, registered for the process polkit asks about, as a desktop's
+# graphical agent runs as the user for the session. polkit finds an agent for
+# a process outside a login session (every podman exec here) only when one is
+# registered for that very process. pkexec's own fallback agent is not used:
+# it runs as root, and polkit 128's socket-activated helper (Arch) refuses it
+# ("No session for cookie") even with the right password; and systemctl's own
+# agent finds no session on Arch, where su -l opens none.
+#   --child: COMMAND is pkexec, which asks about its parent, this shell.
+#   otherwise: COMMAND runs in this process (exec): systemctl, which polkit
+#   asks about itself, or bigman, which runs pkexec as its child.
+AGENT_SH = r'''#!/bin/sh
+me=$$
+child=false
+[ "$1" = --child ] && { child=true; shift; }
+fifo=/tmp/agent-ready.$me
+mkfifo -m 0600 "$fifo"
+pkttyagent --process "$me" --notify-fd 3 3> "$fifo" &
+agent=$!
+cat "$fifo" > /dev/null
+rm -f "$fifo"
+if $child; then
+  "$@"
+  code=$?
+  kill "$agent"
+  exit "$code"
+fi
+# Ends the agent once COMMAND has ended (a zombie has ended).
+(while s=$(ps -o stat= -p "$me") && [ "${s#Z}" = "$s" ]; do sleep 0.2; done; kill "$agent") < /dev/null > /dev/null 2>&1 &
+exec "$@"
+'''
+
 
 class Box:
     def __init__(self, distro: str):
@@ -151,7 +183,10 @@ class Box:
                 break
             time.sleep(1)
         relax = '[Service]\\n' + ''.join(f'{k}=no\\n' for k in ['PrivateDevices', 'PrivateNetwork', 'PrivateTmp', 'ProtectControlGroups', 'ProtectHome', 'ProtectKernelModules', 'ProtectKernelLogs', 'ProtectKernelTunables', 'ProtectSystem', 'ProtectClock', 'ProtectHostname'])
-        self.sh(f'mkdir -p /etc/systemd/system/service.d && printf "{relax}" > /etc/systemd/system/service.d/bigman-admintest.conf; systemctl daemon-reload; systemctl reset-failed; systemctl restart polkit', check=True)
+        # systemd-logind too: Arch's (systemd 262) fails at boot under its
+        # sandboxing, and polkit reads sessions from it.
+        self.sh(f'mkdir -p /etc/systemd/system/service.d && printf "{relax}" > /etc/systemd/system/service.d/bigman-admintest.conf; systemctl daemon-reload; systemctl reset-failed; systemctl restart polkit'
+                ' && if systemctl cat systemd-logind.service > /dev/null 2>&1; then systemctl restart systemd-logind; fi', check=True)
         for src, dest, mode in [
             (target / 'bigman-admin', ADMIN, '0755'),
             (target / 'bigman', '/usr/bin/bigman', '0755'),
@@ -162,6 +197,7 @@ class Box:
             self.podman('cp', str(src), f'{self.name}:/tmp/incoming')
             self.sh(f'install -D -m {mode} -o root -g root /tmp/incoming {dest} && rm -f /tmp/incoming', check=True)
         self.podman('exec', '-i', self.name, 'sh', '-c', 'cat > /tmp/auth.exp && chmod 0644 /tmp/auth.exp', input=AUTH_EXP)
+        self.podman('exec', '-i', self.name, 'sh', '-c', 'cat > /tmp/agent.sh && chmod 0755 /tmp/agent.sh', input=AGENT_SH)
         self.sh('systemctl daemon-reload', check=True)
 
     def stop(self):
@@ -365,7 +401,7 @@ class Box:
                     and f'org.freedesktop.policykit.exec.path -> {ADMIN}' in verbose and 'org.freedesktop.policykit.exec.argv1 -> service-off.sshd' in verbose, verbose)
 
         def auth(password, *cmd):
-            p = self.podman('exec', '--user', 'alice', self.name, 'expect', '/tmp/auth.exp', password, *cmd, check=False)
+            p = self.podman('exec', '--user', 'alice', self.name, 'expect', '/tmp/auth.exp', password, '/tmp/agent.sh', '--child', *cmd, check=False)
             return p.returncode, p.stdout.replace('\r', '')
 
         ssh = 'ssh.service' if self.distro == 'debian' else 'sshd.service'
@@ -386,10 +422,9 @@ class Box:
         self.dialogs.append(line)
         code, text = auth('rootpw', 'pkexec', ADMIN, '--explain', 'service-off.sshd')
         self.record('any other first argument falls back to org.freedesktop.policykit.exec', 'AUTHENTICATING FOR org.freedesktop.policykit.exec' in text and f"`{ADMIN} --explain service-off.sshd'" in text, '\n'.join(l for l in text.split('\n')[:3]))
-        # systemctl's own text agent registers for the caller's login session
-        # and needs its terminal, so alice gets both: su -l --pty.
+        # polkit asks about systemctl itself, so the agent is for its process.
         self.sh('systemctl stop cups-browsed')
-        p = self.podman('exec', self.name, 'expect', '/tmp/auth.exp', 'wrongpw', 'su', '-l', 'alice', '--pty', '-c', 'systemctl start -- cups-browsed.service', check=False)
+        p = self.podman('exec', '--user', 'alice', self.name, 'expect', '/tmp/auth.exp', 'wrongpw', '/tmp/agent.sh', 'systemctl', 'start', '--', 'cups-browsed.service', check=False)
         text = p.stdout.replace('\r', '')
         self.record("Start it again's D-Bus path: systemd's manage-units action and message", 'org.freedesktop.systemd1.manage-units' in text and "Authentication is required to start 'cups-browsed.service'" in text, '\n'.join(text.split('\n')[:3]))
         self.dialogs.append('\n'.join(text.split('\n')[:3]))
@@ -404,11 +439,11 @@ class Box:
         self.record('bigman harden preview shows the action, the message, the helper command and its steps', ok, preview[-700:] or p.stderr[-300:])
         # A change made as root applies only with the fingerprint its preview printed.
         shown = re.search(r'--apply (--expect=[0-9a-f]{64})', preview)
-        p = self.podman('exec', '--user', 'alice', self.name, 'expect', '/tmp/auth.exp', 'rootpw', 'bigman', 'harden', 'harden.sshd', '--apply', shown.group(1) if shown else '--expect=missing', check=False)
+        p = self.podman('exec', '--user', 'alice', self.name, 'expect', '/tmp/auth.exp', 'rootpw', '/tmp/agent.sh', 'bigman', 'harden', 'harden.sshd', '--apply', shown.group(1) if shown else '--expect=missing', check=False)
         self.record('bigman harden --apply through pkexec and the entry point', p.returncode == 0 and 'new setting is in place' in p.stdout and self.unit_state(ssh)[1] != 'active', p.stdout.replace('\r', '')[-400:])
         undo = self.sh('bigman harden harden.sshd --undo', user='alice', check=False)
         undo_shown = re.search(r'(--expect=[0-9a-f]{64})', undo.stderr + undo.stdout)
-        p = self.podman('exec', '--user', 'alice', self.name, 'expect', '/tmp/auth.exp', 'rootpw', 'bigman', 'harden', 'harden.sshd', '--undo', undo_shown.group(1) if undo_shown else '--expect=missing', check=False)
+        p = self.podman('exec', '--user', 'alice', self.name, 'expect', '/tmp/auth.exp', 'rootpw', '/tmp/agent.sh', 'bigman', 'harden', 'harden.sshd', '--undo', undo_shown.group(1) if undo_shown else '--expect=missing', check=False)
         self.record('bigman harden --undo through pkexec and the entry point', p.returncode == 0 and 'Put back' in p.stdout and self.unit_state(ssh)[1] == 'active', p.stdout.replace('\r', '')[-400:])
 
     def run(self, target: Path):
