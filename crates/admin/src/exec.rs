@@ -38,8 +38,9 @@ impl Exec {
 /// or a file this program writes fail part way, after the approver saw a
 /// change that would complete. File size, CPU time, memory and data size go
 /// back to unlimited (as root; as anyone else up to the hard limit), open
-/// files to at least 1024, the stack to at least 8 MiB, and every ignored signal but SIGPIPE (which Rust
-/// ignores itself and resets for each child) to its default.
+/// files to at least 1024, the stack to at least 8 MiB, and every ignored
+/// signal but SIGPIPE (which Rust ignores itself and resets for each child) to
+/// its default.
 ///
 /// Raising a hard limit needs CAP_SYS_RESOURCE, which root lacks in most
 /// containers and some sandboxes. As root, a limit still lowered afterwards is
@@ -73,7 +74,6 @@ pub fn reset_inherited(root: bool) -> Result<(), String> {
     // The stack: at least the usual 8 MiB, never unlimited (which changes
     // where programs map memory). This program's own stack is already set;
     // the programs it runs get this one.
-    const STACK: libc::rlim_t = 8 * 1024 * 1024;
     if let Some(mut lim) = get(libc::RLIMIT_STACK) {
         if root {
             lim.rlim_max = lim.rlim_max.max(STACK);
@@ -96,6 +96,9 @@ pub fn reset_inherited(root: bool) -> Result<(), String> {
         false => Ok(()),
     }
 }
+
+/// The stack root's programs get at least: the usual default.
+const STACK: libc::rlim_t = 8 * 1024 * 1024;
 
 /// The limits root runs its steps without.
 const UNLIMITED: [libc::__rlimit_resource_t; 4] = [
@@ -122,6 +125,9 @@ fn still_lowered(
     }
     if get(libc::RLIMIT_NOFILE).is_some_and(|l| l.rlim_cur < 1024) {
         low.push("open files");
+    }
+    if get(libc::RLIMIT_STACK).is_some_and(|l| l.rlim_cur < STACK) {
+        low.push("stack size");
     }
     match low.is_empty() {
         true => Ok(()),
@@ -430,6 +436,19 @@ mod tests {
             })
         };
         assert_eq!(still_lowered(ok), Ok(()));
+        // A stack below the usual 8 MiB that could not be raised either.
+        let small_stack = |r| {
+            Some(if r == libc::RLIMIT_STACK {
+                libc::rlimit {
+                    rlim_cur: 512 * 1024,
+                    rlim_max: 512 * 1024,
+                }
+            } else {
+                ok(r).unwrap()
+            })
+        };
+        let why = still_lowered(small_stack).unwrap_err();
+        assert!(why.contains("limit on stack size than"), "{why}");
         let sixteen = |r| {
             Some(match r {
                 libc::RLIMIT_FSIZE => libc::rlimit {
