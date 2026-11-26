@@ -899,8 +899,9 @@ type Links = std::collections::HashMap<u64, Vec<(String, String)>>;
 
 /// Most links followed on one path, as the kernel allows.
 const MAX_HOPS: usize = 40;
-/// Path parts walked while following links, across one archive.
-const MAX_FOLLOWED: usize = 4_000_000;
+/// Bytes of path walked while following links, across one archive: each part
+/// costs its length, and so does a folder name built to compare with a link.
+const MAX_FOLLOWED: usize = 64 * 1024 * 1024;
 
 /// Whether walking `start` and then `rest` from the archive root leaves it,
 /// with every symlink already seen on the way followed to where it points,
@@ -909,7 +910,8 @@ const MAX_FOLLOWED: usize = 4_000_000;
 /// (`d/up/up` to `..`). More than `MAX_HOPS` links on one path counts as
 /// leaving. Each part extends the hash of the folder before it, so a name
 /// costs its length; the folder's name is built only when its hash is a link's.
-/// Every part walked is charged to `budget`; `None` when it runs out.
+/// Every part walked, and every name built, is charged to `budget` by its
+/// length; `None` when it runs out.
 fn leaves(links: &Links, start: &[&str], rest: &[&str], budget: &mut usize) -> Option<bool> {
     if links.is_empty() {
         return Some(climbs(start.to_vec(), rest.iter().copied()));
@@ -919,12 +921,15 @@ fn leaves(links: &Links, start: &[&str], rest: &[&str], budget: &mut usize) -> O
     let mut folder: Vec<String> = vec![];
     let mut hashes: Vec<u64> = vec![];
     let mut hops = 0;
+    // The length of `folder` joined with slashes.
+    let mut length = 0;
     while let Some(part) = todo.pop_front() {
-        *budget = budget.checked_sub(1)?;
+        *budget = budget.checked_sub(part.len() + 1)?;
         if part == ".." {
-            if folder.pop().is_none() {
+            let Some(last) = folder.pop() else {
                 return Some(true);
-            }
+            };
+            length -= last.len() + 1;
             hashes.pop();
             continue;
         }
@@ -932,20 +937,27 @@ fn leaves(links: &Links, start: &[&str], rest: &[&str], budget: &mut usize) -> O
             hashes.last().map_or(FNV_START, |h| fnv(*h, b"/")),
             part.as_bytes(),
         );
+        length += part.len() + 1;
         folder.push(part);
         hashes.push(hash);
-        let Some(target) = links.get(&hash).and_then(|seen| {
-            let name = folder.join("/");
-            seen.iter().find(|(n, _)| *n == name).map(|(_, t)| t)
-        }) else {
+        let Some(seen) = links.get(&hash) else {
+            continue;
+        };
+        *budget = budget.checked_sub(length)?;
+        let name = folder.join("/");
+        let Some(target) = seen.iter().find(|(n, _)| *n == name).map(|(_, t)| t) else {
             continue;
         };
         hops += 1;
         if hops > MAX_HOPS || absolute(target) {
             return Some(true);
         }
-        folder.pop();
+        if let Some(last) = folder.pop() {
+            length -= last.len() + 1;
+        }
         hashes.pop();
+        // Splitting the target costs its length too, before its parts are walked.
+        *budget = budget.checked_sub(target.len())?;
         for p in parts(target).collect::<Vec<_>>().into_iter().rev() {
             todo.push_front(p.to_string());
         }
@@ -1087,7 +1099,7 @@ pub fn assess(r: &mut Report, listing: &Listing) {
         r.coverage.skip(
             "Links through other links",
             SkipReason::LimitReached,
-            format!("Links were followed through other links for the first {MAX_FOLLOWED} path parts; later links were judged from their own folder."),
+            format!("Links were followed through other links for the first {} of path names; later links were judged from their own folder.", limits::size(MAX_FOLLOWED as u64)),
         );
     }
     let ratio = expanded / listing.compressed.max(1);
@@ -1733,6 +1745,46 @@ pub(crate) mod tests {
                 let mut r = Report::new("t", "t");
                 assess(&mut r, &listing);
                 assert!(r.findings.is_empty(), "{:?}", rules(&r));
+                assert!(r.is_incomplete());
+            },
+        );
+    }
+
+    #[test]
+    fn following_links_through_long_names_stops_at_a_total() {
+        // The total counted path parts, but a part costs its length: forty
+        // links with 60,000-byte names, chained, cost each link under the
+        // first of them 40 parts of the total and about 5 MB of hashing and
+        // copying, so 2,000 such links took gigabytes of work.
+        crate::testing::bounded(
+            crate::test_name!("following_links_through_long_names_stops_at_a_total"),
+            256 << 20,
+            20,
+            || {
+                let entry = |name: String, target: String| Entry {
+                    name,
+                    kind: Kind::Symlink,
+                    target,
+                    mode: 0o777,
+                    size: 0,
+                    content: None,
+                };
+                let long = |i: usize| format!("{i}{}", "x".repeat(60_000));
+                let mut entries = vec![entry("d".into(), long(0))];
+                for i in 0..40 {
+                    entries.push(entry(long(i), long(i + 1)));
+                }
+                for i in 0..2_000 {
+                    entries.push(entry(format!("d/s{i}"), "y".into()));
+                }
+                let listing = Listing {
+                    compressed: 1,
+                    entries,
+                    truncated: None,
+                    unread_text: None,
+                };
+                let mut r = Report::new("t", "t");
+                assess(&mut r, &listing);
                 assert!(r.is_incomplete());
             },
         );
