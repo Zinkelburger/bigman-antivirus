@@ -167,7 +167,7 @@ enum Commands {
         /// Start a program stopped earlier again: the Stop and watch report's ID.
         #[arg(long, value_name = "REPORT_ID", conflicts_with = "pid")]
         again: Option<String>,
-        /// With --apply (or --undo): the fingerprint the preview printed. A
+        /// With --apply: the fingerprint the preview printed. A
         /// change made as root is made only as that preview showed it.
         #[arg(long, value_name = "FINGERPRINT")]
         expect: Option<String>,
@@ -258,7 +258,7 @@ enum Commands {
         tool: String,
         #[arg(long)]
         apply: bool,
-        /// With --apply (or --undo): the fingerprint the preview printed. A
+        /// With --apply: the fingerprint the preview printed. A
         /// change made as root is made only as that preview showed it.
         #[arg(long, value_name = "FINGERPRINT")]
         expect: Option<String>,
@@ -415,7 +415,7 @@ enum CanaryCommands {
         apply: bool,
         #[arg(long)]
         remove: bool,
-        /// With --apply (or --undo): the fingerprint the preview printed. A
+        /// With --apply: the fingerprint the preview printed. A
         /// change made as root is made only as that preview showed it.
         #[arg(long, value_name = "FINGERPRINT")]
         expect: Option<String>,
@@ -2238,4 +2238,49 @@ fn human_bytes(bytes: f64) -> String {
         2
     };
     format!("{value:.digits$} {}", units[unit])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every `--flag` an option's help names is an option of that command
+    /// (or a global one): `--expect` on stop-watch, setup and canary helper
+    /// said "With --apply (or --undo)", and none of them has --undo.
+    #[test]
+    fn help_names_only_options_the_command_has() {
+        use clap::CommandFactory;
+        fn walk(cmd: &clap::Command, path: &str, wrong: &mut Vec<String>) {
+            let has: Vec<&str> = cmd
+                .get_arguments()
+                .filter_map(|a| a.get_long())
+                .chain(["state", "json", "help", "version"])
+                .collect();
+            for arg in cmd.get_arguments() {
+                let help = arg
+                    .get_long_help()
+                    .or(arg.get_help())
+                    .map(|h| h.to_string())
+                    .unwrap_or_default();
+                for word in help.split("--").skip(1) {
+                    let flag: String = word
+                        .chars()
+                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
+                        .collect();
+                    if !flag.is_empty() && !has.contains(&flag.as_str()) {
+                        wrong.push(format!(
+                            "{path} --{}: names --{flag}",
+                            arg.get_long().unwrap_or("?")
+                        ));
+                    }
+                }
+            }
+            for sub in cmd.get_subcommands() {
+                walk(sub, &format!("{path} {}", sub.get_name()), wrong);
+            }
+        }
+        let mut wrong = vec![];
+        walk(&Cli::command(), "bigman", &mut wrong);
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
 }
