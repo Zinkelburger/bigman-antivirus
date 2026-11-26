@@ -31,6 +31,57 @@ impl Exec {
     }
 }
 
+/// Puts back what a caller can hand this program besides its arguments and
+/// environment, before anything runs. pkexec passes on the caller's resource
+/// limits and ignored signals, and every program root runs inherits them: a
+/// file-size limit of a few bytes, with SIGXFSZ ignored, makes dnf, usermod
+/// or a file this program writes fail part way, after the approver saw a
+/// change that would complete. File size, CPU time, memory and data size go
+/// back to unlimited (as root; as anyone else up to the hard limit), open
+/// files to at least 1024, and every ignored signal but SIGPIPE (which Rust
+/// ignores itself and resets for each child) to its default.
+pub fn reset_inherited(root: bool) {
+    let get = |resource| {
+        let mut lim = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        (unsafe { libc::getrlimit(resource, &mut lim) } == 0).then_some(lim)
+    };
+    for resource in [
+        libc::RLIMIT_FSIZE,
+        libc::RLIMIT_CPU,
+        libc::RLIMIT_AS,
+        libc::RLIMIT_DATA,
+    ] {
+        if let Some(mut lim) = get(resource) {
+            if root {
+                lim.rlim_max = libc::RLIM_INFINITY;
+            }
+            lim.rlim_cur = lim.rlim_max;
+            unsafe { libc::setrlimit(resource, &lim) };
+        }
+    }
+    if let Some(mut lim) = get(libc::RLIMIT_NOFILE) {
+        if root {
+            // The kernel's own default hard limit.
+            lim.rlim_max = lim.rlim_max.max(4096);
+        }
+        lim.rlim_cur = lim.rlim_cur.max(lim.rlim_max.min(1024));
+        unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &lim) };
+    }
+    for signal in 1..=libc::SIGRTMAX() {
+        if [libc::SIGKILL, libc::SIGSTOP, libc::SIGPIPE].contains(&signal) {
+            continue;
+        }
+        let mut now: libc::sigaction = unsafe { std::mem::zeroed() };
+        let ok = unsafe { libc::sigaction(signal, std::ptr::null(), &mut now) } == 0;
+        if ok && now.sa_sigaction == libc::SIG_IGN {
+            unsafe { libc::signal(signal, libc::SIG_DFL) };
+        }
+    }
+}
+
 fn short(bytes: &[u8]) -> String {
     let text = String::from_utf8_lossy(bytes);
     let text = text.trim();

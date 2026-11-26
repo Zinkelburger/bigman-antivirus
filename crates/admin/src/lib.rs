@@ -20,7 +20,9 @@
 //!   the steps from it; `--explain` prints exactly those steps without changing
 //!   anything, and a real run given the explanation's digest refuses when its
 //!   steps differ;
-//! - it runs only as root (a real run), clears its environment, runs programs
+//! - it runs only as root (a real run), clears its environment and puts back
+//!   the resource limits and ignored signals pkexec passes on
+//!   ([`exec::reset_inherited`]), runs programs
 //!   by full path from system directories only root can change, with a fixed
 //!   environment, writes files itself rather than through a shell, and relies
 //!   on no file another account could have replaced;

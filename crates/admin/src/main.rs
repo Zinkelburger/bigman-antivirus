@@ -30,6 +30,8 @@ fn main() {
     std::env::set_var("PATH", "/usr/sbin:/usr/bin:/sbin:/bin");
     unsafe { libc::umask(0o022) };
     let _ = std::env::set_current_dir("/");
+    // Nor do its resource limits or ignored signals.
+    bigman_admin::exec::reset_inherited(unsafe { libc::geteuid() } == 0);
 
     let args: Vec<String> = match std::env::args_os()
         .skip(1)
