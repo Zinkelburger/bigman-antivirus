@@ -18,6 +18,20 @@ describe("Overview updates tile", () => {
   });
 });
 
+describe("Overview with an incomplete last scan", () => {
+  it("says what was not checked and why in one line under the entries to review, with the full account a click away", async () => {
+    const { user } = renderWithDaemon(<OverviewPage />, "incomplete");
+    expect(await screen.findByRole("heading", { name: "Findings to review: 13 entries, 5 rated High." })).toBeInTheDocument();
+    // Never hidden: what is missing and why are said on the page itself.
+    expect(await screen.findByText("Your last scan of /home/sam/Downloads is incomplete: 1 item not checked (size or count limit reached).")).toBeInTheDocument();
+    // But the coverage list does not take over the page above the entries waiting for you.
+    expect(screen.queryByText("What these checks can tell you")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Details" }));
+    const panel = await screen.findByRole("dialog", { name: "Last scan" });
+    expect(await within(panel).findByText("/home/sam/Downloads/backup.tar")).toBeInTheDocument();
+  });
+});
+
 describe("Overview tiles", () => {
   it("announce a dialog only when they open the side panel, not when they switch tabs", async () => {
     renderWithDaemon(<OverviewPage />);

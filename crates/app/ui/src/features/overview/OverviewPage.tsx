@@ -1,4 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
+import { CircleSlash } from "lucide-react";
 import {
   ActionButton,
   EventPanel,
@@ -24,6 +25,7 @@ import {
   reportStatus,
   Select,
   SEVERITY_RANK,
+  SKIP_REASON,
   Skeleton,
   StatusLine,
   StatusTile,
@@ -92,17 +94,44 @@ function ResultLine({ items, status, now }: { items: OpenItem[]; status: Protect
           {high > 0 && `, ${high === items.length ? (high === 1 ? "rated" : "all rated") : `${String(high)} rated`} High`}.
         </h2>
       )}
-      {incomplete && (
-        <IncompleteNotice
-          title={`Your last scan of ${incomplete.subject} is incomplete`}
-          coverage={incomplete.coverage}
-          errors={incomplete.errors}
-        />
-      )}
+      {incomplete &&
+        (items.length > 0 ? (
+          // With entries waiting, they are what the eye lands on: the gap is one line under them, reasons included.
+          <IncompleteScanLine scan={incomplete} />
+        ) : (
+          <IncompleteNotice
+            title={`Your last scan of ${incomplete.subject} is incomplete`}
+            coverage={incomplete.coverage}
+            errors={incomplete.errors}
+          />
+        ))}
       {items.length === 0 && !incomplete && scan && (
         <StatusLine ranAt={scan.created} signaturesUpdated={status.signatures?.updated} now={now} />
       )}
     </>
+  );
+}
+
+/**
+ * "Your last scan of ~/Downloads is incomplete: 1 item not checked (size or
+ * count limit reached). Details": what is missing and why, said
+ * on the page, with the full coverage in the report beside it.
+ */
+function IncompleteScanLine({ scan }: { scan: Report }) {
+  const open = useDrilldown((s) => s.open);
+  const missing = scan.coverage.skipped.length + scan.errors.length;
+  const reasons = [...new Set(scan.coverage.skipped.map((s) => SKIP_REASON[s.why].toLowerCase()))];
+  if (scan.errors.length > 0) reasons.push(scan.errors.length === 1 ? "an error from the scanner" : "errors from the scanner");
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-body text-ink-muted">
+      <CircleSlash aria-hidden size={16} className="shrink-0" />
+      <span>
+        Your last scan of {scan.subject} is incomplete: {plural(missing, "item")} not checked{reasons.length ? ` (${reasons.join("; ")})` : ""}.
+      </span>
+      <ActionButton variant="quiet" onClick={() => open({ title: "Last scan", content: <ReportById id={scan.id} /> })}>
+        Details
+      </ActionButton>
+    </div>
   );
 }
 
