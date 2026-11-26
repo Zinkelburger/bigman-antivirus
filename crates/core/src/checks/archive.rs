@@ -310,14 +310,37 @@ fn piped(
             let _ = std::io::copy(&mut from, &mut to);
         })
     });
-    let listing = tar(child.stdout.take().unwrap(), stop, want);
-    let _ = child.kill();
-    let _ = child.wait();
+    let mut out = child.stdout.take().unwrap();
+    let mut listing = tar(&mut out, stop, want);
+    // A listing that ended by itself: read what the tool still writes (the
+    // padding after the end of a tar), so it can finish and say whether it
+    // decoded the whole input. One that writes more than that is stopped;
+    // extractors ignore what follows the end of a tar, so it does not count.
+    let mut finished = false;
+    if listing.as_ref().is_ok_and(|l| l.truncated.is_none()) {
+        let rest = std::io::copy(&mut (&mut out).take(MAX_TRAILER + 1), &mut std::io::sink());
+        finished = rest.is_ok_and(|n| n <= MAX_TRAILER);
+    }
+    if !finished {
+        let _ = child.kill();
+    }
+    let status = child.wait();
     if let Some(feeder) = feeder {
         let _ = feeder.join();
     }
+    if let Ok(l) = listing.as_mut() {
+        if finished && !status.is_ok_and(|s| s.success()) {
+            l.truncated = Some(format!(
+                "{tool} stopped with an error before the end of its input; entries after the ones listed may be missing."
+            ));
+        }
+    }
     listing
 }
+
+/// What a decompressor may still write after the end of the tar stream before
+/// it is stopped: GNU tar pads an archive to 10 KiB records.
+const MAX_TRAILER: u64 = 1024 * 1024;
 
 /// Long names, link targets and pax records are read up to this size each;
 /// PATH_MAX is 4096, so a larger one is not a name any extractor would use.
@@ -1705,6 +1728,45 @@ pub(crate) mod tests {
                 assert!(r.is_incomplete());
             },
         );
+    }
+
+    #[test]
+    fn a_decompressor_that_fails_leaves_the_listing_incomplete() {
+        // xz, zstd and bzip2 run as separate programs whose exit status was
+        // never read: a stream cut where an entry ends listed what came out
+        // before the cut as the whole archive.
+        if !runner::available("bwrap") || !Path::new("/usr/bin/xz").is_file() {
+            eprintln!("skipped: needs bwrap and /usr/bin/xz");
+            return;
+        }
+        // Entries without the two zero blocks that end a tar.
+        let mut raw = vec![];
+        for name in ["README", "notes.txt"] {
+            let mut h = tar::Header::new_gnu();
+            h.set_size(0);
+            h.set_mode(0o644);
+            h.set_path(name).unwrap();
+            h.set_cksum();
+            raw.extend_from_slice(h.as_bytes());
+        }
+        let xz = std::process::Command::new("/usr/bin/xz")
+            .args(["-c", "--format=xz"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        xz.stdin.as_ref().unwrap().write_all(&raw).unwrap();
+        let mut whole = xz.wait_with_output().unwrap().stdout;
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("a.tar.xz");
+        std::fs::write(&path, &whole).unwrap();
+        let l = list(&path, Format::TarXz, &runner::cancel()).unwrap();
+        assert_eq!((l.entries.len(), l.truncated), (2, None));
+        // Without its footer, xz writes everything and then fails.
+        whole.truncate(whole.len() - 12);
+        std::fs::write(&path, &whole).unwrap();
+        let l = list(&path, Format::TarXz, &runner::cancel()).unwrap();
+        assert!(l.truncated.is_some(), "{:?}", l.entries.len());
     }
 
     #[test]
