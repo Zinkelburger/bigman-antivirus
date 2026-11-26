@@ -15,6 +15,33 @@ use std::{
     sync::atomic::Ordering,
 };
 use store::Store;
+
+// Every print in this file goes through `write_stdout`: `bigman stop-watch | head`
+// closes the pipe early, and std's own macros panic then.
+macro_rules! print {
+    ($($arg:tt)*) => { write_stdout(format_args!($($arg)*)) };
+}
+macro_rules! println {
+    () => { write_stdout(format_args!("\n")) };
+    ($($arg:tt)*) => { write_stdout(format_args!("{}\n", format_args!($($arg)*))) };
+}
+
+/// Writes to standard output. A reader that stopped early ends bigman the way
+/// it ends other command-line tools, by SIGPIPE; any other failure to write is
+/// an error, exit 2.
+fn write_stdout(text: std::fmt::Arguments) {
+    if let Err(e) = std::io::stdout().write_fmt(text) {
+        if e.kind() == std::io::ErrorKind::BrokenPipe {
+            unsafe {
+                libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+                libc::raise(libc::SIGPIPE);
+            }
+        }
+        eprintln!("Bigman: cannot write the output: {e}");
+        std::process::exit(2);
+    }
+}
+
 #[derive(Parser)]
 #[command(
     version,
