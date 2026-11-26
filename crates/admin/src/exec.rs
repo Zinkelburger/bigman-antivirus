@@ -40,7 +40,12 @@ impl Exec {
 /// back to unlimited (as root; as anyone else up to the hard limit), open
 /// files to at least 1024, the stack to at least 8 MiB, and every ignored signal but SIGPIPE (which Rust
 /// ignores itself and resets for each child) to its default.
-pub fn reset_inherited(root: bool) {
+///
+/// Raising a hard limit needs CAP_SYS_RESOURCE, which root lacks in most
+/// containers and some sandboxes. As root, a limit still lowered afterwards is
+/// the error: the caller refuses to change anything rather than run the steps
+/// under it.
+pub fn reset_inherited(root: bool) -> Result<(), String> {
     let get = |resource| {
         let mut lim = libc::rlimit {
             rlim_cur: 0,
@@ -48,12 +53,7 @@ pub fn reset_inherited(root: bool) {
         };
         (unsafe { libc::getrlimit(resource, &mut lim) } == 0).then_some(lim)
     };
-    for resource in [
-        libc::RLIMIT_FSIZE,
-        libc::RLIMIT_CPU,
-        libc::RLIMIT_AS,
-        libc::RLIMIT_DATA,
-    ] {
+    for resource in UNLIMITED {
         if let Some(mut lim) = get(resource) {
             if root {
                 lim.rlim_max = libc::RLIM_INFINITY;
@@ -90,6 +90,45 @@ pub fn reset_inherited(root: bool) {
         if ok && now.sa_sigaction == libc::SIG_IGN {
             unsafe { libc::signal(signal, libc::SIG_DFL) };
         }
+    }
+    match root {
+        true => still_lowered(get),
+        false => Ok(()),
+    }
+}
+
+/// The limits root runs its steps without.
+const UNLIMITED: [libc::__rlimit_resource_t; 4] = [
+    libc::RLIMIT_FSIZE,
+    libc::RLIMIT_CPU,
+    libc::RLIMIT_AS,
+    libc::RLIMIT_DATA,
+];
+
+/// As root after [`reset_inherited`]: an error naming every limit that is
+/// still below what root runs its steps with.
+fn still_lowered(
+    get: impl Fn(libc::__rlimit_resource_t) -> Option<libc::rlimit>,
+) -> Result<(), String> {
+    let mut low = vec![];
+    for (resource, name) in
+        UNLIMITED
+            .into_iter()
+            .zip(["file size", "CPU time", "memory", "data size"])
+    {
+        if get(resource).is_some_and(|l| l.rlim_cur != libc::RLIM_INFINITY) {
+            low.push(name);
+        }
+    }
+    if get(libc::RLIMIT_NOFILE).is_some_and(|l| l.rlim_cur < 1024) {
+        low.push("open files");
+    }
+    match low.is_empty() {
+        true => Ok(()),
+        false => Err(format!(
+            "bigman-admin was started with a lower limit on {} than root runs with, and cannot raise it here, so it changed nothing: a step could have stopped part way. Run it again from a session without that limit.",
+            low.join(", ")
+        )),
     }
 }
 
@@ -368,5 +407,48 @@ mod tests {
         }];
         assert!(strict.steps(&w).is_err());
         assert!(!open.join("x").exists());
+    }
+
+    #[test]
+    fn root_refuses_when_a_lowered_limit_could_not_be_raised() {
+        // Root without CAP_SYS_RESOURCE (a container, a sandbox) cannot raise
+        // a hard limit its caller lowered: run under prlimit --fsize=16:16
+        // through pkexec, dnf died of SIGXFSZ half way through hook-install.
+        let unlimited = libc::rlimit {
+            rlim_cur: libc::RLIM_INFINITY,
+            rlim_max: libc::RLIM_INFINITY,
+        };
+        let files = libc::rlimit {
+            rlim_cur: 1024,
+            rlim_max: 4096,
+        };
+        let ok = |r| {
+            Some(if r == libc::RLIMIT_NOFILE {
+                files
+            } else {
+                unlimited
+            })
+        };
+        assert_eq!(still_lowered(ok), Ok(()));
+        let sixteen = |r| {
+            Some(match r {
+                libc::RLIMIT_FSIZE => libc::rlimit {
+                    rlim_cur: 16,
+                    rlim_max: 16,
+                },
+                libc::RLIMIT_NOFILE => libc::rlimit {
+                    rlim_cur: 3,
+                    rlim_max: 3,
+                },
+                _ => unlimited,
+            })
+        };
+        let why = still_lowered(sixteen).unwrap_err();
+        assert!(
+            why.contains("file size, open files") && why.contains("changed nothing"),
+            "{why}"
+        );
+        // Not root: nothing to refuse, the steps here are a test's stand-ins.
+        assert_eq!(reset_inherited(false), Ok(()));
     }
 }

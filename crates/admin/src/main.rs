@@ -31,7 +31,7 @@ fn main() {
     unsafe { libc::umask(0o022) };
     let _ = std::env::set_current_dir("/");
     // Nor do its resource limits or ignored signals.
-    bigman_admin::exec::reset_inherited(unsafe { libc::geteuid() } == 0);
+    let limits = bigman_admin::exec::reset_inherited(unsafe { libc::geteuid() } == 0);
 
     let args: Vec<String> = match std::env::args_os()
         .skip(1)
@@ -93,7 +93,10 @@ fn main() {
     // Tests run a debug build as themselves with stand-in programs; anything
     // else changes the system only as root.
     let exec = match (root, &stand_ins) {
-        (true, _) => Exec::as_root(),
+        (true, _) => match limits {
+            Ok(()) => Exec::as_root(),
+            Err(why) => print(&Report::refused(rest, Some(&op), why)),
+        },
         (false, Some(_)) => Exec {
             check: |_| Ok(()),
             chown_root: false,
