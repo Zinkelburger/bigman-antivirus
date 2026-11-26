@@ -517,19 +517,13 @@ systemd-run --user -M bob@ --unit=bigman-test-agent --collect --quiet -- expect 
 sleep 3
 applied=$(apply_previewed bob '{"kind":"journal_access","remove":false}')
 info "the change through polkit's text agent: $(cut -c1-300 <<< "$applied")"
-if [[ $fam == pacman ]] && ! grep -q '"type": "done"' <<< "$applied"; then
-  # In a rootless Arch container polkit's helper can refuse even root's right
-  # password ("AUTHENTICATION FAILED"; tests/admin_containers.py sees the same),
-  # so then this only shows that polkit was asked for the entry point's action.
-  info "Arch: polkit's password check failed in this container, so the change was not made"
-  check "polkit was asked for org.bigman.admin.journal-join from bob's bigmand" bash -c "journalctl -q --no-pager | grep -q 'org.bigman.admin.journal-join'"
-else
-  check "it was made" grep -q '"type": "done"' <<< "$applied"
-  check "bob is in systemd-journal" bash -c 'id -nG bob | tr " " "\n" | grep -qx systemd-journal'
-  # polkit logs the action it authorized, or pkexec what it ran once polkit
-  # said yes (Ubuntu 22.04's polkit 0.105 logs neither under polkit.service).
-  check "the journal shows the entry point's journal-join approved for bob" bash -c "journalctl -q --no-pager | grep -Eq 'org.bigman.admin.journal-join|bigman-admin journal-join'"
-fi
+# The agent runs as bob, as a desktop's does, so Arch's polkit 128 accepts it
+# too (it refuses pkexec's own fallback agent, which runs as root).
+check "it was made" grep -q '"type": "done"' <<< "$applied"
+check "bob is in systemd-journal" bash -c 'id -nG bob | tr " " "\n" | grep -qx systemd-journal'
+# polkit logs the action it authorized, or pkexec what it ran once polkit
+# said yes (Ubuntu 22.04's polkit 0.105 logs neither under polkit.service).
+check "the journal shows the entry point's journal-join approved for bob" bash -c "journalctl -q --no-pager | grep -Eq 'org.bigman.admin.journal-join|bigman-admin journal-join'"
 systemctl --user -M bob@ stop bigman-test-agent.service 2> /dev/null || true
 rm -f /etc/polkit-1/rules.d/40-bigman-test-admin.rules
 
