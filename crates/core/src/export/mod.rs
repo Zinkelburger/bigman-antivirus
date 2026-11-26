@@ -487,7 +487,7 @@ pub const IN_EACH_HEARTBEAT: &str = "That Bigman is running and for how long, wh
 pub fn contents(evidence: EvidenceMode) -> &'static str {
     match evidence {
         EvidenceMode::Full => "Records can contain file paths (and so user and project names), file hashes, program names and command lines, network and web addresses, package names and, in the evidence, the lines of scripts, launchers and configuration files Bigman flagged. Passwords, tokens and keys Bigman recognises are replaced by a marker first.",
-        EvidenceMode::None => "Records can contain file paths (and so user and project names), program names, network and web addresses and package names in their one-line summaries; evidence is left out.",
+        EvidenceMode::None => "Records can contain file paths (and so user and project names), file hashes, program names, network and web addresses and package names, in their one-line summaries and in the keys that name each entry; evidence is left out.",
     }
 }
 
@@ -655,6 +655,16 @@ mod tests {
             serde_json::to_string(&s).unwrap(),
             r#"{"journald":false,"file":null,"min_severity":"info","evidence":"full","heartbeat_secs":300}"#
         );
+    }
+
+    #[test]
+    fn without_evidence_the_preview_still_names_hashes_and_keys() {
+        // Every record's `key` stays when evidence is left out, and some keys
+        // are a path or a hash: `download:<path or sha256>`,
+        // `skill:<skill>:<tree hash>`. The preview must not say less.
+        let none = contents(EvidenceMode::None);
+        assert!(none.contains("file hashes"), "{none}");
+        assert!(none.contains("keys"), "{none}");
     }
 
     #[test]
