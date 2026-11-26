@@ -38,7 +38,7 @@ impl Exec {
 /// or a file this program writes fail part way, after the approver saw a
 /// change that would complete. File size, CPU time, memory and data size go
 /// back to unlimited (as root; as anyone else up to the hard limit), open
-/// files to at least 1024, and every ignored signal but SIGPIPE (which Rust
+/// files to at least 1024, the stack to at least 8 MiB, and every ignored signal but SIGPIPE (which Rust
 /// ignores itself and resets for each child) to its default.
 pub fn reset_inherited(root: bool) {
     let get = |resource| {
@@ -69,6 +69,17 @@ pub fn reset_inherited(root: bool) {
         }
         lim.rlim_cur = lim.rlim_cur.max(lim.rlim_max.min(1024));
         unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &lim) };
+    }
+    // The stack: at least the usual 8 MiB, never unlimited (which changes
+    // where programs map memory). This program's own stack is already set;
+    // the programs it runs get this one.
+    const STACK: libc::rlim_t = 8 * 1024 * 1024;
+    if let Some(mut lim) = get(libc::RLIMIT_STACK) {
+        if root {
+            lim.rlim_max = lim.rlim_max.max(STACK);
+        }
+        lim.rlim_cur = lim.rlim_cur.max(lim.rlim_max.min(STACK));
+        unsafe { libc::setrlimit(libc::RLIMIT_STACK, &lim) };
     }
     for signal in 1..=libc::SIGRTMAX() {
         if [libc::SIGKILL, libc::SIGSTOP, libc::SIGPIPE].contains(&signal) {
