@@ -205,6 +205,10 @@ pub fn assess(
     let Some(entry) = parse(text) else {
         return false;
     };
+    // Names are any bytes but `/`; a line break in one would add lines of its
+    // own to the finding.
+    let location = &crate::checks::archive::one_line(location);
+    let file_name = &crate::checks::archive::one_line(file_name);
     let runs = match entry.kind.as_str() {
         "Link" => format!("Opens: {}", entry.url),
         "Directory" => return true,

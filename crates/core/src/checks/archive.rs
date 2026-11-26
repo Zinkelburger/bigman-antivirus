@@ -857,13 +857,21 @@ fn startup_path(name: &str) -> Option<&'static str> {
     })
 }
 
+/// `s` with its line breaks shown as `\n`, for a name written into evidence
+/// that is shown line by line.
+pub(crate) fn one_line(s: &str) -> String {
+    s.replace('\n', "\\n")
+}
+
 /// Groups entries under one finding per rule, so a thousand bad names stay readable.
 #[derive(Default)]
 pub(crate) struct Group(pub(crate) Vec<String>);
 
 impl Group {
+    /// One entry per line: a newline inside a name is shown as `\n`, so the
+    /// name cannot add lines of its own to the evidence.
     pub(crate) fn push(&mut self, line: String) {
-        self.0.push(line);
+        self.0.push(one_line(&line));
     }
     pub(crate) fn evidence(&self) -> String {
         let mut lines: Vec<String> = self.0.iter().take(EXAMPLES).cloned().collect();
@@ -1767,6 +1775,35 @@ pub(crate) mod tests {
         std::fs::write(&path, &whole).unwrap();
         let l = list(&path, Format::TarXz, &runner::cancel()).unwrap();
         assert!(l.truncated.is_some(), "{:?}", l.entries.len());
+    }
+
+    #[test]
+    fn a_name_with_a_newline_stays_on_its_own_line() {
+        // Evidence lists one entry per line and is shown with its newlines, so
+        // a name holding one could add lines of its own to the report.
+        let entry = |name: &str| Entry {
+            name: name.into(),
+            kind: Kind::File,
+            target: String::new(),
+            mode: 0o644,
+            size: 0,
+            content: Some("[Desktop Entry]\nExec=true\n".into()),
+        };
+        let listing = Listing {
+            compressed: 1,
+            entries: vec![
+                entry("../x\n\nNo findings from these checks"),
+                entry("a\nNext: nothing to do.desktop"),
+            ],
+            truncated: None,
+            unread_text: None,
+        };
+        let mut r = Report::new("t", "t");
+        assess(&mut r, &listing);
+        let text = r.text();
+        assert!(!text.contains("\nNo findings from these checks"), "{text}");
+        assert!(!text.contains("\nNext: nothing to do"), "{text}");
+        assert!(text.contains("../x\\n\\nNo findings"), "{text}");
     }
 
     #[test]

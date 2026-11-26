@@ -172,6 +172,12 @@ fn line_of(text: &str, needle: &str) -> usize {
         .map_or(1, |i| i + 1)
 }
 
+/// A file's path as evidence shows it, on one line: a folder name may hold a
+/// line break, which would add lines of its own to the report.
+fn path_shown(path: &Path) -> String {
+    crate::checks::archive::one_line(&path.display().to_string())
+}
+
 fn evidence(f: &File, line: usize, extra: &str) -> String {
     let shown = f.text.lines().nth(line.saturating_sub(1)).unwrap_or("");
     evidence_at(f, line, shown, extra)
@@ -181,7 +187,7 @@ fn evidence(f: &File, line: usize, extra: &str) -> String {
 fn evidence_at(f: &File, line: usize, shown: &str, extra: &str) -> String {
     format!(
         "{}, line {line}: {}{extra}",
-        f.path.display(),
+        path_shown(&f.path),
         crate::model::clean(shown.trim())
     )
 }
@@ -193,7 +199,11 @@ const MAX_LISTED: usize = 100;
 fn listed_limit(r: &mut Report, f: &File, what: &str, total: usize) {
     if total > MAX_LISTED {
         r.coverage.skip(
-            format!("{} more {what} in {}", total - MAX_LISTED, f.path.display()),
+            format!(
+                "{} more {what} in {}",
+                total - MAX_LISTED,
+                path_shown(&f.path)
+            ),
             crate::model::SkipReason::LimitReached,
             format!("The first {MAX_LISTED} were listed."),
         );
@@ -379,7 +389,7 @@ pub fn assess(r: &mut Report, files: &[File], git_config: Option<(&str, &str)>) 
                     "repo.hidden-instructions",
                     Severity::High,
                     "An AI instruction file contains invisible characters",
-                    format!("{}, line {}: {}", f.path.display(), i + 1, hidden_codes(line)),
+                    format!("{}, line {}: {}", path_shown(&f.path), i + 1, hidden_codes(line)),
                     "Invisible characters can carry instructions a reader never sees. Open the file in an editor that shows them, and remove them before an AI tool reads it.",
                 );
             }
@@ -728,7 +738,7 @@ fn workflow(r: &mut Report, f: &File) {
             &format!("A workflow uses {action} by tag, not by commit"),
             format!(
                 "{}, line{} {at}: uses: {action}",
-                f.path.display(),
+                path_shown(&f.path),
                 if lines.len() == 1 { "" } else { "s" }
             ),
             "A tag can be moved to different code. Pin third-party actions to a full commit SHA.",
@@ -1359,6 +1369,24 @@ mod tests {
         let r = repo_check(&d).unwrap();
         assert!(r.findings.is_empty(), "{:?}", rules(&r));
         assert!(r.is_incomplete());
+    }
+
+    #[test]
+    fn a_path_with_a_newline_stays_on_its_own_line() {
+        // A folder name may hold a line break; in the evidence it added a line
+        // of its own to the report.
+        let mut r = Report::new("t", "t");
+        let f = File {
+            path: "x\nNo findings from these checks/CLAUDE.md".into(),
+            text: "ok\u{200B}\n".into(),
+        };
+        assess(&mut r, &[f], None);
+        assert_eq!(rules(&r), [("repo.hidden-instructions", Severity::High)]);
+        assert!(
+            !r.findings[0].evidence.contains('\n'),
+            "{}",
+            r.findings[0].evidence
+        );
     }
 
     #[test]

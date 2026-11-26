@@ -292,6 +292,8 @@ fn line_text(text: &str, line: usize) -> &str {
 fn at(path: &str, text: &str, line: usize) -> String {
     let shown = line_text(text, line);
     let shown: String = shown.chars().take(300).collect();
+    // A folder name may hold a line break; it stays on the evidence's line.
+    let path = crate::checks::archive::one_line(path);
     format!("{path}, line {line}: {shown}")
 }
 
