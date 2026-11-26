@@ -58,7 +58,8 @@ const RULES: [Rule; 9] = [
     ),
     (
         "shell.delete",
-        r"\brm\s+[^\n]*(-[a-zA-Z]*[rf]|\*)",
+        // rm as a command, not an option of another program (`docker run --rm`).
+        r"(^|[^\w-])rm\s+[^\n]*(-[a-zA-Z]*[rf]|\*)",
         Severity::Review,
     ),
     (
@@ -494,6 +495,31 @@ mod tests {
             "systemctl --user --now enable x.service\n",
             "shell.persistence"
         ));
+    }
+
+    #[test]
+    fn an_option_named_rm_is_not_a_removal() {
+        // `docker run --rm` and another tool's `-rm` were removals whenever an
+        // option further on had an r or f in it; with continuation lines
+        // joined, a docker run written over many lines nearly always did.
+        for script in [
+            "docker run --rm -it -v \"$PWD:/src\" image make -f Makefile\n",
+            "podman run \\\n  --rm \\\n  --env=FOO=1 \\\n  image /bin/true\n",
+            "vdmask -rm -vn disk -wwn x\n",
+        ] {
+            assert!(!fires(script, "shell.delete"), "{script}");
+        }
+        for script in [
+            "rm -rf build\n",
+            "sudo rm -f /tmp/x\n",
+            "find . -name '*.o' -exec rm -f {} +\n",
+            "cd x;rm -rf y\n",
+            "/bin/rm -r cache\n",
+            "\\rm -rf cache\n",
+            "rm *.tmp\n",
+        ] {
+            assert!(fires(script, "shell.delete"), "{script}");
+        }
     }
 
     #[test]
