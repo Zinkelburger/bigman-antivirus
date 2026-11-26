@@ -16,10 +16,16 @@ interface StatusTileProps {
   severity?: Severity | null | undefined;
   /** Opening a tile shows its table (level two of the three-level rule). */
   onOpen?: (() => void) | undefined;
+  /**
+   * Where opening it goes: the side panel (the default), or another tab. Only
+   * the panel is announced as opening a dialog; a screen reader is not told of
+   * a dialog that never opens.
+   */
+  opens?: "panel" | "tab";
 }
 
 /** Level one of the three-level rule: a count or word that opens to a table. */
-export function StatusTile({ label, state, value, detail, severity, onOpen }: StatusTileProps) {
+export function StatusTile({ label, state, value, detail, severity, onOpen, opens = "panel" }: StatusTileProps) {
   const body = (
     <>
       <div className="flex items-center justify-between gap-2">
@@ -61,7 +67,7 @@ export function StatusTile({ label, state, value, detail, severity, onOpen }: St
   return (
     <button
       type="button"
-      aria-haspopup="dialog"
+      aria-haspopup={opens === "panel" ? "dialog" : undefined}
       onClick={onOpen}
       className={`${className} cursor-pointer border-rule-strong transition-colors hover:bg-ground`}
     >

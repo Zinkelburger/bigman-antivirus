@@ -18,6 +18,17 @@ describe("Overview updates tile", () => {
   });
 });
 
+describe("Overview tiles", () => {
+  it("announce a dialog only when they open the side panel, not when they switch tabs", async () => {
+    renderWithDaemon(<OverviewPage />);
+    // Last scan opens its report beside the page; Readiness, Hardening and (before its first check) Updates open another tab.
+    expect(await screen.findByRole("button", { name: /^Last scan/ })).toHaveAttribute("aria-haspopup", "dialog");
+    expect(await screen.findByRole("button", { name: /^Readiness/ })).not.toHaveAttribute("aria-haspopup");
+    expect(await screen.findByRole("button", { name: /^Hardening/ })).not.toHaveAttribute("aria-haspopup");
+    expect(await screen.findByRole("button", { name: /^Updates.*Not checked/ })).not.toHaveAttribute("aria-haspopup");
+  });
+});
+
 describe("Overview guided steps", () => {
   beforeEach(() => localStorage.clear());
 

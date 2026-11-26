@@ -360,6 +360,7 @@ export function OverviewPage() {
             value={left === null ? undefined : left === 0 ? "Ready" : left === 1 ? "1 thing left" : `${String(left)} things left`}
             detail={left === null ? undefined : left === 0 ? "Everything Bigman needs for its checks is in place" : nextUp ? `Next: ${nextUp.todo}` : "Bigman is finishing the rest on its own; Setup shows what"}
             onOpen={readiness.data ? openSetup : undefined}
+            opens="tab"
           />
           <StatusTile
             label="Last scan"
@@ -413,6 +414,7 @@ export function OverviewPage() {
             detail={hardening.data && harden ? hardeningDetail(harden, hardenSkipped, ago(hardening.data.report.created, now)) : undefined}
             severity={harden ? (maxSeverity(harden.toReview.map((s) => s.severity)) ?? null) : null}
             onOpen={hardening.data ? openHardening : undefined}
+            opens="tab"
           />
           <StatusTile
             label="Updates"
@@ -427,6 +429,7 @@ export function OverviewPage() {
                   ? () => open({ title: "Security updates", content: <ReportById id={lastUpdates.id} /> })
                   : () => openProtect("updates")
             }
+            opens={lastUpdates ? "panel" : "tab"}
           />
         </section>
 
