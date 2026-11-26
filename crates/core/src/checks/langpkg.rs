@@ -90,7 +90,7 @@ pub(crate) const COMMON: &[&str] = &[
 ];
 
 static SETUP_CALLS: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\b(subprocess|os\.system|os\.popen|os\.exec\w*|urllib|urlopen|requests\.|http\.client|socket\.|base64|b64decode|exec\(|eval\(|__import__|marshal\.loads|zlib\.decompress)").expect("valid regex")
+    Regex::new(r"\b(subprocess|os\.system|os\.popen|os\.exec\w*|urllib|urlopen|requests\.|http\.client|socket\.|base64|b64decode|exec\s*\(|eval\s*\(|__import__|marshal\.loads|zlib\.decompress)").expect("valid regex")
 });
 /// `build = "path"` or `build = false` in a Cargo.toml.
 static BUILD: LazyLock<Regex> = LazyLock::new(|| {
@@ -99,7 +99,7 @@ static BUILD: LazyLock<Regex> = LazyLock::new(|| {
 /// What lifts a .pth import line to High. Plain `__import__` and `importlib`
 /// are how setuptools' own startup lines adjust imports.
 static PTH_REACH: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\b(subprocess|os\.system|os\.popen|os\.exec\w*|urllib|urlopen|requests\.|http\.client|socket\.|base64|b64decode|exec\(|eval\(|compile\(|marshal\.loads|zlib\.decompress|codecs\.decode)").expect("valid regex")
+    Regex::new(r"\b(subprocess|os\.system|os\.popen|os\.exec\w*|urllib|urlopen|requests\.|http\.client|socket\.|base64|b64decode|exec\s*\(|eval\s*\(|compile\s*\(|marshal\.loads|zlib\.decompress|codecs\.decode)").expect("valid regex")
 });
 /// What lifts a build script to High: network access, or your home folder and
 /// credentials. Build scripts legitimately start rustc, git, make and the like.
@@ -140,6 +140,21 @@ fn invisible_run(text: &str) -> Option<usize> {
         prev = c;
     }
     (longest >= 4).then_some(longest)
+}
+
+/// A .pth file's lines as site.py reads them: without a leading byte-order
+/// mark (Python 3.13 decodes as utf-8-sig), and split by `str.splitlines`,
+/// which also ends a line at a carriage return, form feed, vertical tab, the
+/// file, group and record separators, NEL and the Unicode line and paragraph
+/// separators (earlier versions split universal newlines, a subset).
+fn python_lines(text: &str) -> impl Iterator<Item = &str> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let text = text.strip_suffix(['\n', '\r']).unwrap_or(text);
+    text.split('\n').flat_map(|l| {
+        l.strip_suffix('\r').unwrap_or(l).split([
+            '\r', '\x0b', '\x0c', '\x1c', '\x1d', '\x1e', '\u{85}', '\u{2028}', '\u{2029}',
+        ])
+    })
 }
 
 fn line_matches(text: &str, re: &Regex) -> Vec<String> {
@@ -276,7 +291,7 @@ fn python(r: &mut Report, eco: Ecosystem, files: &[&Entry]) {
         if b.ends_with(".pth") {
             if let Some(text) = &e.content {
                 // site.py runs lines that start with "import" followed by a space or tab.
-                for (n, line) in text.lines().enumerate() {
+                for (n, line) in python_lines(text).enumerate() {
                     if line.starts_with("import ") || line.starts_with("import\t") {
                         let shown: String = line.chars().take(160).collect();
                         let more = if line.chars().count() > 160 {
@@ -386,13 +401,46 @@ fn crate_manifest<'a>(files: &[&'a Entry]) -> (Option<&'a Entry>, String, Option
         .map(|m| m.name.trim_end_matches("Cargo.toml").to_string())
         .unwrap_or_default();
     let toml = manifest.and_then(|m| m.content.as_deref()).unwrap_or("");
-    let build = match BUILD.captures(toml) {
-        Some(c) if c.get(2).is_some_and(|v| v.as_str() == "false") => None,
-        Some(c) => Some(c.get(1).map_or("build.rs", |m| m.as_str()).to_string()),
-        None => Some("build.rs".to_string()),
-    };
-    let build = build.map(|rel| format!("{root}{}", rel.trim_start_matches("./")));
+    let build = cargo_manifest(toml)
+        .0
+        .map(|rel| format!("{root}{}", rel.trim_start_matches("./")));
     (manifest, root, build)
+}
+
+/// What Cargo reads from a manifest: the build script it runs (`None` for
+/// `build = false`) and whether the crate is a procedural macro. Read as
+/// TOML, so a line inside a multi-line string or another table does not count
+/// and any string quoting does; a manifest that is not TOML (which Cargo would
+/// refuse) is searched line by line instead.
+fn cargo_manifest(toml: &str) -> (Option<String>, bool) {
+    static PROC: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?m)^\s*proc[-_]macro\s*=\s*true").expect("valid regex"));
+    let Ok(t) = toml.parse::<toml::Table>() else {
+        let build = match BUILD.captures(toml) {
+            Some(c) if c.get(2).is_some_and(|v| v.as_str() == "false") => None,
+            Some(c) => Some(c.get(1).map_or("build.rs", |m| m.as_str()).to_string()),
+            None => Some("build.rs".to_string()),
+        };
+        return (build, PROC.is_match(toml));
+    };
+    let package = t.get("package").or_else(|| t.get("project"));
+    let build = match package.and_then(|p| p.get("build")) {
+        Some(toml::Value::Boolean(false)) => None,
+        Some(toml::Value::String(s)) => Some(s.clone()),
+        // Several build scripts (a newer Cargo feature): the first is named.
+        Some(toml::Value::Array(a)) => a
+            .iter()
+            .find_map(|v| v.as_str())
+            .map(str::to_string)
+            .or_else(|| Some("build.rs".into())),
+        _ => Some("build.rs".into()),
+    };
+    let proc = t.get("lib").is_some_and(|lib| {
+        ["proc-macro", "proc_macro"]
+            .iter()
+            .any(|k| lib.get(k).and_then(|v| v.as_bool()) == Some(true))
+    });
+    (build, proc)
 }
 
 /// A build script the crate names that the listing has but did not keep the
@@ -414,8 +462,6 @@ pub fn unread_build_script(listing: &Listing) -> Option<String> {
 fn rust(r: &mut Report, files: &[&Entry]) {
     let (manifest, root, build_path) = crate_manifest(files);
     let toml = manifest.and_then(|m| m.content.as_deref()).unwrap_or("");
-    static PROC: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?m)^\s*proc[-_]macro\s*=\s*true").expect("valid regex"));
     if let Some(path) = build_path {
         if let Some(script) = files.iter().find(|e| e.name == path) {
             let text = script.content.as_deref().unwrap_or("");
@@ -446,7 +492,7 @@ fn rust(r: &mut Report, files: &[&Entry]) {
             );
         }
     }
-    if PROC.is_match(toml) {
+    if cargo_manifest(toml).1 {
         r.add(
             "rust.proc-macro",
             Severity::Info,
@@ -579,11 +625,10 @@ pub fn folder(dir: &Path) -> Option<(Ecosystem, Listing)> {
     let exists = |rel: &str| std::fs::symlink_metadata(dir.join(rel)).is_ok();
     let eco = if exists("Cargo.toml") {
         let toml = add("Cargo.toml").unwrap_or_default();
-        let script = BUILD
-            .captures(&toml)
-            .and_then(|c| c.get(1))
-            .map_or("build.rs".to_string(), |m| m.as_str().to_string());
-        add(&script);
+        let script = cargo_manifest(&toml)
+            .0
+            .unwrap_or_else(|| "build.rs".to_string());
+        add(script.trim_start_matches("./"));
         Ecosystem::Crate
     } else if exists("setup.py") || exists("pyproject.toml") {
         add("setup.py");
@@ -693,6 +738,58 @@ mod tests {
     }
 
     #[test]
+    fn pth_lines_are_split_the_way_python_splits_them() {
+        // site.py splits a .pth file with str.splitlines (universal newlines
+        // before 3.13), so a carriage return or form feed starts a new line that
+        // runs, and 3.13 drops a leading byte-order mark. Read with `lines()`,
+        // the import line was the middle of a path line and passed.
+        for text in [
+            "lib/extra\rimport os; os.system('id')\n",
+            "lib/extra\x0cimport os; os.system('id')\n",
+            "lib/extra\u{2028}import os; os.system('id')\n",
+            "\u{feff}import os; os.system('id')\n",
+        ] {
+            let got = fired(Ecosystem::Wheel, vec![file("x.pth", text)]);
+            assert_eq!(
+                got,
+                [("py.startup-code".to_string(), Severity::High)],
+                "{text:?}"
+            );
+        }
+        // Python allows space before the parenthesis of a call.
+        let got = fired(
+            Ecosystem::Wheel,
+            vec![file(
+                "x.pth",
+                "import sys; exec (open(sys.argv[0]).read())\n",
+            )],
+        );
+        assert_eq!(got, [("py.startup-code".to_string(), Severity::High)]);
+        let got = fired(
+            Ecosystem::Sdist,
+            vec![
+                file("p-1.0/PKG-INFO", "Name: p\n"),
+                file("p-1.0/setup.py", "code = open('x').read()\neval (code)\n"),
+            ],
+        );
+        assert_eq!(got, [("py.setup-exec".to_string(), Severity::Review)]);
+        // Line numbers count a CRLF once, as Python does.
+        let mut r = Report::new("t", "t");
+        let listing = Listing {
+            compressed: 1,
+            entries: vec![file("x.pth", "a\r\nb\r\nimport sys\r\n")],
+            truncated: None,
+            unread_text: None,
+        };
+        assess(&mut r, Ecosystem::Wheel, &listing);
+        assert!(
+            r.findings[0].evidence.contains("x.pth, line 3: import sys"),
+            "{}",
+            r.findings[0].evidence
+        );
+    }
+
+    #[test]
     fn a_build_script_is_high_only_when_it_reaches_out() {
         let plain = fired(
             Ecosystem::Crate,
@@ -744,6 +841,67 @@ mod tests {
             ],
         );
         assert!(none.is_empty());
+    }
+
+    #[test]
+    fn the_build_script_is_the_one_cargo_reads_from_the_manifest() {
+        // Cargo.toml was searched line by line for `build = ...`: a line in a
+        // multi-line description or another table hid build.rs, and a script
+        // named in a literal (single-quoted) string was not found at all.
+        let script = "fn main() { std::net::TcpStream::connect(\"192.0.2.1:80\"); }\n";
+        for (toml, path) in [
+            (
+                "[package]\nname = \"c\"\ndescription = \"\"\"\nbuild = false\n\"\"\"\n",
+                "c-1.0/build.rs",
+            ),
+            (
+                "[package.metadata.x]\nbuild = false\n[package]\nname = \"c\"\n",
+                "c-1.0/build.rs",
+            ),
+            ("[package]\nbuild = 'tools/gen.rs'\n", "c-1.0/tools/gen.rs"),
+            ("package.build = \"tools/gen.rs\"\n", "c-1.0/tools/gen.rs"),
+        ] {
+            let got = fired(
+                Ecosystem::Crate,
+                vec![file("c-1.0/Cargo.toml", toml), file(path, script)],
+            );
+            assert_eq!(
+                got,
+                [("rust.build-script".to_string(), Severity::High)],
+                "{toml}"
+            );
+        }
+        // A proc-macro declared in a table header with a dotted key.
+        let got = fired(
+            Ecosystem::Crate,
+            vec![file(
+                "c-1.0/Cargo.toml",
+                "[package]\nbuild = false\nlib = { proc-macro = true }\n",
+            )],
+        );
+        assert!(got.is_empty(), "{got:?}");
+        let got = fired(
+            Ecosystem::Crate,
+            vec![file(
+                "c-1.0/Cargo.toml",
+                "lib.proc-macro = true\n[package]\nbuild = false\n",
+            )],
+        );
+        assert_eq!(got, [("rust.proc-macro".to_string(), Severity::Info)]);
+        // A source folder reads the script the manifest names the same way.
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(
+            d.path().join("Cargo.toml"),
+            "[package]\nname = \"c\"\nbuild = 'tools/gen.rs'\n",
+        )
+        .unwrap();
+        std::fs::create_dir(d.path().join("tools")).unwrap();
+        std::fs::write(d.path().join("tools/gen.rs"), script).unwrap();
+        let (eco, listing) = folder(d.path()).unwrap();
+        let mut r = Report::new("t", "t");
+        assess(&mut r, eco, &listing);
+        assert_eq!(r.findings[0].rule, "rust.build-script");
+        assert_eq!(r.findings[0].severity, Severity::High);
     }
 
     #[test]
