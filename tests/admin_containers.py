@@ -473,6 +473,19 @@ class Box:
         undo_shown = re.search(r'(--expect=[0-9a-f]{64})', undo.stderr + undo.stdout)
         p = self.podman('exec', '--user', 'alice', self.name, 'expect', '/tmp/auth.exp', 'rootpw', '/tmp/agent.sh', 'bigman', 'harden', 'harden.sshd', '--undo', undo_shown.group(1) if undo_shown else '--expect=missing', check=False)
         self.record('bigman harden --undo through pkexec and the entry point', p.returncode == 0 and 'Put back' in p.stdout and self.unit_state(ssh)[1] == 'active', p.stdout.replace('\r', '')[-400:])
+        # An administrator's polkit rule on the operation's own action ID
+        # (docs/organizations.md, step 2): no password is asked for, and
+        # Bigman says approval was not given.
+        rule = '/etc/polkit-1/rules.d/40-bigman-test-forbid.rules'
+        self.sh(f'mkdir -p /etc/polkit-1/rules.d && echo \'polkit.addRule(function(action, subject) {{ if (action.id == "org.bigman.admin.service-off.sshd") return polkit.Result.NO; }});\' > {rule} && chmod 0644 {rule}', check=True)
+        time.sleep(3)  # polkitd reloads its rules when the folder changes
+        preview = self.sh('bigman harden harden.sshd', user='alice').stdout
+        shown = re.search(r'--apply (--expect=[0-9a-f]{64})', preview)
+        p = self.podman('exec', '--user', 'alice', self.name, 'expect', '/tmp/auth.exp', 'rootpw', '/tmp/agent.sh', 'bigman', 'harden', 'harden.sshd', '--apply', shown.group(1) if shown else '--expect=missing', check=False)
+        text = p.stdout.replace('\r', '')
+        self.record('a polkit rule forbidding org.bigman.admin.service-off.sshd: no password asked, approval not given, nothing changed',
+                    p.returncode != 0 and 'Password:' not in text and 'approval was not given' in text and self.unit_state(ssh)[1] == 'active', text[-400:])
+        self.sh(f'rm -f {rule}')
 
     def run(self, target: Path):
         self.target = target
