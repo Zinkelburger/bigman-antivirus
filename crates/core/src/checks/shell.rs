@@ -51,9 +51,12 @@ const RULES: [Rule; 9] = [
     (
         "shell.permissions",
         // setuid or setgid (u+s, 4755, 2755) or world-writable (777, 666, o+w,
-        // a+w). A bare +w honours the umask, so it is the owner's write bit.
-        // Set by chmod, or by install's -m (--mode) after any other options.
-        r"(\bchmod\s+(-[A-Za-z]+\s+)*|\binstall\s+([^\n;&|]*\s)?(-[A-Za-z]*m\s*|--mode[=\s]\s*))([ugoa]*[+=][rwxXt]*s|[ugoa]*[oa][ugoa]*[+=][rxXt]*w|[0-7]?[2-7][0-7]{3}\b|0?[0-7]{2}[2367]\b)",
+        // a+w, and 1777 with the sticky bit). A bare +w honours the umask, so
+        // it is the owner's write bit. Set by chmod, or by install's -m
+        // (--mode) after any other options, with install as the command (after
+        // sudo or doas, by any path), not another tool's install subcommand
+        // (`pip install`, `go install`).
+        r"(\bchmod\s+(-[A-Za-z]+\s+)*|(^|[;&|(\x60]|\b(then|do|else)\s)\s*((sudo|doas)(\s+-[ugCDhprtUT]\s+\S+|\s+-[-\w=]*)*\s+)?((/usr(/local)?)?/s?bin/)?install\s+([^\n;&|]*\s)?(-[A-Za-z]*m\s*|--mode[=\s]\s*))([ugoa]*[+=][rwxXt]*s|[ugoa]*[oa][ugoa]*[+=][rxXt]*w|[0-7]?[2-7][0-7]{3}\b|0?[01]?[0-7]{2}[2367]\b)",
         Severity::High,
     ),
     (
@@ -139,8 +142,9 @@ fn unquoted(line: &str) -> String {
 /// The simple commands of one line, each as its words without quotes and
 /// whether its first word is in command position: split where the shell ends
 /// a command (`;`, `&&`, `||`, `|`, `&`, parentheses, backquotes and `$(`).
-/// The words after a `)` or a closing backquote are the outer command's
-/// arguments, not a new command.
+/// The words after a `)` that closes a `$(` or `(` opened on the line, or
+/// after a closing backquote, are the outer command's arguments, not a new
+/// command. A `)` with none open ends a `case` pattern, so a command follows.
 fn simple_commands(line: &str) -> Vec<(bool, Vec<String>)> {
     static SPLIT: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"&&|\|\||\$\(|[;|&()`]").expect("valid regex"));
@@ -154,10 +158,18 @@ fn simple_commands(line: &str) -> Vec<(bool, Vec<String>)> {
     let mut at = 0;
     let mut position = true;
     let mut backquotes = 0;
+    let mut open = 0usize;
     for m in SPLIT.find_iter(line) {
         out.push((position, words(&line[at..m.start()])));
         position = match m.as_str() {
-            ")" => false,
+            "$(" | "(" => {
+                open += 1;
+                true
+            }
+            ")" if open > 0 => {
+                open -= 1;
+                false
+            }
             "`" => {
                 backquotes += 1;
                 backquotes % 2 == 1
@@ -237,14 +249,81 @@ fn saved_downloads(command: &[String]) -> Vec<String> {
     named
 }
 
+/// Whether `wrapper`'s option `option` takes the next word as its value
+/// (`sudo -u root`, `exec -a name`).
+fn takes_value(wrapper: &str, option: &str) -> bool {
+    let (short, long): (&str, &[&str]) = match wrapper {
+        "sudo" => (
+            "ugCDhprtUT",
+            &[
+                "--user",
+                "--group",
+                "--chdir",
+                "--close-from",
+                "--host",
+                "--prompt",
+                "--role",
+                "--type",
+                "--other-user",
+                "--command-timeout",
+            ],
+        ),
+        "doas" => ("uC", &[]),
+        "env" => ("uCS", &["--unset", "--chdir", "--split-string"]),
+        "exec" => ("a", &[]),
+        _ => ("", &[]),
+    };
+    match option.strip_prefix('-') {
+        Some(rest) if rest.starts_with('-') => long.contains(&option),
+        Some(flags) => flags
+            .find(|c| short.contains(c))
+            .is_some_and(|i| i + 1 == flags.len()),
+        None => false,
+    }
+}
+
+/// A shell variable assignment before a command (`LANG=C ./run.sh`).
+fn assignment(word: &str) -> bool {
+    word.split_once('=').is_some_and(|(name, _)| {
+        name.starts_with(|c: char| c == '_' || c.is_ascii_alphabetic())
+            && name.chars().all(|c| c == '_' || c.is_ascii_alphanumeric())
+    })
+}
+
 /// Whether `command` runs one of the `saved` files: given to a shell (by any
 /// path, after sudo or doas) or to `source` or `.`, or run as the program by
-/// its path.
+/// its path. Reserved words (`then`, `do`, `{`, `!`), assignments, and
+/// `time`, `nohup` and `command` before it are skipped, as are wrappers'
+/// options and their values.
 fn runs_saved(command: &[String], saved: &std::collections::HashSet<String>) -> bool {
     let mut words = command.iter().map(String::as_str).peekable();
-    while let Some(w) = words.peek() {
-        if matches!(*w, "sudo" | "doas" | "exec" | "env") || w.starts_with('-') {
+    let mut wrapper = None;
+    while let Some(&w) = words.peek() {
+        if matches!(
+            w,
+            "then"
+                | "do"
+                | "else"
+                | "elif"
+                | "if"
+                | "while"
+                | "until"
+                | "{"
+                | "!"
+                | "time"
+                | "nohup"
+                | "command"
+        ) || assignment(w)
+        {
             words.next();
+        } else if matches!(w, "sudo" | "doas" | "exec" | "env") {
+            wrapper = Some(w);
+            words.next();
+        } else if w.starts_with('-') {
+            words.next();
+            if wrapper.is_some_and(|p| takes_value(p, w)) {
+                words.next();
+            }
         } else {
             break;
         }
@@ -255,14 +334,32 @@ fn runs_saved(command: &[String], saved: &std::collections::HashSet<String>) -> 
     let base = program.rsplit('/').next().unwrap_or(program);
     let shell = matches!(base, "sh" | "bash" | "zsh" | "dash" | "ksh");
     if shell || program == "source" || program == "." {
-        for w in words {
-            // Code given on the command line, or read from standard input.
-            if shell && w.starts_with('-') && (w.contains('c') || w == "-s") {
-                return false;
+        while let Some(w) = words.next() {
+            if w == "-" || w == "--" {
+                continue;
             }
-            if !w.starts_with('-') {
-                return saved.contains(same_file(w));
+            if shell && w.starts_with("--") {
+                if matches!(w, "--rcfile" | "--init-file") {
+                    words.next();
+                }
+                continue;
             }
+            if shell && w.len() > 1 && (w.starts_with('-') || w.starts_with('+')) {
+                let flags = &w[1..];
+                // Code given on the command line, or read from standard input.
+                if w.starts_with('-') && flags.contains(['c', 's']) {
+                    return false;
+                }
+                // -o and -O name an option.
+                if flags.ends_with(['o', 'O']) {
+                    words.next();
+                }
+                continue;
+            }
+            if w.starts_with('-') {
+                continue;
+            }
+            return saved.contains(same_file(w));
         }
         return false;
     }
@@ -395,6 +492,10 @@ mod tests {
             "chmod a+rw x",
             "chmod a+w x",
             "chmod go+w x",
+            // World-writable with the sticky bit, as /tmp is.
+            "chmod 1777 /srv/drop",
+            "chmod 01777 /srv/drop",
+            "install -m 1777 -d /srv/drop",
         ] {
             assert!(broad(cmd), "{cmd}");
         }
@@ -531,6 +632,9 @@ mod tests {
             "install -Dm4755 helper \"$DESTDIR/usr/bin/helper\"\n",
             "install --mode=0777 -d /srv/drop\n",
             "install -m u+s helper /usr/local/bin/helper\n",
+            "cd build && /usr/bin/install -m 4755 helper /usr/local/bin\n",
+            "if true; then install -m 0777 -d /srv/drop; fi\n",
+            "sudo -u root install -m 4755 helper /usr/local/bin/helper\n",
         ] {
             assert!(fires(script, "shell.permissions"), "{script}");
         }
@@ -539,6 +643,9 @@ mod tests {
             "install -Dm644 x.desktop \"$DESTDIR/usr/share/applications/x.desktop\"\n",
             "pip install -r requirements.txt\n",
             "npm install --save-dev typescript\n",
+            // Another tool's install subcommand with an -m of its own.
+            "go install ./cmd/x -m 2024\n",
+            "pip install --no-cache-dir -m 777\n",
         ] {
             assert!(!fires(script, "shell.permissions"), "{script}");
         }
@@ -559,6 +666,21 @@ mod tests {
             // Run inside a command substitution.
             "curl -o tool https://example.invalid/tool\nv=$(./tool --version)\n",
             "curl -o tool https://example.invalid/tool\nv=`./tool --version`\n",
+            // A case branch: the word after its pattern's `)` is a command.
+            "curl -o setup.sh https://e.invalid/s.sh\ncase \"$1\" in\n  install) ./setup.sh ;;\nesac\n",
+            // After reserved words, assignments, time and nohup, and
+            // wrappers' options with their values.
+            "curl -o setup.sh https://e.invalid/s.sh\nif [ -f setup.sh ]; then bash setup.sh; fi\n",
+            "curl -o setup.sh https://e.invalid/s.sh\nfor i in 1; do ./setup.sh; done\n",
+            "curl -o setup.sh https://e.invalid/s.sh\n{ ./setup.sh; }\n",
+            "curl -o setup.sh https://e.invalid/s.sh\n! ./setup.sh\n",
+            "curl -o setup.sh https://e.invalid/s.sh\nLANG=C time nohup ./setup.sh\n",
+            "curl -o setup.sh https://e.invalid/s.sh\nsudo -u root ./setup.sh\n",
+            "curl -o setup.sh https://e.invalid/s.sh\nsudo --user root bash setup.sh\n",
+            // Long shell options and an option's value are not -c or -s.
+            "curl -o setup.sh https://e.invalid/s.sh\nbash --norc setup.sh\n",
+            "curl -o setup.sh https://e.invalid/s.sh\nbash --rcfile /dev/null setup.sh\n",
+            "curl -o setup.sh https://e.invalid/s.sh\nbash -o pipefail setup.sh\n",
         ] {
             assert!(fires(script, "shell.execute-download"), "{script}");
         }
@@ -575,6 +697,11 @@ mod tests {
             // command's arguments, not a command.
             "wget -O /tmp/info https://example.invalid/info\ngrep -q `hostname` /tmp/info\n",
             "wget -O /tmp/info https://example.invalid/info\ngrep -q $(hostname) /tmp/info\n",
+            "wget -O /tmp/info https://example.invalid/info\n( cd /tmp && grep -q x ) info\n",
+            // An option's value is not the program.
+            "curl -o root https://example.invalid/r\nsudo -u ./root id\n",
+            // Code from standard input in an option group.
+            "curl -o x.sh https://example.invalid/x.sh\nbash -xs x.sh < other.sh\n",
         ] {
             assert!(!fires(script, "shell.execute-download"), "{script}");
         }
