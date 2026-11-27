@@ -102,16 +102,33 @@ pub fn clean(s: &str) -> String {
     redact(&escape(s)).into_owned()
 }
 
+fn hidden(c: char) -> bool {
+    (c.is_control() && c != '\n' && c != '\t')
+        || matches!(c, '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}')
+}
+
+/// Escapes `hidden` characters, except a zero-width non-joiner or joiner
+/// (U+200C, U+200D) between two visible non-ASCII characters: they are part
+/// of Persian and Indic words and of emoji sequences such as 👨‍💻, so a name
+/// written with them still reads, and copies, as itself. Between ASCII
+/// letters they only hide a split in a word, and are escaped.
 fn escape(s: &str) -> String {
-    s.chars()
-        .flat_map(|c| {
-            if (c.is_control() && c != '\n' && c != '\t') || matches!(c, '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}') {
-                c.escape_unicode().collect::<Vec<_>>()
-            } else {
-                vec![c]
-            }
-        })
-        .collect()
+    let chars: Vec<char> = s.chars().collect();
+    let visible =
+        |c: Option<&char>| c.is_some_and(|&c| !c.is_ascii() && !c.is_whitespace() && !hidden(c));
+    let mut out = String::with_capacity(s.len());
+    for (i, &c) in chars.iter().enumerate() {
+        let joiner = matches!(c, '\u{200c}' | '\u{200d}')
+            && i > 0
+            && visible(chars.get(i - 1))
+            && visible(chars.get(i + 1));
+        if hidden(c) && !joiner {
+            out.extend(c.escape_unicode());
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// `serialize_with` for free-text fields: written cleaned (`clean`).
@@ -253,6 +270,17 @@ mod tests {
         );
         // Line breaks, tabs and ordinary text outside ASCII stay as they are.
         assert_eq!(clean("é\tü\n漢字 ✓"), "é\tü\n漢字 ✓");
+        // Joiners inside an emoji sequence or a Persian word are part of the
+        // text; at an edge or beside a space they are escaped.
+        for text in [
+            "👨\u{200d}💻 notes.sh",
+            "می\u{200c}خواهم",
+            "🏳\u{fe0f}\u{200d}🌈",
+        ] {
+            assert_eq!(clean(text), text);
+        }
+        assert_eq!(clean("\u{200d}💻"), "\\u{200d}💻");
+        assert_eq!(clean("💻\u{200c} x"), "💻\\u{200c} x");
     }
 
     #[test]
