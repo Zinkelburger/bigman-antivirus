@@ -94,7 +94,16 @@ pub(crate) fn object_streams(bytes: &[u8]) -> Streams {
             obj = Some(at + i);
         }
         at = start + 6;
-        if bytes[..start].ends_with(b"end") {
+        // The keyword follows its dictionary's `>>`, so a name such as
+        // `/stream` inside the dictionary does not end it early.
+        let before = &bytes[..start];
+        let dict_end = before.len()
+            - before
+                .iter()
+                .rev()
+                .take_while(|b| b.is_ascii_whitespace())
+                .count();
+        if !before[..dict_end].ends_with(b">>") {
             continue;
         }
         let data = match bytes.get(at..at + 2) {
@@ -314,6 +323,15 @@ mod tests {
         ));
         let found: Vec<&str> = r.findings.iter().map(|f| f.summary.as_str()).collect();
         assert!(found.contains(&"JavaScript content"), "{found:?}");
+        assert!(found.contains(&"Action on document open"), "{found:?}");
+        // A `/stream` name and a newline in the dictionary, ahead of its
+        // /Filter, ended the dictionary there, so the data was read as raw.
+        let r = triage(&object_stream_pdf(
+            objects,
+            "/X /stream\n/Filter /FlateDecode ",
+            deflate,
+        ));
+        let found: Vec<&str> = r.findings.iter().map(|f| f.summary.as_str()).collect();
         assert!(found.contains(&"Action on document open"), "{found:?}");
         // An object stream in a filter the triage does not decode is named.
         let r = triage(&object_stream_pdf(objects, "/Filter /LZWDecode ", |b| {
