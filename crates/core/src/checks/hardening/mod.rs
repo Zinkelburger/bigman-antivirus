@@ -1549,6 +1549,16 @@ pub fn apply(store: &Store, id: &str, stop: &Cancel) -> Result<String> {
                     .clone()
                     .and_then(|b| reported_before(&s.id, b))
                     .unwrap_or(before);
+                // When none of the steps that ran is one its Undo puts back
+                // (a folder made, the setting itself never written), a record
+                // would offer an Undo that only ever says there is nothing to
+                // change.
+                let nothing_to_undo = undo_change(&s.id, &before)
+                    .and_then(|w| describe(&w))
+                    .is_err_and(|u| u.to_string().starts_with("Nothing to change"));
+                if nothing_to_undo {
+                    bail!("{e}\nNone of the steps that ran changed the setting itself, so there is nothing to undo.");
+                }
                 remember(store, &s, before, Some((partial.ran, partial.steps)))?;
                 bail!(
                     "{e}\nBigman kept a record of this change, marked as not completed: its Undo (bigman harden {} --undo) puts back the steps that ran.",
