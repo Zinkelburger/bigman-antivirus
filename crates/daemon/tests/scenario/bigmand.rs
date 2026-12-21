@@ -331,12 +331,16 @@ impl Bigmand {
             session_only: true,
             responses: Default::default(),
         });
-        let e = self.entry(&path);
+        // Not the entry that says the decoy was set up, which can come later.
+        let name = path.display().to_string();
+        let e = self.wait("the test read's entry", |b| {
+            b.events()
+                .into_iter()
+                .find(|e| e.rule.as_deref() == Some("canary.event") && e.summary.contains(&name))
+        });
         self.wait("the test read's notification", |b| {
-            b.notices()
-                .iter()
-                .any(|n| n.contains(&path.display().to_string()))
-                .then_some(())
+            let shown = b.notices().iter().any(|n| n.contains(&name));
+            shown.then_some(())
         });
         self.dealt_with(&e);
         // Reads within three seconds count as one.
@@ -362,7 +366,10 @@ impl Bigmand {
             key: e.key.clone(),
             through: e.id,
         };
-        assert!(matches!(self.ask(request), Response::Attention(_)));
+        match self.ask(request) {
+            Response::Attention(_) => {}
+            other => panic!("{e:?}: {other:?}"),
+        }
     }
 
     /// The scheduled startup-file comparison is due when bigmand next starts,
