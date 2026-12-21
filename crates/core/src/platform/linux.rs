@@ -608,14 +608,18 @@ impl Journal for Journalctl {
             return Ok(None);
         }
         let mut cmd = Command::new("journalctl");
+        // Only the message is read; the cursor and the time come with every entry.
         cmd.args(["--no-pager", "--quiet", "-o", "json"]);
+        cmd.arg("--output-fields=MESSAGE");
         match cursor {
             Some(c) => cmd.arg(format!("--after-cursor={c}")),
             None => cmd.arg("--since=-24h"),
         };
         cmd.args(["_TRANSPORT=audit", "+", "_TRANSPORT=kernel"]);
-        let out = runner::run(&mut cmd, 20, &self.stop)?;
-        if out.code != Some(0) {
+        // After weeks away there is far more than one read keeps. Each read takes the
+        // next part, and the cursor of its last whole entry is where the next begins.
+        let out = runner::run_first_part(&mut cmd, 20, &self.stop)?;
+        if out.interrupted || (out.code != Some(0) && !out.truncated) {
             anyhow::bail!("journalctl failed: {}", out.stderr.trim());
         }
         let (records, new_cursor) = parse_journal_json(&out.stdout);

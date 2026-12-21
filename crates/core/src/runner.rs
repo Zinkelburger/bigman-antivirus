@@ -28,7 +28,12 @@ impl Output {
         self.code == Some(0) && !self.interrupted && !self.truncated
     }
 }
-fn drain(mut input: impl Read + AsRawFd, finished: Cancel) -> (Vec<u8>, bool) {
+/// The most of a command's output that is kept.
+const KEPT: usize = 2 * 1024 * 1024;
+
+/// Reads `input` to its end and keeps the first `KEPT` bytes; `full` is set once more
+/// than that has come.
+fn drain(mut input: impl Read + AsRawFd, finished: Cancel, full: Cancel) -> (Vec<u8>, bool) {
     // Nonblocking readers cannot hang forever if a descendant keeps a pipe open.
     unsafe {
         let flags = libc::fcntl(input.as_raw_fd(), libc::F_GETFL);
@@ -51,9 +56,12 @@ fn drain(mut input: impl Read + AsRawFd, finished: Cancel) -> (Vec<u8>, bool) {
                 break;
             }
             Ok(n) => {
-                let retain = n.min((2 * 1024 * 1024usize).saturating_sub(bytes.len()));
+                let retain = n.min(KEPT.saturating_sub(bytes.len()));
                 bytes.extend_from_slice(&buf[..retain]);
-                truncated |= retain < n;
+                if retain < n {
+                    truncated = true;
+                    full.store(true, Ordering::Relaxed);
+                }
             }
         }
     }
@@ -70,7 +78,14 @@ pub fn run_with_input(
     seconds: u64,
     cancel: &Cancel,
 ) -> Result<Output> {
-    run_inner(cmd, input, None, seconds, cancel, true)
+    run_inner(cmd, input, None, seconds, cancel, Group::Own, false)
+}
+
+/// Like `run`, for a listing read a part at a time: once there is more than is kept,
+/// the command is stopped instead of left to write what nobody reads. The output is
+/// then `truncated`, has no exit code, and may end in the middle of a line.
+pub fn run_first_part(cmd: &mut Command, seconds: u64, cancel: &Cancel) -> Result<Output> {
+    run_inner(cmd, &[], None, seconds, cancel, Group::Own, true)
 }
 
 /// Like `run`, but the command stays in this process's process group, so a
@@ -79,7 +94,7 @@ pub fn run_with_input(
 /// process group of its own it would be stopped (SIGTTIN) on its first read
 /// and wait for ever. Only the command itself is stopped on a timeout.
 pub fn run_in_terminal(cmd: &mut Command, seconds: u64, cancel: &Cancel) -> Result<Output> {
-    run_inner(cmd, &[], None, seconds, cancel, false)
+    run_inner(cmd, &[], None, seconds, cancel, Group::Shared, false)
 }
 
 /// Like `run_with_input`, with standard output written to `out` in full instead of
@@ -91,7 +106,14 @@ pub fn run_to_file(
     seconds: u64,
     cancel: &Cancel,
 ) -> Result<Output> {
-    run_inner(cmd, input, Some(out), seconds, cancel, true)
+    run_inner(cmd, input, Some(out), seconds, cancel, Group::Own, false)
+}
+
+/// The process group a command runs in: its own, or this process's.
+#[derive(Clone, Copy, PartialEq)]
+enum Group {
+    Own,
+    Shared,
 }
 
 fn run_inner(
@@ -100,8 +122,10 @@ fn run_inner(
     out: Option<std::fs::File>,
     seconds: u64,
     cancel: &Cancel,
-    own_group: bool,
+    group: Group,
+    stop_when_full: bool,
 ) -> Result<Output> {
+    let own_group = group == Group::Own;
     if cancel.load(Ordering::Relaxed) {
         return Ok(Output {
             code: None,
@@ -144,8 +168,10 @@ fn run_inner(
     let finished = crate::runner::cancel();
     let fa = finished.clone();
     let fb = finished.clone();
-    let a = std::thread::spawn(move || stdout.map(|s| drain(s, fa)).unwrap_or_default());
-    let b = std::thread::spawn(move || drain(stderr, fb));
+    let full = crate::runner::cancel();
+    let out_full = full.clone();
+    let a = std::thread::spawn(move || stdout.map(|s| drain(s, fa, out_full)).unwrap_or_default());
+    let b = std::thread::spawn(move || drain(stderr, fb, crate::runner::cancel()));
     let start = Instant::now();
     let mut interrupted = false;
     let mut cancellation_note = String::new();
@@ -153,8 +179,12 @@ fn run_inner(
         if let Some(status) = child.try_wait()? {
             break Some(status);
         }
-        if cancel.load(Ordering::Relaxed) || start.elapsed() >= Duration::from_secs(seconds) {
-            interrupted = true;
+        let enough = stop_when_full && full.load(Ordering::Relaxed);
+        if enough
+            || cancel.load(Ordering::Relaxed)
+            || start.elapsed() >= Duration::from_secs(seconds)
+        {
+            interrupted = !enough;
             let killed = unsafe { libc::kill(target, libc::SIGKILL) };
             if killed != 0 && std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH) {
                 cancellation_note="Cancellation was requested but permission to stop the process was denied. The privileged operation may still be running; check its package-manager/service status.".into();
@@ -349,6 +379,28 @@ pub fn process_budget() -> Result<libc::rlim_t> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A command that would write for ever ends as soon as there is enough to read.
+    #[test]
+    fn the_first_part_of_a_long_listing_does_not_wait_for_the_rest() {
+        let start = std::time::Instant::now();
+        let out = super::run_first_part(
+            std::process::Command::new("yes").arg("an entry"),
+            60,
+            &super::cancel(),
+        )
+        .unwrap();
+        assert!(start.elapsed() < std::time::Duration::from_secs(50));
+        assert!(out.truncated && !out.interrupted);
+        assert_eq!(out.stdout.len(), super::KEPT);
+        // One that ends by itself is whole, with its exit code.
+        let out = super::run_first_part(
+            std::process::Command::new("echo").arg("one"),
+            60,
+            &super::cancel(),
+        )
+        .unwrap();
+        assert_eq!((out.stdout.as_str(), out.ok()), ("one\n", true));
+    }
     #[test]
     fn timeout_kills_job() {
         let r = run(Command::new("sleep").arg("5"), 0, &cancel()).unwrap();
