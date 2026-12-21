@@ -323,7 +323,7 @@ impl Bigmand {
     }
 
     /// A decoy file, watched until the test ends. Bigman reads it once itself
-    /// to test the watch, which shows a notification; the person has seen it.
+    /// to test the watch, which is entered and asks nothing of the person.
     pub fn decoy(&mut self, name: &str) -> PathBuf {
         let path = self.home().join(name);
         self.apply(Action::ArmCanary {
@@ -338,13 +338,11 @@ impl Bigmand {
                 .into_iter()
                 .find(|e| e.rule.as_deref() == Some("canary.event") && e.summary.contains(&name))
         });
-        self.wait("the test read's notification", |b| {
-            let shown = b.notices().iter().any(|n| n.contains(&name));
-            shown.then_some(())
-        });
-        self.dealt_with(&e);
+        assert_eq!(e.severity, Severity::Info, "{e:?}");
         // Reads within three seconds count as one.
         std::thread::sleep(Duration::from_secs(4));
+        let shown = self.notices();
+        assert!(!shown.iter().any(|n| n.contains(&name)), "{shown:?}");
         path
     }
 
@@ -358,18 +356,6 @@ impl Bigmand {
                 other => panic!("{other:?}"),
             }
         });
-    }
-
-    pub fn dealt_with(&self, e: &Event) {
-        let request = Request::CloseItem {
-            source: e.source,
-            key: e.key.clone(),
-            through: e.id,
-        };
-        match self.ask(request) {
-            Response::Attention(_) => {}
-            other => panic!("{e:?}: {other:?}"),
-        }
     }
 
     /// The scheduled startup-file comparison is due when bigmand next starts,

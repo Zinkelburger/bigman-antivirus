@@ -20,6 +20,12 @@ const DAY: u64 = 86_400;
 /// After a package transaction, wait for the package manager to finish.
 const SETTLE: u64 = 120;
 
+/// How soon after one run a changed file may bring the next: with the pass that
+/// sees the change and the one that finds it settled, ten minutes in all.
+const SOONEST: u64 = 8 * 60;
+/// The longest a changed startup file waits for its comparison.
+pub const STARTUP_NOTICED: u64 = 10 * 60;
+
 /// What one run does: `Ok(None)` when it is not due after all (the signatures
 /// were brought up to date by the packaged timer, say), so the next try comes
 /// on the next pass rather than a period later; `Err` when it cannot run at
@@ -35,6 +41,10 @@ pub struct Periodic {
     first: u64,
     /// Also run once a package transaction has settled.
     after_packages: bool,
+    /// Also run soon after this changes: a cheap look at what the check reads.
+    stamp: Option<Box<dyn Fn() -> String + Send>>,
+    /// The stamp of the last pass, to see that a change has settled.
+    seen: Option<String>,
     /// The report subject, so the reports source leaves the report to this one.
     subject: &'static str,
     run: Box<Run>,
@@ -104,7 +114,8 @@ fn fingerprint(r: &Report) -> String {
 
 impl Periodic {
     /// The startup and login files against the list you recognised,
-    /// every six hours and after package changes. The first comparison, ten
+    /// within ten minutes of a change to one of them, after package changes,
+    /// and every six hours whatever happened. The first comparison, ten
     /// minutes after Bigman first starts, lists what is there for you to look
     /// through and say you recognise; Bigman never does that for you.
     pub fn startup(stop: Cancel) -> Self {
@@ -113,6 +124,8 @@ impl Periodic {
             every: 6 * HOUR,
             first: 600,
             after_packages: true,
+            stamp: Some(Box::new(changes::stamp)),
+            seen: None,
             subject: "Startup and system configuration",
             run: Box::new(|ctx, stop| {
                 Ok(Some(changes::changes(ctx.store, stop).and_then(|r| {
@@ -132,6 +145,8 @@ impl Periodic {
             every: DAY,
             first: 900,
             after_packages: true,
+            stamp: None,
+            seen: None,
             subject: "This computer",
             run: Box::new(|ctx, _| {
                 let r = channels::channels();
@@ -152,6 +167,8 @@ impl Periodic {
             every: HOUR,
             first: 600,
             after_packages: false,
+            stamp: None,
+            seen: None,
             subject: "Private ClamAV definitions",
             run: Box::new(|ctx, stop| {
                 if !runner::available("freshclam") {
@@ -217,11 +234,24 @@ impl Source for Periodic {
                 .flatten()
                 .and_then(|v| v.parse::<u64>().ok())
         };
+        // Taken before the run, so a change during it brings another.
+        let stamp = self.stamp.as_ref().map(|look| look());
+        let stamp_key = format!("{}.stamp", self.name);
+        let settled = std::mem::replace(&mut self.seen, stamp.clone()) == stamp;
         let due = match stored(&key) {
             // Asked for with `run_soon`, or ran before: on its period, or
             // once a package transaction since then has settled.
             Some(last) => {
                 ctx.now >= last + self.every
+                    || (settled
+                        && ctx.now >= last + SOONEST
+                        && stamp.is_some()
+                        && ctx
+                            .db
+                            .setting(&stamp_key)
+                            .ok()
+                            .flatten()
+                            .is_some_and(|then| Some(then) != stamp))
                     || (self.after_packages
                         && ctx
                             .db
@@ -272,6 +302,9 @@ impl Source for Periodic {
             return Ok(Collected::default());
         };
         let _ = ctx.db.set_setting(&key, &ctx.now.to_string());
+        if let Some(stamp) = &stamp {
+            let _ = ctx.db.set_setting(&stamp_key, stamp);
+        }
         let r = result.map_err(|e| gap(SkipReason::Failed, format!("{e:#}")))?;
         Ok(Collected {
             observations: self.entry(ctx.db, ctx.store, &r).into_iter().collect(),
@@ -360,6 +393,8 @@ mod tests {
             every: 6 * HOUR,
             first: 600,
             after_packages: true,
+            stamp: None,
+            seen: None,
             subject: "Startup and system configuration",
             run: Box::new(move |ctx, _| {
                 runs.fetch_add(1, Ordering::SeqCst);
@@ -435,6 +470,8 @@ mod tests {
             every: HOUR,
             first: 600,
             after_packages: false,
+            stamp: None,
+            seen: None,
             subject: "Private ClamAV definitions",
             run: Box::new(move |_, _| {
                 counted.fetch_add(1, Ordering::SeqCst);
@@ -502,6 +539,49 @@ mod tests {
             .db
             .seen(&format!("report-id:{}", w.store.history().unwrap()[0].id))
             .unwrap());
+    }
+
+    #[test]
+    fn a_changed_startup_file_is_compared_within_ten_minutes_once_it_settles() {
+        let w = world();
+        let runs = Arc::new(AtomicUsize::new(0));
+        let mut p = counting(Arc::default(), runs.clone());
+        let files = Arc::new(std::sync::Mutex::new("a".to_string()));
+        let look = files.clone();
+        p.stamp = Some(Box::new(move || look.lock().unwrap().clone()));
+        let ran = || runs.load(Ordering::SeqCst);
+        let t = 5_000_000;
+        pass(&mut p, &w, t);
+        pass(&mut p, &w, t + 600);
+        assert_eq!(ran(), 1);
+        for minute in 1..60 {
+            pass(&mut p, &w, t + 600 + 60 * minute);
+        }
+        assert_eq!(ran(), 1, "nothing changed");
+
+        let changed = t + 600 + HOUR;
+        *files.lock().unwrap() = "b".into();
+        pass(&mut p, &w, changed);
+        assert_eq!(ran(), 1, "it may still be being written");
+        *files.lock().unwrap() = "c".into();
+        pass(&mut p, &w, changed + 60);
+        assert_eq!(ran(), 1);
+        pass(&mut p, &w, changed + 120);
+        assert_eq!(ran(), 2, "settled");
+        // One that comes right after a run waits, but not longer than promised.
+        *files.lock().unwrap() = "d".into();
+        let again = changed + 121;
+        let mut at = again;
+        while ran() == 2 {
+            at += 60;
+            pass(&mut p, &w, at);
+        }
+        assert!(at - changed - 120 >= SOONEST, "not after every change");
+        assert!(at - again <= STARTUP_NOTICED, "{}", at - again);
+        for minute in 1..60 {
+            pass(&mut p, &w, at + 60 * minute);
+        }
+        assert_eq!(ran(), 3, "once for each change");
     }
 
     #[test]

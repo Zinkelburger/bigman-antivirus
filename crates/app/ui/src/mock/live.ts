@@ -402,7 +402,7 @@ export function sourceStatuses(scenario: string, preferences: Preferences): Sour
     ok("skills", "AI skills and plugins, as they are installed or change"),
     ok("running", "Running programs, kernel modules and sockets, every ten minutes"),
     ok("hardening", "Hardening suggestions, every ten minutes"),
-    ok("startup", "Startup files, compared every six hours and after package changes"),
+    ok("startup", "Startup files, compared soon after one changes and every six hours"),
     ok("package_sources", "Package sources, read daily and after package changes"),
     scenario === "incomplete"
       ? { name: "signatures", label: "Malware signatures, downloaded daily", last_run: NOW - 30, ok: false, off: false, why: "failed", detail: "freshclam: Can't connect to port 443 of host database.clamav.net" }

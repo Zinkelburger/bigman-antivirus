@@ -514,6 +514,55 @@ fn user_crontab(stop: &Cancel) -> Option<(PathBuf, Vec<u8>)> {
     })
 }
 
+/// Which files `snapshot` would read, with when each last changed, without
+/// reading any: cheap enough for every minute. Two stamps differ when a file was
+/// added, removed or touched. Developer tool folders and editor extensions are
+/// left out, because updates change them all day; the crontab folder is listed
+/// by root alone, so its own time stands for the jobs in it.
+pub fn stamp() -> String {
+    let own: Vec<PathBuf> = roots()
+        .into_iter()
+        .filter(|(_, category)| *category != Category::Tools)
+        .map(|(root, _)| root)
+        .collect();
+    let spool = ["/var/spool/cron", "/var/spool/cron/crontabs"].map(PathBuf::from);
+    stamp_of(&own, &spool)
+}
+
+fn stamp_of(roots: &[PathBuf], folders: &[PathBuf]) -> String {
+    let mut seen = String::new();
+    let mut note = |path: &Path, m: &fs::Metadata| {
+        seen.push_str(&format!(
+            "{}\0{}:{}:{}.{}\n",
+            path.display(),
+            m.ino(),
+            m.size(),
+            m.ctime(),
+            m.ctime_nsec()
+        ));
+    };
+    for folder in folders {
+        if let Ok(m) = folder.symlink_metadata() {
+            note(folder, &m);
+        }
+    }
+    let files = roots.iter().flat_map(|root| {
+        walkdir::WalkDir::new(root)
+            .follow_links(false)
+            .max_depth(8)
+            .sort_by_file_name()
+    });
+    for e in files.take(10_000).flatten() {
+        if e.file_type().is_dir() {
+            continue;
+        }
+        if let Ok(m) = e.path().symlink_metadata() {
+            note(e.path(), &m);
+        }
+    }
+    digest(seen.as_bytes())
+}
+
 pub fn snapshot(store: &Store) -> Baseline {
     let mut b = Baseline {
         format: FORMAT,
@@ -1126,6 +1175,34 @@ mod tests {
     /// On the first inventory, a pip-installed ~/.local/bin/idna that hides
     /// /usr/bin/idna was told it "now runs" and to check what ran "just before
     /// it appeared", though it was there before Bigman looked.
+    #[test]
+    fn the_stamp_changes_with_the_files_and_not_with_looking_at_them() {
+        let d = tempfile::tempdir().unwrap();
+        let rc = d.path().join(".bashrc");
+        let units = d.path().join("units");
+        fs::create_dir(&units).unwrap();
+        fs::write(&rc, "one").unwrap();
+        let spool = d.path().join("spool");
+        fs::create_dir(&spool).unwrap();
+        let look = || stamp_of(&[rc.clone(), units.clone()], std::slice::from_ref(&spool));
+        let first = look();
+        fs::read(&rc).unwrap();
+        assert_eq!(look(), first);
+        // The same length, and its times set back: the change time still tells.
+        let was = fs::metadata(&rc).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(&rc, "two").unwrap();
+        let f = fs::File::options().write(true).open(&rc).unwrap();
+        f.set_modified(was).unwrap();
+        let edited = look();
+        assert_ne!(edited, first);
+        fs::write(units.join("sync.service"), "[Service]").unwrap();
+        let added = look();
+        assert_ne!(added, edited);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(spool.join("sam"), "* * * * * true").unwrap();
+        assert_ne!(look(), added, "a new crontab");
+    }
     #[test]
     fn a_command_already_there_is_not_told_it_just_appeared() {
         let entry = Entry {

@@ -8,7 +8,7 @@ mod scenario;
 use bigman_core::{
     ipc::Request,
     model::{now, Event, SourceId},
-    sources::scheduled_period,
+    sources::{scheduled_period, STARTUP_NOTICED},
 };
 use scenario::{
     bigmand::Bigmand,
@@ -354,10 +354,12 @@ fn ways_to_come_back() {
         "shell-startup-line",
         "user-service",
         "autostart-entry",
-        "scheduled-job",
         "command-shadowed",
     ] {
-        assert_eq!(row(id).within, scheduled_period("startup"), "{id}");
+        // Sooner than its period: the change itself brings the comparison, which
+        // sources::periodic tests on a clock of its own.
+        assert_eq!(row(id).within, Some(STARTUP_NOTICED), "{id}");
     }
+    assert_eq!(row("scheduled-job").within, scheduled_period("startup"));
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
 }

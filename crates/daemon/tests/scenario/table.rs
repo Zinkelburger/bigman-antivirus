@@ -2,7 +2,10 @@
 //! list is both what the tests assert and what docs/scenarios.md shows, so the
 //! two cannot say different things.
 use super::Told::{self, *};
-use bigman_core::model::Severity::{self, High, Review};
+use bigman_core::{
+    model::Severity::{self, High, Review},
+    sources::STARTUP_NOTICED,
+};
 
 pub struct Scenario {
     /// Named by the test that plays it out.
@@ -254,7 +257,7 @@ pub const SCENARIOS: &[Scenario] = &[
         what: "A line is added to your shell's startup file, so something runs with every terminal",
         told: Waits,
         finds: Some(("persistence.change", Review)),
-        within: Some(6 * HOUR),
+        within: Some(STARTUP_NOTICED),
         says: "~/.bashrc changed",
         limit: "Needs you to have said once that you recognise your startup files. Shows which file changed, not which program did it.",
     },
@@ -264,7 +267,7 @@ pub const SCENARIOS: &[Scenario] = &[
         what: "A background service is added that starts when you log in",
         told: Waits,
         finds: Some(("persistence.change", Review)),
-        within: Some(6 * HOUR),
+        within: Some(STARTUP_NOTICED),
         says: "New: ~/.config/systemd/user/sync.service",
         limit: "Needs the same list of startup files you recognise. Does not say whether the service has run.",
     },
@@ -274,7 +277,7 @@ pub const SCENARIOS: &[Scenario] = &[
         what: "A program is added to the ones your desktop starts at login",
         told: Waits,
         finds: Some(("persistence.change", Review)),
-        within: Some(6 * HOUR),
+        within: Some(STARTUP_NOTICED),
         says: "New: ~/.config/autostart/sync.desktop",
         limit: "Needs the same list of startup files you recognise.",
     },
@@ -294,7 +297,7 @@ pub const SCENARIOS: &[Scenario] = &[
         what: "A fake copy of a system command is put in front of the real one",
         told: Waits,
         finds: Some(("persistence.shadowed-command", High)),
-        within: Some(6 * HOUR),
+        within: Some(STARTUP_NOTICED),
         says: "~/.local/bin/ls now runs instead of /usr/bin/ls",
         limit: "Needs the same list of startup files you recognise. Looks in ~/.local/bin and ~/bin only.",
     },

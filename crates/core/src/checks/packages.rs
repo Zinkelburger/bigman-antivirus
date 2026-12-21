@@ -30,6 +30,9 @@ const NPM_TEXT: archive::Want = archive::Want {
     max: MAX_INPUT,
 };
 
+/// What `inventory` reports for a folder with nothing to list.
+pub const NO_MANIFEST: &str = "No package.json files found. Provide a project, installed dependency tree, or npm .tgz archive.";
+
 /// Entries the search for package.json files looks at in one project.
 const MAX_WALK: usize = 50_000;
 /// Script files that package.json scripts name, read across one project.
@@ -219,7 +222,7 @@ pub fn inventory(path: &Path) -> Result<Report> {
             );
         }
         if count == 0 {
-            r.errors.push("No package.json files found. Provide a project, installed dependency tree, or npm .tgz archive.".into());
+            r.errors.push(NO_MANIFEST.into());
         }
         if root.is_dir() {
             let all: Vec<&Path> = paths

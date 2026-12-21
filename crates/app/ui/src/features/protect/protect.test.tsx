@@ -9,7 +9,7 @@ describe("Protect startup files", () => {
     useShell.setState({ protectView: "startup" });
     const { user } = renderWithDaemon(<ProtectPage />);
     expect(await screen.findByRole("heading", { name: "Look through your 8 startup entries, then say whether you recognise them" })).toBeInTheDocument();
-    expect(screen.getByText(/Compared .* ago\. Bigman compares them every six hours/)).toBeInTheDocument();
+    expect(screen.getByText(/Compared .* ago\. Bigman compares them soon after one changes/)).toBeInTheDocument();
     expect(await screen.findByText(/It does not say anything in it is trustworthy/)).toBeInTheDocument();
     expect(screen.getByText(/1 entry is rated Review\./)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "I recognise these…" }));

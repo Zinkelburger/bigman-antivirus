@@ -1111,6 +1111,10 @@ fn triggered(
     event_finding(&mut r, &c.id, kinds, &readers);
     if self_test {
         r.details = "Bigman's own test read.".into();
+        // Nothing to look at: setting a decoy up is not a decoy being opened.
+        for f in &mut r.findings {
+            f.severity = Severity::Info;
+        }
     } else if run {
         r.details = format!("Responses started: {}", c.responses.describe().join("; "));
     } else if let Some(why) = routine.as_ref().filter(|_| c.responses.any()) {
@@ -1148,7 +1152,9 @@ fn triggered(
             });
         });
     }
-    alert(store, "canary.event", "Bigman canary triggered", &summary);
+    if !self_test {
+        alert(store, "canary.event", "Bigman canary triggered", &summary);
+    }
     Ok(())
 }
 #[cfg(test)]
@@ -1580,6 +1586,11 @@ mod tests {
         self_test(&store, &c.id).unwrap();
         let test = wait_for(|| respond::log(&store, &c.id).unwrap().pop());
         assert!(test.self_test);
+        let entered = wait_for(|| {
+            let all = store.history().unwrap();
+            all.into_iter().find(|r| r.kind == "Canary triggered")
+        });
+        assert_eq!(entered.findings[0].severity, Severity::Info);
         assert_eq!(test.skipped.as_deref(), Some("Bigman's own test read"));
         assert!(
             !store

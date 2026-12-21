@@ -28,7 +28,7 @@ pub use heartbeat::{Heartbeat, DAEMON_STOPPED};
 pub use listeners::Listeners;
 pub use packages::{transaction_summary, Packages};
 pub use periodic::{
-    last_run as scheduled_last_run, period as scheduled_period, run_soon, Periodic,
+    last_run as scheduled_last_run, period as scheduled_period, run_soon, Periodic, STARTUP_NOTICED,
 };
 pub use preferences::Preferences;
 pub use projects::Projects;
@@ -127,7 +127,7 @@ pub fn label(name: &str) -> &'static str {
         "export_journald" => "Sending records to the system journal",
         "export_file" => "Sending records to a file",
         "hardening" => "Hardening suggestions, every ten minutes",
-        "startup" => "Startup files, compared every six hours and after package changes",
+        "startup" => "Startup files, compared soon after one changes and every six hours",
         "package_sources" => "Package sources, read daily and after package changes",
         "signatures" => "Malware signatures, downloaded daily",
         _ => "Other",

@@ -19,7 +19,7 @@ const SCHEDULE: Record<string, { ran: string; every: string }> = {
   skills: { ran: "Checked", every: "Bigman looks for new and changed ones every two minutes." },
   hardening: { ran: "Checked", every: "Bigman checks every ten minutes." },
   updates: { ran: "Checked", every: "Bigman checks once a day and after package changes." },
-  startup: { ran: "Compared", every: "Bigman compares them every six hours and after package changes." },
+  startup: { ran: "Compared", every: "Bigman compares them soon after one changes, after package changes and every six hours." },
   package_sources: { ran: "Read", every: "Bigman reads them once a day and after package changes." },
   signatures: { ran: "Downloaded", every: "Bigman downloads them once a day." },
 };
@@ -260,7 +260,7 @@ export function ReadyDetail({ item, readiness, brief = false, go }: { item: Read
     }
     case "baseline":
       if (item.done && readiness.baseline !== null) {
-        return p(`You said you recognise them on ${formatDate(readiness.baseline)}. Bigman compares them with that list every six hours and lists only what changes.`);
+        return p(`You said you recognise them on ${formatDate(readiness.baseline)}. Bigman compares them with that list soon after one changes, and lists only what is different.`);
       }
       if (!latest) {
         return (

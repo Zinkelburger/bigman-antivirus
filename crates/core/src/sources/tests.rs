@@ -563,6 +563,25 @@ fn security_updates_wait_after_install_then_follow_package_changes() {
 }
 
 #[test]
+fn a_malware_match_in_downloads_says_so_also_when_the_scan_is_incomplete() {
+    let mut r = Report::new("File scan", "/home/sam/Downloads/codec.bin");
+    let entry = |r: &Report| {
+        crate::sources::downloads::observation(1, "codec.bin", "/x", "d", Ok(r.clone())).summary
+    };
+    r.add("pdf.structure", Severity::High, "Something else", "", "");
+    assert_eq!(
+        entry(&r),
+        "New in Downloads: codec.bin · 1 finding to review"
+    );
+    let title = "A file matches a ClamAV signature";
+    r.add("clamav.match", Severity::High, title, "", "");
+    let named = format!("New in Downloads: codec.bin · {title}");
+    assert_eq!(entry(&r), named);
+    r.errors.push("Content inspection limited".into());
+    assert_eq!(entry(&r), named);
+}
+
+#[test]
 fn downloads_are_checked_once_settled_and_posted_once() {
     let w = world();
     let dir = tempfile::tempdir().unwrap();

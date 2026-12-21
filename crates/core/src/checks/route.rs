@@ -380,6 +380,8 @@ fn project_report(dir: &Path) -> Result<Report> {
     let mut r = packages::inventory(dir)?;
     let checked = repo::repo_check(dir)?;
     r.kind = "Project inspection".into();
+    // Most projects are not JavaScript: having no package.json is nothing left unread.
+    r.errors.retain(|e| e != packages::NO_MANIFEST);
     r.findings.extend(checked.findings);
     r.findings.sort_by_key(|f| std::cmp::Reverse(f.severity));
     r.coverage.checked.extend(checked.coverage.checked);
@@ -462,6 +464,16 @@ mod tests {
         let path = dir.join("sparse");
         fs::File::create(&path).unwrap().set_len(len).unwrap();
         path
+    }
+
+    #[test]
+    fn a_project_without_package_json_is_not_incomplete_for_that() {
+        let d = tempfile::tempdir().unwrap();
+        fs::write(d.path().join("Cargo.toml"), "[package]\nname = \"a\"\n").unwrap();
+        let r = project_report(d.path()).unwrap();
+        assert!(!r.is_incomplete(), "{:?} {:?}", r.errors, r.coverage);
+        // Asked for its packages, there being none is still said.
+        assert!(!packages::inventory(d.path()).unwrap().errors.is_empty());
     }
 
     #[test]

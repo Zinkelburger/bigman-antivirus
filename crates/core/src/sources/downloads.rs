@@ -215,6 +215,15 @@ fn partial(path: &Path) -> bool {
     name.starts_with('.') || PARTIAL.iter().any(|p| name.ends_with(p))
 }
 
+/// What a download's entry says was found. What may interrupt you says what it
+/// is, also when part of the file could not be read: "incomplete" would hide it.
+fn outcome(r: &Report) -> String {
+    match crate::notify::lead(&r.findings) {
+        Some(f) if crate::notify::important(Some(&f.rule)) => f.summary.clone(),
+        _ => report_outcome(r),
+    }
+}
+
 /// One timeline entry per downloaded file, keyed by its contents, so the same
 /// file downloaded again folds into the first sighting.
 pub fn observation(
@@ -241,7 +250,7 @@ pub fn observation(
                 .map(|f| f.severity)
                 .max()
                 .unwrap_or(Severity::Info),
-            summary: format!("New in Downloads: {name} · {}", report_outcome(&r)),
+            summary: format!("New in Downloads: {name} · {}", outcome(&r)),
             evidence: format!("{subject}\nChecked with: {}", r.kind),
             link: Some(Link::Report { id: r.id }),
         },
