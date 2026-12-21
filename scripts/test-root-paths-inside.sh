@@ -292,6 +292,7 @@ installed_checks() { # [helper-on]: reader identification was on before
   check "bigman $new_version is installed" test "$(installed_version)" = "$new_version"
   for f in /usr/bin/bigman /usr/bin/bigmand /usr/bin/bigman-app /usr/bin/bigman-canary-helper \
     /usr/lib/systemd/system/bigman-canary-helper.service /usr/lib/systemd/user/bigmand.service \
+    /usr/lib/systemd/system/bigman-brief.service /usr/lib/systemd/system/bigman-brief.timer \
     /usr/lib/systemd/user/bigman-update.service /usr/lib/systemd/user/bigman-update.timer \
     /usr/lib/systemd/user-preset/90-bigman.preset /usr/share/doc/bigman/policy.example.toml \
     /usr/share/doc/bigman/bigman-app-autostart.desktop /usr/libexec/bigman/bigman-admin \
@@ -303,6 +304,7 @@ installed_checks() { # [helper-on]: reader identification was on before
   check "the polkit policy names /usr/libexec/bigman/bigman-admin" grep -q '<annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/bigman/bigman-admin</annotate>' /usr/share/polkit-1/actions/org.bigman.admin.policy
   check "and bigman-admin prints that same policy" bash -c 'cmp -s <(/usr/libexec/bigman/bigman-admin --policy) /usr/share/polkit-1/actions/org.bigman.admin.policy'
   check "the user unit runs /usr/bin/bigmand" grep -qx 'ExecStart=/usr/bin/bigmand' /usr/lib/systemd/user/bigmand.service
+  check "the server's brief is installed disabled" test ! -e /etc/systemd/system/timers.target.wants/bigman-brief.timer
   check "installing created no /etc/bigman" test ! -e /etc/bigman
   check "no autostart entry was installed" test ! -e /etc/xdg/autostart/bigman-app.desktop
   [[ -n ${1:-} ]] || check "the helper is installed disabled" test ! -e /etc/systemd/system/multi-user.target.wants/bigman-canary-helper.service

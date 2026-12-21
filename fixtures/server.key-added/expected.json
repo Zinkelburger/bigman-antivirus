@@ -1,0 +1,8 @@
+{
+  "driver": "brief",
+  "fires": [
+    "server.key-added"
+  ],
+  "about": "A second key appears in root's authorized_keys.",
+  "input": "input.json"
+}

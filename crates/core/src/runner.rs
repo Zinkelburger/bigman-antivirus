@@ -2,12 +2,12 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
     io::Read,
-    os::fd::AsRawFd,
+    os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
     os::unix::process::CommandExt,
     process::{Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        Arc, OnceLock,
     },
     time::{Duration, Instant},
 };
@@ -61,6 +61,81 @@ fn drain(mut input: impl Read + AsRawFd, finished: Cancel) -> (Vec<u8>, bool) {
 }
 pub fn run(cmd: &mut Command, seconds: u64, cancel: &Cancel) -> Result<Output> {
     run_with_input(cmd, &[], seconds, cancel)
+}
+
+/// The pipe to the process `leave_nothing_running` started, once it has.
+static GUARD: OnceLock<OwnedFd> = OnceLock::new();
+
+/// From here on, no command this process runs outlives it, however it ends:
+/// not when it is killed with SIGKILL, and not when an SSH connection drops.
+/// Each command runs in a process group of its own, so nothing would end it
+/// then. Two things do: the kernel sends the command itself SIGKILL when this
+/// process goes (PR_SET_PDEATHSIG), and a small process forked here, told the
+/// group of each command as it starts and ends, sees its pipe close and kills
+/// the groups still running, so what a command started goes too. That process
+/// is in a session of its own, holds no other file, and ends with this one.
+///
+/// For a command-line run that ends by itself (`bigman brief`). Call it before
+/// starting threads.
+pub fn leave_nothing_running() -> Result<()> {
+    if GUARD.get().is_some() {
+        return Ok(());
+    }
+    let mut fds = [0; 2];
+    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    let (read, write) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+    match unsafe { libc::fork() } {
+        -1 => return Err(std::io::Error::last_os_error().into()),
+        0 => end_groups_at_eof(read.as_raw_fd()),
+        _ => {}
+    }
+    let _ = GUARD.set(write);
+    Ok(())
+}
+
+/// The forked process: only async-signal-safe calls, and it never returns.
+fn end_groups_at_eof(pipe: RawFd) -> ! {
+    unsafe {
+        libc::setsid();
+        // Keep the pipe as descriptor 0 and nothing else: holding standard
+        // output would keep an SSH session open.
+        libc::dup2(pipe, 0);
+        if libc::syscall(libc::SYS_close_range, 1u32, u32::MAX, 0u32) != 0 {
+            for fd in 1..1024 {
+                libc::close(fd);
+            }
+        }
+        let mut groups = [0i32; 32];
+        loop {
+            let mut word = [0u8; 4];
+            match libc::read(0, word.as_mut_ptr().cast(), 4) {
+                4 => {
+                    let group = i32::from_ne_bytes(word);
+                    let (find, put) = if group > 0 { (0, group) } else { (-group, 0) };
+                    if let Some(slot) = groups.iter_mut().find(|g| **g == find) {
+                        *slot = put;
+                    }
+                }
+                -1 if *libc::__errno_location() == libc::EINTR => {}
+                _ => break,
+            }
+        }
+        for group in groups.iter().filter(|g| **g > 1) {
+            libc::kill(-group, libc::SIGKILL);
+        }
+        libc::_exit(0)
+    }
+}
+
+/// Tells the guard a command's process group started (`group`) or ended
+/// (`-group`).
+fn tell_guard(group: i32) {
+    if let Some(pipe) = GUARD.get() {
+        let word = group.to_ne_bytes();
+        unsafe { libc::write(pipe.as_raw_fd(), word.as_ptr().cast(), 4) };
+    }
 }
 
 /// Like `run`, with `input` written to the command's standard input.
@@ -122,6 +197,19 @@ fn run_inner(
     if own_group {
         cmd.process_group(0);
     }
+    if GUARD.get().is_some() {
+        let parent = std::process::id() as i32;
+        unsafe {
+            cmd.pre_exec(move || {
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+                // This process may have gone before the line above.
+                if libc::getppid() != parent {
+                    libc::_exit(127);
+                }
+                Ok(())
+            });
+        }
+    }
     let mut child = cmd.spawn().with_context(|| {
         format!(
             "Cannot start {:?}; install the tool or check its configuration",
@@ -131,6 +219,9 @@ fn run_inner(
     let pid = child.id() as i32;
     // The process group to stop, or only the command when it has none of its own.
     let target = if own_group { -pid } else { pid };
+    if own_group {
+        tell_guard(pid);
+    }
     if let Some(mut stdin) = child.stdin.take() {
         let input = input.to_vec();
         // A writer thread, so a command that never reads cannot block us.
@@ -169,6 +260,7 @@ fn run_inner(
         unsafe {
             libc::kill(-pid, libc::SIGKILL);
         }
+        tell_guard(-pid);
     }
     if status.is_none() {
         std::thread::spawn(move || {

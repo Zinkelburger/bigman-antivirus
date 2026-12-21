@@ -370,7 +370,8 @@ pub fn system_path(path: &str) -> bool {
 
 const TEMP_PREFIXES: [&str; 4] = ["/tmp/", "/var/tmp/", "/dev/shm/", "/run/user/"];
 
-fn temp_path(path: &str) -> bool {
+/// Whether a path is in a folder for temporary files.
+pub fn temp_path(path: &str) -> bool {
     TEMP_PREFIXES.iter().any(|p| path.starts_with(p))
 }
 

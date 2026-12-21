@@ -1,0 +1,27 @@
+{
+  "start": {
+    "now": 1797868800,
+    "accounts": [
+      {
+        "name": "root",
+        "uid": 0,
+        "login": true
+      }
+    ]
+  },
+  "now": {
+    "now": 1797872400,
+    "accounts": [
+      {
+        "name": "root",
+        "uid": 0,
+        "login": true
+      },
+      {
+        "name": "support",
+        "uid": 1001,
+        "login": true
+      }
+    ]
+  }
+}

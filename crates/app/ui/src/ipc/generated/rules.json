@@ -1957,6 +1957,120 @@
     ]
   },
   {
+    "id": "server.key-added",
+    "severity": "high",
+    "title": "A new SSH key can log in to this server",
+    "explanation": "bigman brief compares the keys in every account's authorized_keys with the starting point. A key that was not there can log in from anywhere, without a password. It is also reported when the options that limit an existing key change, and, on the first run too, when a key's fingerprint is published as planted in a break-in. Only the fingerprint and comment are shown.",
+    "remediation": "If nobody who looks after this server added it, remove its line from the file, end that account's sessions, and look at what else changed at the same time. If you added it, say you recognise it.",
+    "threats": [
+      "NE-05",
+      "HI-10"
+    ]
+  },
+  {
+    "id": "server.account-added",
+    "severity": "review",
+    "title": "An account can log in that could not before",
+    "explanation": "An account that can log in is new, or one that could not log in now can. It is High when the account has uid 0, which is root under another name; a second uid 0 account is reported on the first run too. Installing a database or another service can add an account with a login shell.",
+    "remediation": "Find out what added it (the package log, or getent passwd NAME). If nobody who looks after this server did, lock it with usermod --lock --expiredate 1 NAME and look at what else changed at the same time.",
+    "threats": [
+      "HI-12"
+    ]
+  },
+  {
+    "id": "server.login-settings",
+    "severity": "high",
+    "title": "Sudo, PAM or SSH server settings changed",
+    "explanation": "A file that decides who may log in or become root is new, differs or was removed since the starting point, and no installed package accounts for it: /etc/sudoers and its folder, /etc/pam.d, or the SSH server's configuration. A removed file is Review. The file's content is never shown.",
+    "remediation": "Read the file on the server. If nobody who looks after it made the change, put back the earlier version and look at what else changed at the same time; keep a second session open while you change login settings.",
+    "threats": [
+      "HI-08",
+      "HI-10",
+      "HI-14",
+      "NE-02"
+    ]
+  },
+  {
+    "id": "server.login-new",
+    "severity": "high",
+    "title": "An SSH login with an account or method not seen before",
+    "explanation": "The SSH server accepted a login for an account that had not logged in since the starting point, or by another method, such as a password where only keys were used. New addresses alone are counted, not reported here, because people and automated jobs move between networks.",
+    "remediation": "If it was not you or a job of yours, end that account's sessions, remove the key or change the password it used, and look at what changed since. The full address is in the server's journal, in the lines of sshd that start with Accepted.",
+    "threats": [
+      "NE-03",
+      "NE-05"
+    ]
+  },
+  {
+    "id": "server.startup",
+    "severity": "review",
+    "title": "Something new starts by itself on this server",
+    "explanation": "A systemd unit or timer, a scheduled job, or a boot or login script is new or differs from the starting point. Files that match an installed package, links that turn on a package's own unit, and the units snapd writes are listed as ordinary changes instead.",
+    "remediation": "Read the file on the server to see what it runs. If nobody who looks after it put it there, turn it off (systemctl disable --now NAME, or move the file away), keep a copy, and look at what else changed at the same time.",
+    "threats": [
+      "HI-01",
+      "HI-03",
+      "HI-06"
+    ]
+  },
+  {
+    "id": "server.local-program",
+    "severity": "review",
+    "title": "A program in /usr/local is new or changed",
+    "explanation": "A file in /usr/local/bin or /usr/local/sbin is new or differs from the starting point. Packages do not install there; people, deploy scripts and self-updating tools do. A program there runs in place of a system command of the same name.",
+    "remediation": "Check that a deploy or someone who looks after this server put it there. If you did, say you recognise it.",
+    "threats": [
+      "HI-19",
+      "HI-22"
+    ]
+  },
+  {
+    "id": "server.listener-new",
+    "severity": "review",
+    "title": "A program accepts connections on a new port",
+    "explanation": "A port that other computers may reach is open and was not at the starting point, or a different program holds it. A firewall in front may still block it; this check does not test that. Ports only this server can reach are listed as ordinary changes, so a deploy that moves between two local ports is not reported.",
+    "remediation": "Check which program it is. If other computers do not need it, make it listen on 127.0.0.1 or stop it. Ports that Docker publishes are not held back by ufw.",
+    "threats": [
+      "NE-01",
+      "NE-07",
+      "NE-14"
+    ]
+  },
+  {
+    "id": "server.program-temporary",
+    "severity": "high",
+    "title": "A program runs from a temporary folder",
+    "explanation": "A running program's file is in /tmp, /var/tmp or /run/user. Anyone on the server, and any website or service that can be tricked into saving a file, can write there, and software is not installed there. An installer or a build can run from there for a few minutes.",
+    "remediation": "If you do not recognise it, copy it out before you stop it and look at what started it.",
+    "threats": [
+      "MW-01",
+      "MW-02",
+      "MW-22"
+    ]
+  },
+  {
+    "id": "server.container-access",
+    "severity": "high",
+    "title": "A container has access to the server it runs on",
+    "explanation": "The container was started in a way that lets a program inside reach the server itself: privileged, with the container engine's socket, with system folders it can write to, or with kernel rights ordinary containers lack. Sharing only the server's network, process list or a device is Review. Running as root inside a container is common and is only counted.",
+    "remediation": "Start the container without that option where it does not need it. A proxy or monitoring tool that reads the engine's socket can use one that filters requests. If it needs the access, say you recognise it.",
+    "threats": [
+      "MW-03",
+      "HI-16"
+    ]
+  },
+  {
+    "id": "server.updates-pending",
+    "severity": "review",
+    "title": "Security updates are not installed",
+    "explanation": "The package lists already on the server name security updates that are not installed. It is Info for the first two days on a server that installs them by itself. The lists are not refreshed by this check.",
+    "remediation": "Install them with: apt update, then apt upgrade. To have the server do it, turn on unattended-upgrades.",
+    "threats": [
+      "HI-23",
+      "NE-04"
+    ]
+  },
+  {
     "id": "respawn.program-restart",
     "severity": "review",
     "title": "A program you stopped was started again by another program",

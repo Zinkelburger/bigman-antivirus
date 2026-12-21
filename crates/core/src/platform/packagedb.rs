@@ -771,9 +771,227 @@ pub fn package_db() -> Option<Box<dyn PackageDb>> {
     None
 }
 
+/// The other name of a path on a system whose /bin, /sbin and /lib are links
+/// into /usr: packages may list either.
+fn merged_usr_twin(path: &Path) -> Option<PathBuf> {
+    let text = path.to_str()?;
+    let top = |p: &str| {
+        ["/bin/", "/sbin/", "/lib/", "/lib64/"]
+            .iter()
+            .any(|d| p.starts_with(d))
+    };
+    match text.strip_prefix("/usr") {
+        Some(rest) if top(rest) => Some(rest.into()),
+        _ if top(text) => Some(format!("/usr{text}").into()),
+        _ => None,
+    }
+}
+
+fn dpkg_owners(paths: &[PathBuf], stop: &Cancel) -> Result<BTreeMap<PathBuf, String>> {
+    let mut owners = BTreeMap::new();
+    for chunk in paths.chunks(CHUNK / 2) {
+        let mut asked = text(chunk);
+        asked.extend(text(
+            &chunk
+                .iter()
+                .filter_map(|p| merged_usr_twin(p))
+                .collect::<Vec<_>>(),
+        ));
+        // Exits 1 when some paths are unowned; the found ones are still printed.
+        let out = run("dpkg", &["-S"], &asked, stop)?;
+        let found = parse_dpkg_search(&out.stdout);
+        for p in chunk {
+            let package = found
+                .get(p)
+                .or_else(|| found.get(&merged_usr_twin(p).unwrap_or_default()));
+            if let Some(package) = package {
+                owners.insert(p.clone(), package.clone());
+            }
+        }
+    }
+    Ok(owners)
+}
+
+/// The installed package that owns each path, for the paths one owns. A
+/// lookup only: nothing is compared with the package. None on a system whose
+/// package database Bigman does not read.
+pub fn owners(paths: &[PathBuf], stop: &Cancel) -> Result<Option<BTreeMap<PathBuf, String>>> {
+    let Some(db) = package_db() else {
+        return Ok(None);
+    };
+    if paths.is_empty() {
+        return Ok(Some(BTreeMap::new()));
+    }
+    Ok(Some(match db.manager() {
+        "dpkg" => dpkg_owners(paths, stop)?,
+        "rpm" => {
+            let mut owners = BTreeMap::new();
+            for chunk in paths.chunks(CHUNK) {
+                owners.extend(
+                    rpm_owners(chunk, stop)?
+                        .into_iter()
+                        .filter_map(|(p, o)| Some((p, o?))),
+                );
+            }
+            owners
+        }
+        _ => {
+            let mut owners = BTreeMap::new();
+            for chunk in paths.chunks(CHUNK) {
+                let out = run("pacman", &["-Qo"], &text(chunk), stop)?;
+                owners.extend(parse_pacman_owners(&out.stdout));
+            }
+            owners
+        }
+    }))
+}
+
+/// Paths and MD5 sums out of `dpkg-query -W -f '${Conffiles}\n'`
+/// (` /etc/pam.d/sudo 0123… [obsolete]`) or a package's md5sums file
+/// (`0123…  usr/bin/x`).
+pub fn parse_md5_list(text: &str) -> BTreeMap<PathBuf, String> {
+    let sum = |s: &str| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit());
+    text.lines()
+        .filter_map(|line| {
+            if let Some((first, rest)) = line.split_once("  ").filter(|(f, _)| sum(f)) {
+                return Some((Path::new("/").join(rest), first.to_string()));
+            }
+            let mut fields = line.trim().rsplit(' ');
+            let mut last = fields.next()?;
+            if last == "obsolete" || last == "remove-on-upgrade" {
+                last = fields.next()?;
+            }
+            let path = line.trim().split_once(&format!(" {last}"))?.0;
+            (sum(last) && path.starts_with('/')).then(|| (path.into(), last.to_string()))
+        })
+        .collect()
+}
+
+/// Whether each of a few files is what an installed package put there. On
+/// Debian and Ubuntu this hashes only the files asked about, where
+/// `PackageDb::attribute` runs `dpkg --verify`, which hashes every file of
+/// every package involved: too much for a small server.
+pub fn matches_package(
+    paths: &[PathBuf],
+    stop: &Cancel,
+) -> Result<Option<BTreeMap<PathBuf, Attribution>>> {
+    let Some(db) = package_db() else {
+        return Ok(None);
+    };
+    if paths.is_empty() {
+        return Ok(Some(BTreeMap::new()));
+    }
+    if db.manager() != "dpkg" {
+        return db.attribute(paths, stop).map(Some);
+    }
+    let owners = dpkg_owners(paths, stop)?;
+    let packages: Vec<String> = owners
+        .values()
+        .cloned()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let mut conffiles = BTreeMap::new();
+    let mut sums = BTreeMap::new();
+    if !packages.is_empty() {
+        let out = run(
+            "dpkg-query",
+            &["-W", "-f", "${Conffiles}\n"],
+            &packages,
+            stop,
+        )?;
+        conffiles = parse_md5_list(&out.stdout);
+        let arch = match std::env::consts::ARCH {
+            "x86_64" => "amd64",
+            "aarch64" => "arm64",
+            other => other,
+        };
+        for package in &packages {
+            for name in [
+                format!("{package}.md5sums"),
+                format!("{package}:{arch}.md5sums"),
+            ] {
+                if let Ok(bytes) =
+                    crate::store::read_file(&Dpkg::info(&name), crate::store::MAX_INPUT)
+                {
+                    sums.extend(parse_md5_list(&String::from_utf8_lossy(&bytes)));
+                }
+            }
+        }
+    }
+    let expected = |p: &Path| {
+        conffiles
+            .get(p)
+            .or_else(|| sums.get(p))
+            .or_else(|| sums.get(&merged_usr_twin(p)?))
+            .cloned()
+    };
+    let known: Vec<PathBuf> = paths
+        .iter()
+        .filter(|p| expected(p).is_some())
+        .cloned()
+        .collect();
+    let mut actual = BTreeMap::new();
+    for chunk in known.chunks(CHUNK) {
+        let out = run("md5sum", &["--"], &text(chunk), stop)?;
+        actual.extend(parse_md5_list(&out.stdout));
+    }
+    Ok(Some(
+        paths
+            .iter()
+            .map(|p| {
+                let Some(package) = owners.get(p) else {
+                    return (p.clone(), unowned());
+                };
+                let state = match (expected(p), actual.get(p)) {
+                    (Some(e), Some(a)) if e == *a => FileState::Verified,
+                    (Some(_), Some(_)) => FileState::Modified {
+                        changes: vec!["content".into()],
+                    },
+                    _ => FileState::Unverifiable {
+                        detail: "The package records no checksum for it".into(),
+                    },
+                };
+                (
+                    p.clone(),
+                    Attribution {
+                        package: Some(package.clone()),
+                        config: conffiles.contains_key(p),
+                        state,
+                    },
+                )
+            })
+            .collect(),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_md5_lists_and_merged_usr_names() {
+        let sum = "d41d8cd98f00b204e9800998ecf8427e";
+        let list = parse_md5_list(&format!(
+            "{sum}  usr/lib/systemd/system/cron.service\n /etc/pam.d/sudo {sum}\n /etc/old file {sum} obsolete\nnot a line\n"
+        ));
+        assert_eq!(
+            list.keys().map(|p| p.to_str().unwrap()).collect::<Vec<_>>(),
+            [
+                "/etc/old file",
+                "/etc/pam.d/sudo",
+                "/usr/lib/systemd/system/cron.service"
+            ]
+        );
+        let twin = |p: &str| merged_usr_twin(Path::new(p)).map(|p| p.display().to_string());
+        assert_eq!(twin("/usr/bin/x").as_deref(), Some("/bin/x"));
+        assert_eq!(
+            twin("/lib/systemd/y").as_deref(),
+            Some("/usr/lib/systemd/y")
+        );
+        assert_eq!(twin("/usr/share/z"), None);
+        assert_eq!(twin("/etc/passwd"), None);
+    }
 
     #[test]
     fn reads_rpm_and_dpkg_verify_lines() {

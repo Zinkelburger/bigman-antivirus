@@ -6,6 +6,7 @@
 
 ```sh
 bigman doctor
+bigman brief                                    # a server's state on one page, over SSH; --json (docs/servers.md)
 bigman scan ~/Downloads
 bigman scan ~/Downloads --notify
 bigman update

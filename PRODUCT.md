@@ -14,7 +14,9 @@ Tauri 2 desktop shell with a React 19 + TypeScript UI (Vite, Tailwind tokens, Ta
 
 One person on one Linux workstation is the default and the design centre: desktop users, developers and open-source maintainers. They open Bigman in passing, between other work, to answer "is anything on my machine new or worth a look?" and before they run something they downloaded. They are not security professionals; many are technically fluent, none want a SOC console.
 
-An organization that installs Bigman on its employees' laptops is a second audience (decided by the owner on 2026-11-19). It is served through managed settings, a root-owned policy file that locks which checks run and where records go, and through records exported to the SIEM it already runs. The employee is still the person Bigman talks to and is always told plainly that settings are managed and what is sent. Bigman still has no server, no console and no remote control, and is not an EDR: watching many computers and responding to incidents stay with the tools organizations already run. Servers are out of scope.
+An organization that installs Bigman on its employees' laptops is a second audience (decided by the owner on 2026-11-19). It is served through managed settings, a root-owned policy file that locks which checks run and where records go, and through records exported to the SIEM it already runs. The employee is still the person Bigman talks to and is always told plainly that settings are managed and what is sent. Bigman still has no server, no console and no remote control, and is not an EDR: watching many computers and responding to incidents stay with the tools organizations already run.
+
+The owner of a small server is a third audience (decided by the owner on 2026-12-21; servers were out of scope before). `bigman brief` tells them, or an AI agent working for them over SSH, what changed on the server and what is worth a look, and can hand new findings to an alert program of their own. It is one command and an optional timer: nothing to enrol, no console, nothing listening.
 
 ## Product Purpose
 

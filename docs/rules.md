@@ -185,6 +185,16 @@ Every finding the desktop app, the `bigman` command and `bigmand` show comes fro
 | `net.raw-socket` | Info | A program sends and receives raw IP packets | MW-17, NE-13 |
 | `watch.credentials` | Review | A program is told when your credential files change | CR-22, CR-18, CR-03 |
 | `watch.own-program` | Review | A program watches its own file | MW-06, MW-02 |
+| `server.key-added` | High | A new SSH key can log in to this server | NE-05, HI-10 |
+| `server.account-added` | Review | An account can log in that could not before | HI-12 |
+| `server.login-settings` | High | Sudo, PAM or SSH server settings changed | HI-08, HI-10, HI-14, NE-02 |
+| `server.login-new` | High | An SSH login with an account or method not seen before | NE-03, NE-05 |
+| `server.startup` | Review | Something new starts by itself on this server | HI-01, HI-03, HI-06 |
+| `server.local-program` | Review | A program in /usr/local is new or changed | HI-19, HI-22 |
+| `server.listener-new` | Review | A program accepts connections on a new port | NE-01, NE-07, NE-14 |
+| `server.program-temporary` | High | A program runs from a temporary folder | MW-01, MW-02, MW-22 |
+| `server.container-access` | High | A container has access to the server it runs on | MW-03, HI-16 |
+| `server.updates-pending` | Review | Security updates are not installed | HI-23, NE-04 |
 | `respawn.program-restart` | Review | A program you stopped was started again by another program | MW-02, MW-01, MW-06 |
 | `respawn.orphan-restart` | Review | A program you stopped was started again by something that let go of it | MW-02, MW-01 |
 | `respawn.service-restart` | Info | The service manager started a program you stopped again |  |
@@ -1623,6 +1633,86 @@ What you can do: If you do not recognise the program, read where it is and what 
 A program holds an inotify watch on the file it runs from, so the kernel tells it when that file is deleted or replaced. Programs that put themselves back after being removed do this; some self-updaters do too.
 
 What you can do: If you tried to remove this program and it came back, stop it first, then delete the file and its startup entry.
+
+## `server.key-added`
+
+**A new SSH key can log in to this server** (High)
+
+bigman brief compares the keys in every account's authorized_keys with the starting point. A key that was not there can log in from anywhere, without a password. It is also reported when the options that limit an existing key change, and, on the first run too, when a key's fingerprint is published as planted in a break-in. Only the fingerprint and comment are shown.
+
+What you can do: If nobody who looks after this server added it, remove its line from the file, end that account's sessions, and look at what else changed at the same time. If you added it, say you recognise it.
+
+## `server.account-added`
+
+**An account can log in that could not before** (Review)
+
+An account that can log in is new, or one that could not log in now can. It is High when the account has uid 0, which is root under another name; a second uid 0 account is reported on the first run too. Installing a database or another service can add an account with a login shell.
+
+What you can do: Find out what added it (the package log, or getent passwd NAME). If nobody who looks after this server did, lock it with usermod --lock --expiredate 1 NAME and look at what else changed at the same time.
+
+## `server.login-settings`
+
+**Sudo, PAM or SSH server settings changed** (High)
+
+A file that decides who may log in or become root is new, differs or was removed since the starting point, and no installed package accounts for it: /etc/sudoers and its folder, /etc/pam.d, or the SSH server's configuration. A removed file is Review. The file's content is never shown.
+
+What you can do: Read the file on the server. If nobody who looks after it made the change, put back the earlier version and look at what else changed at the same time; keep a second session open while you change login settings.
+
+## `server.login-new`
+
+**An SSH login with an account or method not seen before** (High)
+
+The SSH server accepted a login for an account that had not logged in since the starting point, or by another method, such as a password where only keys were used. New addresses alone are counted, not reported here, because people and automated jobs move between networks.
+
+What you can do: If it was not you or a job of yours, end that account's sessions, remove the key or change the password it used, and look at what changed since. The full address is in the server's journal, in the lines of sshd that start with Accepted.
+
+## `server.startup`
+
+**Something new starts by itself on this server** (Review)
+
+A systemd unit or timer, a scheduled job, or a boot or login script is new or differs from the starting point. Files that match an installed package, links that turn on a package's own unit, and the units snapd writes are listed as ordinary changes instead.
+
+What you can do: Read the file on the server to see what it runs. If nobody who looks after it put it there, turn it off (systemctl disable --now NAME, or move the file away), keep a copy, and look at what else changed at the same time.
+
+## `server.local-program`
+
+**A program in /usr/local is new or changed** (Review)
+
+A file in /usr/local/bin or /usr/local/sbin is new or differs from the starting point. Packages do not install there; people, deploy scripts and self-updating tools do. A program there runs in place of a system command of the same name.
+
+What you can do: Check that a deploy or someone who looks after this server put it there. If you did, say you recognise it.
+
+## `server.listener-new`
+
+**A program accepts connections on a new port** (Review)
+
+A port that other computers may reach is open and was not at the starting point, or a different program holds it. A firewall in front may still block it; this check does not test that. Ports only this server can reach are listed as ordinary changes, so a deploy that moves between two local ports is not reported.
+
+What you can do: Check which program it is. If other computers do not need it, make it listen on 127.0.0.1 or stop it. Ports that Docker publishes are not held back by ufw.
+
+## `server.program-temporary`
+
+**A program runs from a temporary folder** (High)
+
+A running program's file is in /tmp, /var/tmp or /run/user. Anyone on the server, and any website or service that can be tricked into saving a file, can write there, and software is not installed there. An installer or a build can run from there for a few minutes.
+
+What you can do: If you do not recognise it, copy it out before you stop it and look at what started it.
+
+## `server.container-access`
+
+**A container has access to the server it runs on** (High)
+
+The container was started in a way that lets a program inside reach the server itself: privileged, with the container engine's socket, with system folders it can write to, or with kernel rights ordinary containers lack. Sharing only the server's network, process list or a device is Review. Running as root inside a container is common and is only counted.
+
+What you can do: Start the container without that option where it does not need it. A proxy or monitoring tool that reads the engine's socket can use one that filters requests. If it needs the access, say you recognise it.
+
+## `server.updates-pending`
+
+**Security updates are not installed** (Review)
+
+The package lists already on the server name security updates that are not installed. It is Info for the first two days on a server that installs them by itself. The lists are not refreshed by this check.
+
+What you can do: Install them with: apt update, then apt upgrade. To have the server do it, turn on unattended-upgrades.
 
 ## `respawn.program-restart`
 

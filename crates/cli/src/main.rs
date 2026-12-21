@@ -16,6 +16,8 @@ use std::{
 };
 use store::Store;
 
+mod brief;
+
 // Every print in this file goes through `write_stdout`: `bigman stop-watch | head`
 // closes the pipe early, and std's own macros panic then.
 macro_rules! print {
@@ -60,6 +62,9 @@ enum Commands {
     /// Open the desktop app.
     Gui,
     Doctor,
+    /// A server's state on one short page, for you or an AI agent over SSH: new
+    /// findings, what changed, logins, containers and updates (docs/servers.md).
+    Brief(brief::Args),
     /// Settings you could change to harden this computer. With an id, shows
     /// exactly what would change; nothing changes without --apply.
     Harden {
@@ -592,6 +597,10 @@ fn run() -> Result<()> {
     {
         std::process::exit(receipt_hook(stage.as_deref(), *preview, manager.as_deref()));
     }
+    // Has a state folder of its own as root, and must start before any thread.
+    if let Some(Commands::Brief(args)) = &cli.command {
+        std::process::exit(brief::run(args, cli.state, cli.json)?);
+    }
     let store = Store::open(cli.state)?;
     let stop = runner::cancel();
     let signal = stop.clone();
@@ -1107,7 +1116,7 @@ fn run() -> Result<()> {
             None
         }
         // Handled before the store is opened.
-        Some(Commands::Receipt { .. }) => None,
+        Some(Commands::Receipt { .. } | Commands::Brief(_)) => None,
         Some(Commands::NativeInstall { extension_id }) => {
             for p in setup::register_native_hosts(extension_id.as_deref())? {
                 println!("Registered {}", p.display());

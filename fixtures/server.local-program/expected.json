@@ -1,0 +1,8 @@
+{
+  "driver": "brief",
+  "fires": [
+    "server.local-program"
+  ],
+  "about": "A program in /usr/local/bin changes.",
+  "input": "input.json"
+}

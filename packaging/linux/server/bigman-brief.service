@@ -1,0 +1,64 @@
+# One `bigman brief` on a server, started every hour by bigman-brief.timer.
+# Installed disabled; docs/servers.md says how to turn it on and how to have
+# new findings sent to you:
+#   systemctl edit bigman-brief.service
+#     [Service]
+#     ExecStart=
+#     ExecStart=bigman brief --alert-command /usr/local/sbin/YOUR-ALERT
+#   systemctl enable --now bigman-brief.timer
+#
+# The brief itself makes no network connection. The alert command does, and it
+# runs inside the same limits: if yours writes somewhere, add a ReadWritePaths=;
+# if it hands mail to a local mail server through a setgid program such as
+# postdrop, set NoNewPrivileges=no.
+[Unit]
+Description=Bigman brief: what changed on this server
+Documentation=https://github.com/Zinkelburger/bigman-antivirus/blob/main/docs/servers.md
+
+[Service]
+Type=oneshot
+# By name, so a copy in /usr/local/bin works too.
+ExecStart=bigman brief
+# 1 is "findings to review": the brief worked. 2 is incomplete, or an alert that
+# could not be sent, and shows as a failed unit.
+SuccessExitStatus=1
+TimeoutStartSec=120
+
+# The site comes first.
+Nice=19
+IOSchedulingClass=idle
+CPUWeight=10
+MemoryMax=256M
+TasksMax=64
+
+# Root, to read every account's keys and every program's path, and little else:
+# it writes only its own record, /var/lib/bigman, and a folder in /run that goes
+# with it.
+StateDirectory=bigman
+StateDirectoryMode=0700
+# For apt's temporary files, and the alert command's: /tmp is read-only here.
+RuntimeDirectory=bigman-brief
+RuntimeDirectoryMode=0700
+Environment=TMPDIR=/run/bigman-brief
+UMask=0077
+LimitCORE=0
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_SYS_PTRACE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateDevices=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+LockPersonality=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+# Not set, because the brief would see less: PrivateTmp (programs in /tmp),
+# PrivateNetwork (listening ports), PrivatePIDs and ProtectProc (other programs).

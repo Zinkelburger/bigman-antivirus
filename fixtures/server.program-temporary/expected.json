@@ -1,0 +1,8 @@
+{
+  "driver": "brief",
+  "fires": [
+    "server.program-temporary"
+  ],
+  "about": "A program runs from /tmp.",
+  "input": "input.json"
+}
