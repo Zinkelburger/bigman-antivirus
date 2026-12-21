@@ -232,6 +232,8 @@ function NextStep({ onOpenSetup }: { onOpenSetup: () => void }) {
   // only the person at the keyboard can say they recognise their startup files.
   const [step, ...later] = readinessItems(readiness).filter((i) => i.required && !i.done && i.step && (!managed || i.id === "baseline"));
   if (!step) return null;
+  // The status strip counts these too, so the two figures add up here.
+  const own = managed ? 0 : readinessLeft(readiness) - 1 - later.length;
   return (
     <section aria-labelledby="next-step" className="flex flex-col gap-3 rounded-panel border border-rule bg-surface p-4">
       <div className="flex flex-col gap-0.5">
@@ -243,7 +245,8 @@ function NextStep({ onOpenSetup }: { onOpenSetup: () => void }) {
       <ReadyDetail item={step} readiness={readiness} brief go={{ openProtect: (view) => openProtect(view) }} />
       <div className="flex flex-wrap items-center gap-x-2 text-small text-ink-muted">
         <span>
-          {later.length === 0 ? "That is the last one." : `${later.length === 1 ? "1 more" : `${String(later.length)} more`} after this.`} Bigman already checks what it can.
+          {later.length === 0 ? "That is the last one." : `${later.length === 1 ? "1 more" : `${String(later.length)} more`} after this.`}{" "}
+          {own > 0 ? `Bigman finishes ${own === 1 ? "one other thing" : `the other ${String(own)}`} on its own.` : "Bigman already checks what it can."}
         </span>
         <ActionButton variant="quiet" className="h-6 px-1.5 text-small" onClick={onOpenSetup}>
           Open Setup

@@ -1,16 +1,18 @@
 #!/usr/bin/env node
-// WebDriver smoke test of the built desktop app: launch, visit each tab, open one
-// drill-down, close it, quit. Needs tauri-driver and WebKitWebDriver on PATH and a
-// graphical session (CI uses xvfb-run). Starts a real bigmand on a private socket.
+// WebDriver smoke test of the built desktop app: launch, visit each tab, change
+// the notification choice, keep a usage log, read live state, quit. Needs
+// tauri-driver and WebKitWebDriver on PATH and a graphical session (CI uses
+// xvfb-run). Starts a real bigmand on a private socket. BIGMAN_SMOKE_SHOT=file.png
+// keeps a picture of Overview.
 //
 //   node tests/app_smoke.mjs target/debug/bigman-app
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
 const app = resolve(process.argv[2] ?? "target/debug/bigman-app");
-const TABS = ["Overview", "Network", "Traffic", "Activity", "Inspect", "Protect", "Setup"];
+const TABS = ["Overview", "Network", "Activity", "Inspect", "Protect", "Setup"];
 const DRIVER = "http://127.0.0.1:4444";
 const ELEMENT = "element-6066-11e4-a52e-4f735466cecf"; // W3C WebDriver element reference key
 
@@ -104,35 +106,39 @@ try {
     console.log(`visited ${tab}`);
   }
 
-  await click(await find(`//nav//button[.//span[normalize-space()='Overview']]`));
-  // A fresh profile is told what runs on its own, with the switches, once.
-  await until("first-run note", () => find("//main//h2[normalize-space()='What Bigman does on its own']"));
-  await until("its switches", () => find("//main//button[@role='switch'][@aria-checked='true']"), 30_000);
-  await click(await find("//main//button[normalize-space()='Got it']"));
-  console.log("read and dismissed the first-run note");
+  // Overview leads with how much may interrupt you, and the choice is kept.
+  await click(await tabButton("Overview"));
+  await until("Important only, chosen from the start", () => find("//main//button[@role='radio'][@aria-checked='true'][normalize-space()='Important only']"), 30_000);
+  await click(await find("//main//button[@role='radio'][normalize-space()='Quiet']"));
+  await until("Quiet to be kept", () => find("//main//button[@role='radio'][@aria-checked='true'][normalize-space()='Quiet']"));
+  console.log("turned notifications down from Overview");
+  if (process.env.BIGMAN_SMOKE_SHOT) writeFileSync(process.env.BIGMAN_SMOKE_SHOT, Buffer.from(await wd("GET", `${s}/screenshot`), "base64"));
+  // The rest of the page is one button away.
+  await click(await find("//main//button[normalize-space()='Show more']"));
+  await until("the status tiles", () => find("//main//section[@aria-label='Status']"));
+  await click(await find("//main//button[normalize-space()='Show less']"));
+  console.log("opened and closed the rest of Overview");
+
   // Stopping is offered in Setup too, for desktops without a tray (not clicked:
   // it quits the app).
   await click(await tabButton("Setup"));
   await until("the stop control", () => find("//main//button[normalize-space()='Stop background checks…']"), 30_000);
   console.log("Setup offers Stop background checks");
-  await click(await tabButton("Overview"));
-  // The tools tile becomes a button once bigmand has answered.
-  const tile = await until("daemon status", () => find("//main//button[.//span[normalize-space()=\"Bigman's tools\"]]"), 30_000);
-  await click(tile);
-  await until("drill-down", async () => (await textOf("aside[role=dialog] h2")) === "Bigman's tools");
-  console.log("opened the Bigman's tools drill-down");
-  await click(await find("//aside[@role='dialog']//button[@aria-label='Close panel']"));
-  await until("drill-down to close", async () => {
-    const found = await wd("POST", `${s}/elements`, { using: "xpath", value: "//aside[@role='dialog']" });
-    return found.length === 0;
-  });
+
+  // The usage log is off until it is turned on; then the views shown reach its file.
+  const usage = join(work, "state", "usage.jsonl");
+  if (existsSync(usage)) throw new Error("The usage log was written before it was turned on");
+  await click(await find("//main//*[@role='tab' or self::button][normalize-space()='Settings']"));
+  await click(await until("the usage log's switch", () => find("//main//button[@id=//label[normalize-space()='Keep a usage log']/@for]"), 30_000));
+  await until("the usage log", () => readFileSync(usage, "utf8").includes('"kind":"view"'), 30_000);
+  console.log("the usage log records the view in front once it is on");
 
   // Live collection reaches the webview: the Network tab lists this machine's
   // listeners (or says there are none) and the Activity tab shows its timeline.
   await click(await tabButton("Network"));
-  await until("network tables", async () => (await textOf("#listeners")) === "Listening programs", 30_000);
+  await until("network tables", async () => (await textOf("#listeners")) === "Listening right now", 30_000);
   const hasListeners = await wd("POST", `${s}/execute/sync`, {
-    script: "return !!document.querySelector('table[aria-label=\"Listening programs\"]') || /No program is listening/.test(document.body.textContent)",
+    script: "return !!document.querySelector('[aria-label=\"Listening programs\"]') || /No program is listening/.test(document.body.textContent)",
     args: [],
   });
   if (!hasListeners) throw new Error("Network shows neither listeners nor the empty state");
@@ -140,7 +146,7 @@ try {
 
   await wd("DELETE", s);
   session = null;
-  console.log("PASS: launched, visited every tab, dismissed the first-run note, found the stop control, opened and closed a drill-down, read live network state, quit");
+  console.log("PASS: launched, visited every tab, turned notifications down, opened the rest of Overview, found the stop control, kept a usage log, read live network state, quit");
 } finally {
   // Deleting the session closes the app window, even after a failure.
   if (session) await wd("DELETE", session).catch(() => undefined);

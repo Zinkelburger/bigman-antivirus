@@ -125,7 +125,7 @@ describe("Overview guided steps", () => {
     useShell.setState({ tab: "overview", overviewMore: false });
     const { user } = renderWithDaemon(<OverviewPage />, "empty");
     expect(await screen.findByRole("heading", { name: "Install ClamAV" })).toBeInTheDocument();
-    expect(screen.getByText(/^2 more after this\. Bigman already checks what it can\.$/)).toBeInTheDocument();
+    expect(screen.getByText(/^2 more after this\. Bigman finishes one other thing on its own\.$/)).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Look through your startup files" })).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Install ClamAV…" }));
     const dialog = await screen.findByRole("dialog", { name: "Install optional tools" });
