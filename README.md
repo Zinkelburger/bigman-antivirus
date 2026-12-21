@@ -75,7 +75,7 @@ To stop it, click **Stop background checks…** in **Setup → Readiness** (Bigm
 | Decoys | Canary files that alert you when read | **Protect → Canaries**, [docs/canaries.md](docs/canaries.md) |
 | Browser (Chrome, Chromium, Firefox) | Lookalike links, ClickFix pages, sponsored search results, your own blocklists | [docs/browser-extension.md](docs/browser-extension.md) |
 
-What each workflow does, and the limit it promises, is in [docs/features.md](docs/features.md). Every rule, with its explanation and fix, is in [docs/rules.md](docs/rules.md).
+What each workflow does, and the limit it promises, is in [docs/features.md](docs/features.md). Which break-ins Bigman notices, how soon, and which it misses is in [docs/scenarios.md](docs/scenarios.md), written from tests that play each one out. Every rule, with its explanation and fix, is in [docs/rules.md](docs/rules.md).
 
 ## Command line
 
