@@ -1,6 +1,9 @@
 //! Per-connection TCP byte counters from the kernel's socket diagnostics
 //! (`NETLINK_SOCK_DIAG`, what `ss -ti` reads). No privileges are needed.
-use super::{linux::socket_owners, ProcessInfo, SocketCounters, TcpCounters, TcpTable};
+use super::{
+    linux::{socket_owners, Mine},
+    ProcessInfo, SocketCounters, TcpCounters, TcpTable,
+};
 use anyhow::{bail, Context, Result};
 use std::{
     collections::{HashMap, HashSet},
@@ -222,7 +225,12 @@ impl SocketCounters for SockDiag {
             .iter()
             .any(|i| !owners.by_inode.contains_key(i) && !owners.unexplained.contains(i))
         {
-            owners.by_inode = socket_owners(&mine).as_ref().clone();
+            owners.by_inode = socket_owners(&Mine {
+                connected: mine.clone(),
+                ..Default::default()
+            })
+            .as_ref()
+            .clone();
             owners.unexplained = mine
                 .iter()
                 .filter(|i| !owners.by_inode.contains_key(i))

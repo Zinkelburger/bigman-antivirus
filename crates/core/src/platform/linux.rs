@@ -120,87 +120,143 @@ pub fn own_uid() -> u32 {
 /// descriptors. Other users' sockets are listed without a process (rootless).
 pub struct ProcSockets;
 
-fn own_socket_owners() -> HashMap<u64, ProcessInfo> {
-    let uid = unsafe { libc::getuid() };
-    let mut owners = HashMap::new();
-    let Ok(procs) = fs::read_dir("/proc") else {
-        return owners;
-    };
-    for entry in procs.flatten() {
-        let name = entry.file_name();
-        let Some(pid) = name.to_str().and_then(|n| n.parse::<u32>().ok()) else {
-            continue;
-        };
-        let dir = entry.path();
-        if !fs::metadata(&dir).is_ok_and(|m| m.uid() == uid) {
-            continue;
-        }
-        let Ok(fds) = fs::read_dir(dir.join("fd")) else {
-            continue;
-        };
-        let mut info: Option<ProcessInfo> = None;
-        for fd in fds.flatten() {
-            let Ok(target) = fs::read_link(fd.path()) else {
-                continue;
-            };
-            let target = target.to_string_lossy();
-            let Some(inode) = target
-                .strip_prefix("socket:[")
-                .and_then(|t| t.strip_suffix(']'))
-                .and_then(|t| t.parse().ok())
-            else {
-                continue;
-            };
-            let info = info.get_or_insert_with(|| ProcessInfo {
-                pid,
-                name: fs::read_to_string(dir.join("comm"))
-                    .map(|c| c.trim().to_string())
-                    .unwrap_or_default(),
-                exe: fs::read_link(dir.join("exe")).ok(),
-            });
-            owners.insert(inode, info.clone());
-        }
-    }
-    owners
+/// The processes your account runs, newest (highest pid) first.
+fn own_pids() -> Vec<u32> {
+    let uid = own_uid();
+    let mut pids: Vec<u32> = fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let pid = e.file_name().to_str()?.parse().ok()?;
+            e.metadata().is_ok_and(|m| m.uid() == uid).then_some(pid)
+        })
+        .collect();
+    pids.sort_unstable_by(|a, b| b.cmp(a));
+    pids
 }
 
-/// The last walk over your processes' file descriptors, shared by everything
-/// that names a socket's program. Each walk reads every descriptor of every
-/// process you run, so it is done again only when there is a socket it has not
-/// seen, and once a minute in case a socket was handed to another program.
-struct Walk {
-    at: std::time::Instant,
-    owners: std::sync::Arc<HashMap<u64, ProcessInfo>>,
+/// The inodes of the sockets one process holds.
+fn sockets_of(pid: u32) -> Vec<u64> {
+    fs::read_dir(format!("/proc/{pid}/fd"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|fd| {
+            let target = fs::read_link(fd.path()).ok()?;
+            let target = target.to_string_lossy();
+            target
+                .strip_prefix("socket:[")?
+                .strip_suffix(']')?
+                .parse()
+                .ok()
+        })
+        .collect()
+}
+
+fn process_info(pid: u32) -> ProcessInfo {
+    ProcessInfo {
+        pid,
+        name: fs::read_to_string(format!("/proc/{pid}/comm"))
+            .map(|c| c.trim().to_string())
+            .unwrap_or_default(),
+        exe: fs::read_link(format!("/proc/{pid}/exe")).ok(),
+    }
+}
+
+/// The sockets your account owns that need a program's name.
+#[derive(Default)]
+pub(super) struct Mine {
+    pub connected: HashSet<u64>,
+    /// Kept apart because a listening socket is often held by two programs (the
+    /// one that opened it and the service it was handed to): naming it takes a
+    /// look at every process, so the answer does not depend on who is asked first.
+    pub listening: HashSet<u64>,
+}
+
+/// What is known about who holds which socket, shared by everything that names
+/// a socket's program. Finding out means reading the descriptors of processes
+/// one by one, so only what is not known yet is looked for: in the programs that
+/// already have connections first, since a new one is nearly always theirs, then
+/// in the rest, stopping when every socket has its program. Everything is read
+/// again once a minute, in case a socket was handed to another program.
+#[derive(Default)]
+struct Owners {
+    read_all: Option<std::time::Instant>,
+    by_inode: std::sync::Arc<HashMap<u64, ProcessInfo>>,
     /// Your sockets no process was found for, so they are not looked for again
     /// on every call.
     unexplained: HashSet<u64>,
 }
 
-const WALK_AGAIN: std::time::Duration = std::time::Duration::from_secs(60);
+const READ_ALL_AGAIN: std::time::Duration = std::time::Duration::from_secs(60);
 
-static WALK: std::sync::Mutex<Option<Walk>> = std::sync::Mutex::new(None);
+impl Owners {
+    fn unknown(&self, inodes: &HashSet<u64>) -> HashSet<u64> {
+        inodes
+            .iter()
+            .filter(|i| !self.by_inode.contains_key(i) && !self.unexplained.contains(i))
+            .copied()
+            .collect()
+    }
 
-/// Which of your programs holds each of `mine` (the inodes of sockets your
-/// account owns), as far as /proc shows.
-pub(super) fn socket_owners(mine: &HashSet<u64>) -> std::sync::Arc<HashMap<u64, ProcessInfo>> {
-    let mut last = WALK.lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(walk) = last.as_mut() {
-        let known = |i: &u64| walk.owners.contains_key(i) || walk.unexplained.contains(i);
-        if walk.at.elapsed() < WALK_AGAIN && mine.iter().all(known) {
-            return walk.owners.clone();
+    fn update(
+        &mut self,
+        mine: &Mine,
+        pids: impl FnOnce() -> Vec<u32>,
+        sockets_of: impl Fn(u32) -> Vec<u64>,
+        info: impl Fn(u32) -> ProcessInfo,
+    ) {
+        let mut wanted = self.unknown(&mine.connected);
+        let listening = self.unknown(&mine.listening);
+        let all =
+            self.read_all.is_none_or(|t| t.elapsed() >= READ_ALL_AGAIN) || !listening.is_empty();
+        if wanted.is_empty() && !all {
+            return;
+        }
+        let mut order = pids();
+        let mut found = HashMap::new();
+        if all {
+            self.unexplained.clear();
+            wanted.extend(&mine.connected);
+            wanted.extend(&mine.listening);
+        } else {
+            let connected: HashSet<u32> = self.by_inode.values().map(|p| p.pid).collect();
+            // Stable: newest first within each group.
+            order.sort_by_key(|pid| !connected.contains(pid));
+            found = self.by_inode.as_ref().clone();
+        }
+        for pid in order {
+            if !all && wanted.is_empty() {
+                break;
+            }
+            let held = sockets_of(pid);
+            if held.is_empty() {
+                continue;
+            }
+            let process = info(pid);
+            for inode in held {
+                // The newest process holding a socket is the one using it.
+                found.entry(inode).or_insert_with(|| process.clone());
+                wanted.remove(&inode);
+            }
+        }
+        self.unexplained.extend(wanted);
+        self.by_inode = std::sync::Arc::new(found);
+        if all {
+            self.read_all = Some(std::time::Instant::now());
         }
     }
-    let owners = std::sync::Arc::new(own_socket_owners());
-    *last = Some(Walk {
-        at: std::time::Instant::now(),
-        unexplained: mine
-            .iter()
-            .filter(|i| !owners.contains_key(i))
-            .copied()
-            .collect(),
-        owners: owners.clone(),
-    });
-    owners
+}
+
+static OWNERS: std::sync::Mutex<Option<Owners>> = std::sync::Mutex::new(None);
+
+/// Which of your programs holds each of `mine`, as far as /proc shows.
+pub(super) fn socket_owners(mine: &Mine) -> std::sync::Arc<HashMap<u64, ProcessInfo>> {
+    let mut owners = OWNERS.lock().unwrap_or_else(|p| p.into_inner());
+    let owners = owners.get_or_insert_with(Owners::default);
+    owners.update(mine, own_pids, sockets_of, process_info);
+    owners.by_inode.clone()
 }
 
 impl ProcessSockets for ProcSockets {
@@ -218,11 +274,14 @@ impl ProcessSockets for ProcSockets {
             found.extend(parse_proc_net(&text, protocol));
         }
         let uid = own_uid();
-        let mine: HashSet<u64> = found
-            .iter()
-            .filter(|(s, inode)| s.uid == uid && *inode != 0)
-            .map(|(_, inode)| *inode)
-            .collect();
+        let mut mine = Mine::default();
+        for (s, inode) in found.iter().filter(|(s, i)| s.uid == uid && *i != 0) {
+            if s.listening() {
+                mine.listening.insert(*inode);
+            } else {
+                mine.connected.insert(*inode);
+            }
+        }
         let owners = socket_owners(&mine);
         Ok(found
             .into_iter()
@@ -738,6 +797,70 @@ impl Notifier for NotifySend {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn looks_only_for_sockets_it_does_not_know_and_first_where_new_ones_usually_are() {
+        use std::cell::RefCell;
+        let table: RefCell<BTreeMap<u32, Vec<u64>>> = RefCell::new(BTreeMap::from([
+            (10, vec![1, 2]), // a browser, running for days
+            (20, vec![]),
+            (30, vec![]),
+            (40, vec![9]), // a service handed a listening socket...
+            (5, vec![9]),  // ...by the manager that opened it
+        ]));
+        let asked = RefCell::new(vec![]);
+        let mut owners = Owners::default();
+        let mut look = |connected: &[u64], listening: &[u64]| {
+            asked.borrow_mut().clear();
+            let mine = Mine {
+                connected: connected.iter().copied().collect(),
+                listening: listening.iter().copied().collect(),
+            };
+            owners.update(
+                &mine,
+                || table.borrow().keys().rev().copied().collect(),
+                |pid| {
+                    asked.borrow_mut().push(pid);
+                    table.borrow()[&pid].clone()
+                },
+                |pid| ProcessInfo {
+                    pid,
+                    name: pid.to_string(),
+                    exe: None,
+                },
+            );
+            let of = |i: &u64| owners.by_inode.get(i).map(|p| p.pid);
+            (
+                asked.borrow().clone(),
+                connected
+                    .iter()
+                    .chain(listening)
+                    .map(of)
+                    .collect::<Vec<_>>(),
+            )
+        };
+        // The first look reads everything; a shared socket is its newest holder's.
+        assert_eq!(
+            look(&[1], &[9]),
+            (vec![40, 30, 20, 10, 5], vec![Some(10), Some(40)])
+        );
+        assert_eq!(look(&[1, 2], &[9]).0, Vec::<u32>::new(), "nothing new");
+        // A new connection of a program that already had some.
+        table.borrow_mut().get_mut(&10).unwrap().push(3);
+        assert_eq!(
+            look(&[1, 3], &[9]),
+            (vec![40, 10], vec![Some(10), Some(10), Some(40)])
+        );
+        // One nobody holds is looked for once.
+        assert_eq!(look(&[7], &[]).0.len(), 5);
+        assert_eq!(look(&[7], &[]), (vec![], vec![None]));
+        // A new listening socket is asked about everywhere.
+        table.borrow_mut().get_mut(&5).unwrap().push(11);
+        table.borrow_mut().get_mut(&30).unwrap().push(11);
+        let (asked, named) = look(&[], &[11]);
+        assert_eq!((asked.len(), named), (5, vec![Some(30)]));
+    }
 
     #[test]
     fn decodes_proc_net_addresses() {
