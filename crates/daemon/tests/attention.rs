@@ -6,6 +6,7 @@ use bigman_core::{
     checks::hardening::{Fix, HardeningReview, Suggestion},
     ipc::{Request, Response},
     model::{Attention, Link, Observation, Report, Severity, SourceId, Verb},
+    notify::NotificationSettings,
     runner,
     sources::{Collected, Ctx, Gap, Hardening, Source},
     store::Store,
@@ -63,6 +64,12 @@ fn one_notification_per_opening_and_a_new_one_when_it_reopens() {
     let dir = tempfile::tempdir().unwrap();
     let daemon = Daemon::new(store(&dir)).unwrap();
     let t = &daemon.timeline;
+    // Everything rated notifies here; which findings do by default is below.
+    t.set_notifications(&NotificationSettings {
+        minor_findings: true,
+        ..Default::default()
+    })
+    .unwrap();
     let mut source = Queued::default();
     source
         .0
@@ -125,6 +132,36 @@ fn one_notification_per_opening_and_a_new_one_when_it_reopens() {
 }
 
 #[test]
+fn by_default_only_what_to_look_at_first_interrupts_even_after_a_lesser_finding() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = Daemon::new(store(&dir)).unwrap();
+    let t = &daemon.timeline;
+    let mut source = Queued::default();
+    let mut found = |rule: &str, at| {
+        source.0.lock().unwrap().push(Observation {
+            rule: Some(rule.into()),
+            ..finding("report:File scan:Downloads", Severity::High, at)
+        });
+        t.run_source(&mut source, &daemon.store, at);
+        t.due_notice(at + 100)
+    };
+    // The folder's last scan had something that can wait: counted, no pop-up.
+    assert_eq!(found("shell.execute-download", 100), None);
+    // The next one matches malware, in the item that is already open.
+    let notice = found("clamav.match", 1_000).expect("a malware match is never held back");
+    assert_eq!(notice.title, "1 entry to review");
+    assert_eq!(notice.rules, ["clamav.match"]);
+    // Once per opening, as for everything else, whatever comes in between.
+    assert_eq!(found("clamav.match", 2_000), None);
+    assert_eq!(found("shell.execute-download", 3_000), None);
+    assert_eq!(found("clamav.match", 4_000), None);
+    assert_eq!(
+        (attention(&daemon).open, attention(&daemon).important),
+        (1, 1)
+    );
+}
+
+#[test]
 fn the_open_count_survives_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     {
@@ -143,7 +180,14 @@ fn the_open_count_survives_a_restart() {
         );
     }
     let daemon = Daemon::new(store(&dir)).unwrap();
-    assert_eq!(attention(&daemon), Attention { open: 1, high: 1 });
+    assert_eq!(
+        attention(&daemon),
+        Attention {
+            open: 1,
+            high: 1,
+            ..Default::default()
+        }
+    );
     let log = daemon.timeline.db.closings(0, 10).unwrap();
     assert_eq!(log.len(), 1);
     assert_eq!((log[0].verb, log[0].by.as_str()), (Verb::Looked, "sam"));
@@ -250,7 +294,14 @@ fn a_complete_run_replaces_the_findings_of_one_that_could_not_finish() {
     assert_eq!(attention(&daemon).open, 1);
     // A complete, clear run of the same folder: the finding no longer applies.
     run(vec![entry("/home/a", "clear", Severity::Info, 300)], 300);
-    assert_eq!(attention(&daemon), Attention { open: 0, high: 0 });
+    assert_eq!(
+        attention(&daemon),
+        Attention {
+            open: 0,
+            high: 0,
+            ..Default::default()
+        }
+    );
     let log = daemon.timeline.db.closings(0, 10).unwrap();
     assert_eq!(
         (
@@ -556,7 +607,13 @@ fn a_hardening_suggestion_closes_with_leave_as_it_is_and_reopens_when_suggested_
             (Verb::NoLongerApplies, true)
         ]
     );
-    // Turned back off later: it opens again with a new entry, and says so.
+    // Turned back off later: it opens again with a new entry, and says so to
+    // someone who asked for findings that can wait.
+    t.set_notifications(&NotificationSettings {
+        minor_findings: true,
+        ..Default::default()
+    })
+    .unwrap();
     *live.lock().unwrap() = true;
     t.run_source(&mut source, &daemon.store, 500);
     assert_eq!(attention(&daemon).open, 1);

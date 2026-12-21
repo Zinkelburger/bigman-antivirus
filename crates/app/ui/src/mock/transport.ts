@@ -32,6 +32,7 @@ import {
   type SignatureState,
   type ToolGroup,
   type Transport,
+  type UsageEntry,
   type Verb,
 } from "@/ipc";
 import rules from "@/ipc/generated/rules.json";
@@ -48,6 +49,8 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const itemId = (e: { source: string; key: string }) => `${e.source}\0${e.key}`;
 const id = () => crypto.randomUUID();
 const now = () => Math.floor(Date.now() / 1000);
+/** The rules to look at first, as core's notify::IMPORTANT. */
+const IMPORTANT = new Set(["clamav.match", "canary.event", "ssh.key.added", "net.listener.docker_api"]);
 /** Lockfile names core's lockfile::format_of recognises. */
 const LOCKFILES = new Set(["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "Cargo.lock"]);
 
@@ -82,7 +85,9 @@ class MockDaemon {
   events: Event[];
   /** Items dealt with: the newest entry id each closing covered, and its verb, by "source\0key". */
   closed = new Map<string, { through: number; verb: Verb; subject: string }>();
-  notifications: NotificationSettings = { findings: true, new_connections: false, new_listeners: false, packages: false, denials: false, paused_until: null };
+  notifications: NotificationSettings = { findings: true, minor_findings: false, new_connections: false, new_listeners: false, packages: false, denials: false, paused_until: null };
+  usage: UsageEntry[] = [];
+  usageOn = false;
   subscribers = new Set<(live: Live) => void>();
   hook = false;
   preferences: Preferences = { check_updates: true, watch_downloads: true, watch_projects: true, update_signatures: true };
@@ -225,6 +230,7 @@ class MockDaemon {
       return {
         event,
         decide: this.decide(event, report),
+        important: event.rule !== null && IMPORTANT.has(event.rule),
         report_kind: report?.kind ?? null,
         headline: suggestion?.title ?? (itemized ? null : (top?.summary ?? null)),
         more: suggestion || itemized || !top ? 0 : rated.length - 1,
@@ -255,9 +261,13 @@ class MockDaemon {
     return this.quarantine.some((q) => !q.restored && q.original === path && q.hash === hash);
   }
 
+  usageLog(): Response {
+    return { type: "usage_log", value: { on: this.usageOn, path: "/home/sam/.local/share/bigman/usage.jsonl" } };
+  }
+
   attention(): Attention {
     const open = this.openItems();
-    return { open: open.length, high: open.filter((i) => i.event.severity === "high").length };
+    return { open: open.length, high: open.filter((i) => i.event.severity === "high").length, important: open.filter((i) => i.important).length };
   }
 
   /** The one place items close or reopen, as the daemon's record_closings. */
@@ -858,6 +868,11 @@ class MockDaemon {
       case "events": return { type: "events", value: this.events.filter((e) => e.at >= request.since && (request.until === null || e.at <= request.until) && (request.sources.length === 0 || request.sources.includes(e.source))).slice(-request.limit).reverse() };
       case "attention":
       case "reconcile": return { type: "attention", value: this.attention() };
+      case "set_usage_log": this.usageOn = request.on; return this.usageLog();
+      case "add_usage":
+        if (this.usageOn) this.usage.push(...request.entries);
+        return this.usageLog();
+      case "usage_log": return this.usageLog();
       case "open_items": return { type: "open_items", value: this.openItems() };
       case "decisions": return { type: "decisions", value: this.decisions(request.limit) };
       case "readiness": return { type: "readiness", value: this.readiness() };

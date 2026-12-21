@@ -8,7 +8,7 @@ export interface ShellTab<T extends string> {
   id: T;
   label: string;
   icon: LucideIcon;
-  /** The open-item count shown beside the tab: entries to review. */
+  /** The open-item count shown beside the tab: entries to look at first. */
   badge?: number | undefined;
 }
 
@@ -70,7 +70,7 @@ export function AppShell<T extends string>({ tabs, active, onSelect, statusStrip
                   {tab.badge ? (
                     <span className="rounded-full bg-accent px-1.5 text-small font-semibold text-accent-ink">
                       {tab.badge}
-                      <span className="sr-only"> to review</span>
+                      <span className="sr-only"> to look at first</span>
                     </span>
                   ) : null}
                   <kbd aria-hidden className="font-sans text-small text-rail-ink-muted">

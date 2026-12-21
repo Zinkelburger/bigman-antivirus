@@ -18,3 +18,4 @@ pub mod sources;
 pub mod store;
 #[cfg(test)]
 pub(crate) mod testing;
+pub mod usage;

@@ -33,6 +33,8 @@ import {
   useHealth,
   useNotifications,
   useSetNotifications,
+  useSetUsageLog,
+  useUsageLog,
   useExport,
   useLocked,
   usePolicy,
@@ -92,7 +94,8 @@ const THEMES: readonly { value: ThemeChoice; label: string }[] = [
 ];
 
 const CATEGORIES: readonly { key: keyof Omit<NotificationSettings, "paused_until">; label: string; description: string }[] = [
-  { key: "findings", label: "Findings to review", description: "Anything rated Review or High, from any source." },
+  { key: "findings", label: "Important findings", description: "A malware match, an opened decoy file, a new SSH key that can log in, or a container control port open to the network." },
+  { key: "minor_findings", label: "Other findings", description: "Everything else rated Review or High. These can wait in Activity." },
   { key: "new_connections", label: "New connections", description: "A program going online for the first time, or reaching a new address range." },
   { key: "new_listeners", label: "New listening programs", description: "A program starting to accept connections." },
   { key: "packages", label: "Package changes", description: "Installs, updates and removals." },
@@ -141,6 +144,20 @@ function Notifications({ disabled }: { disabled: boolean }) {
           onChange={(checked) => save.mutate({ ...current, [c.key]: checked })}
         />
       ))}
+      {save.isError && <IncompleteNotice title="The change was not saved" errors={[save.error.message]} />}
+    </div>
+  );
+}
+
+function UsageLogSwitch({ disabled }: { disabled: boolean }) {
+  const log = useUsageLog();
+  const save = useSetUsageLog();
+  if (disabled) return <p className="m-0 text-small text-ink-muted">Shown once background checks are running.</p>;
+  if (log.isPending) return <Skeleton shape="rows" count={1} />;
+  if (log.isError) return <IncompleteNotice title="The usage log setting could not be loaded" errors={[log.error.message]} />;
+  return (
+    <div className="flex flex-col gap-3">
+      <Toggle label="Keep a usage log" description={log.data.path} checked={log.data.on} disabled={save.isPending} onChange={(on) => save.mutate(on)} />
       {save.isError && <IncompleteNotice title="The change was not saved" errors={[save.error.message]} />}
     </div>
   );
@@ -686,6 +703,17 @@ export function SetupPage() {
               </p>
               <div className="max-w-[40rem]">
                 <Notifications disabled={down} />
+              </div>
+            </Setting>
+
+            <Setting title="Usage log">
+              <p className="m-0 max-w-[56ch] text-ink-muted">
+                Keeps a file on this computer of what gets used: views you open, buttons you press, <span className="font-mono text-small">bigman</span>{" "}
+                commands you or an AI agent run, and which findings notified you. Never file names, addresses or what a finding was about. Read it with{" "}
+                <span className="font-mono text-small">bigman usage</span>, or hand it to someone who can suggest improvements.
+              </p>
+              <div className="max-w-[40rem]">
+                <UsageLogSwitch disabled={down} />
               </div>
             </Setting>
 

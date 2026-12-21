@@ -17,6 +17,10 @@ event: Event,
  */
 decide: Verb, 
 /**
+ * One to look at first (`notify::IMPORTANT`); the others can wait.
+ */
+important: boolean, 
+/**
  * The kind of report the entry links to, such as "File scan", so a client
  * can say which view holds the decision.
  */

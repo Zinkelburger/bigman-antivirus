@@ -247,7 +247,7 @@ fn locked_settings_are_refused_whole_unlocked_ones_apply_and_the_users_choice_re
     };
     assert!(ask(&d, Request::SetNotifications { settings: quiet })
         .unwrap_err()
-        .contains("“Notifications for findings to review” is set by your organization"));
+        .contains("“Notifications for findings to look at first” is set by your organization"));
     let more = NotificationSettings {
         new_connections: true,
         ..notifications(&d)

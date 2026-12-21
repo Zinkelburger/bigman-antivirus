@@ -143,7 +143,15 @@ fn a_new_listener_reaches_subscribers_the_timeline_and_the_open_count() {
         Response::Attention(a) => a,
         other => panic!("attention: {other:?}"),
     };
-    assert_eq!(attention(&mut client), Attention { open: 1, high: 1 });
+    assert_eq!(
+        attention(&mut client),
+        Attention {
+            open: 1,
+            high: 1,
+            // The container API, one to look at first.
+            important: 1,
+        }
+    );
     let Response::OpenItems(open) = client.request(Request::OpenItems).unwrap() else {
         panic!("open items")
     };

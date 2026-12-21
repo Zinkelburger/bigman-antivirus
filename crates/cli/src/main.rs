@@ -6,9 +6,9 @@ use bigman_core::{
     },
     ipc::{self, client::Client},
     model::{self, Report},
-    platform, runner, store,
+    platform, runner, store, usage,
 };
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use std::{
     io::{IsTerminal, Read, Write},
     path::{Path, PathBuf},
@@ -288,6 +288,20 @@ enum Commands {
         /// dnf, apt or pacman.
         #[arg(long)]
         manager: Option<String>,
+    },
+    /// What gets used: views and buttons in the app, commands you and AI agents
+    /// ran, and which findings interrupted. Kept only on this computer, and only
+    /// after --on. With --json, a summary to hand to a model.
+    Usage {
+        /// Start keeping the log.
+        #[arg(long, conflicts_with = "off")]
+        on: bool,
+        /// Stop adding to it. What is there stays until you delete the file.
+        #[arg(long)]
+        off: bool,
+        /// How many days back to add up.
+        #[arg(long, default_value_t = 30)]
+        days: u64,
     },
     /// Query the bigmand collector daemon.
     Daemon {
@@ -569,9 +583,112 @@ fn apply_as_previewed(
     }
 }
 
+/// The command as typed, without its arguments: "harden", "canary list".
+fn command_name(matches: &clap::ArgMatches) -> String {
+    let mut names = vec![];
+    let mut at = matches;
+    while let Some((name, inner)) = at.subcommand() {
+        names.push(name);
+        at = inner;
+    }
+    names.join(" ")
+}
+
+/// Enters a command someone ran in the usage log, if it is kept: its name and
+/// whether an AI agent ran it, never its arguments. Commands that programs run
+/// (the browser, timers, services) are left out.
+fn note_command(store: &Store, command: &Option<Commands>, name: String) {
+    if name.is_empty()
+        || matches!(
+            command,
+            Some(
+                Commands::NativeHost
+                    | Commands::Watch
+                    | Commands::Usage { .. }
+                    | Commands::Update { scheduled: true }
+            )
+        )
+    {
+        return;
+    }
+    let by = usage::agent(|v| std::env::var(v).ok()).unwrap_or("you");
+    // The log is a convenience: failing to write it never fails the command.
+    let _ = usage::add(
+        store,
+        &[usage::UsageEntry {
+            at: model::now(),
+            by: by.into(),
+            kind: usage::UsageKind::Command,
+            name,
+        }],
+    );
+}
+
+fn usage_report(store: &Store, on: bool, off: bool, days: u64, json: bool) -> Result<()> {
+    let log = if on || off {
+        usage::turn(store, on)?
+    } else {
+        usage::log(store)
+    };
+    let since = model::now().saturating_sub(days.saturating_mul(86_400));
+    let s = usage::summarize(&usage::read(store, since)?, since);
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(
+                &serde_json::json!({ "log": log, "days": days, "summary": s })
+            )?
+        );
+        return Ok(());
+    }
+    println!(
+        "Usage log: {} ({})",
+        if log.on {
+            "on"
+        } else {
+            "off; start it with bigman usage --on"
+        },
+        log.path.display()
+    );
+    if s.entries == 0 {
+        println!("Nothing in the last {days} days.");
+        return Ok(());
+    }
+    let counted = |title: &str, counts: &std::collections::BTreeMap<String, u32>| {
+        let mut rows: Vec<_> = counts.iter().collect();
+        rows.sort_by_key(|(name, n)| (std::cmp::Reverse(**n), (*name).clone()));
+        if !rows.is_empty() {
+            println!("\n{title}");
+        }
+        for (name, n) in rows.into_iter().take(15) {
+            println!("  {n:>5}  {name}");
+        }
+    };
+    println!(
+        "\nLast {days} days: the window was opened {} times, {} of them for under a minute.",
+        s.visits.len(),
+        s.short_visits
+    );
+    let mut views: Vec<_> = s.views.iter().collect();
+    views.sort_by_key(|(_, v)| std::cmp::Reverse(v.seconds));
+    if !views.is_empty() {
+        println!("\nViews (minutes in front, times opened)");
+    }
+    for (name, v) in views {
+        println!("  {:>5}  {:>4}  {name}", v.seconds.div_ceil(60), v.times);
+    }
+    counted("Pressed", &s.presses);
+    counted("Notifications shown, by rule", &s.notifications);
+    for (who, commands) in &s.commands {
+        counted(&format!("Commands run by {who}"), commands);
+    }
+    Ok(())
+}
+
 fn run() -> Result<()> {
     // A browser starting the native host passes its own arguments, not a CLI subcommand.
     let native = setup::started_as_native_host(&std::env::args().skip(1).collect::<Vec<_>>());
+    let mut name = String::new();
     let cli = if native {
         Cli {
             state: None,
@@ -579,7 +696,9 @@ fn run() -> Result<()> {
             command: Some(Commands::NativeHost),
         }
     } else {
-        Cli::parse()
+        let matches = Cli::command().get_matches();
+        name = command_name(&matches);
+        Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit())
     };
     // The package manager runs the receipt hook as root, often with no HOME
     // (systemd timers) or with your HOME (sudo -E). It needs no store, and an
@@ -593,12 +712,17 @@ fn run() -> Result<()> {
         std::process::exit(receipt_hook(stage.as_deref(), *preview, manager.as_deref()));
     }
     let store = Store::open(cli.state)?;
+    note_command(&store, &cli.command, name);
     let stop = runner::cancel();
     let signal = stop.clone();
     ctrlc::set_handler(move || {
         signal.store(true, Ordering::Relaxed);
     })?;
     let report = match cli.command {
+        Some(Commands::Usage { on, off, days }) => {
+            usage_report(&store, on, off, days, cli.json)?;
+            None
+        }
         Some(Commands::Gui) => {
             open_app()?;
             None

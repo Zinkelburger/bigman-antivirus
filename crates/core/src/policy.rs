@@ -76,7 +76,12 @@ const SETTINGS: &[(&str, Want, &str)] = &[
     (
         "notifications.findings",
         Want::Bool,
-        "Notifications for findings to review",
+        "Notifications for findings to look at first",
+    ),
+    (
+        "notifications.minor_findings",
+        Want::Bool,
+        "Notifications for findings that can wait",
     ),
     (
         "notifications.new_connections",

@@ -234,11 +234,7 @@ fn observation(at: u64, dir: &Path, result: anyhow::Result<crate::model::Report>
             at,
             source: SourceId::Project,
             key,
-            rule: r
-                .findings
-                .iter()
-                .max_by_key(|f| f.severity)
-                .map(|f| f.rule.clone()),
+            rule: crate::notify::lead(&r.findings).map(|f| f.rule.clone()),
             severity: r
                 .findings
                 .iter()

@@ -3,7 +3,7 @@ use super::*;
 use crate::runner::{self, Cancel};
 use anyhow::{Context, Result};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
     os::unix::fs::MetadataExt,
@@ -120,7 +120,7 @@ pub fn own_uid() -> u32 {
 /// descriptors. Other users' sockets are listed without a process (rootless).
 pub struct ProcSockets;
 
-pub(super) fn own_socket_owners() -> HashMap<u64, ProcessInfo> {
+fn own_socket_owners() -> HashMap<u64, ProcessInfo> {
     let uid = unsafe { libc::getuid() };
     let mut owners = HashMap::new();
     let Ok(procs) = fs::read_dir("/proc") else {
@@ -164,10 +164,48 @@ pub(super) fn own_socket_owners() -> HashMap<u64, ProcessInfo> {
     owners
 }
 
+/// The last walk over your processes' file descriptors, shared by everything
+/// that names a socket's program. Each walk reads every descriptor of every
+/// process you run, so it is done again only when there is a socket it has not
+/// seen, and once a minute in case a socket was handed to another program.
+struct Walk {
+    at: std::time::Instant,
+    owners: std::sync::Arc<HashMap<u64, ProcessInfo>>,
+    /// Your sockets no process was found for, so they are not looked for again
+    /// on every call.
+    unexplained: HashSet<u64>,
+}
+
+const WALK_AGAIN: std::time::Duration = std::time::Duration::from_secs(60);
+
+static WALK: std::sync::Mutex<Option<Walk>> = std::sync::Mutex::new(None);
+
+/// Which of your programs holds each of `mine` (the inodes of sockets your
+/// account owns), as far as /proc shows.
+pub(super) fn socket_owners(mine: &HashSet<u64>) -> std::sync::Arc<HashMap<u64, ProcessInfo>> {
+    let mut last = WALK.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(walk) = last.as_mut() {
+        let known = |i: &u64| walk.owners.contains_key(i) || walk.unexplained.contains(i);
+        if walk.at.elapsed() < WALK_AGAIN && mine.iter().all(known) {
+            return walk.owners.clone();
+        }
+    }
+    let owners = std::sync::Arc::new(own_socket_owners());
+    *last = Some(Walk {
+        at: std::time::Instant::now(),
+        unexplained: mine
+            .iter()
+            .filter(|i| !owners.contains_key(i))
+            .copied()
+            .collect(),
+        owners: owners.clone(),
+    });
+    owners
+}
+
 impl ProcessSockets for ProcSockets {
     fn sockets(&self) -> Result<Vec<Socket>> {
-        let owners = own_socket_owners();
-        let mut out = vec![];
+        let mut found = vec![];
         for (file, protocol) in [
             ("tcp", Protocol::Tcp),
             ("tcp6", Protocol::Tcp),
@@ -177,12 +215,22 @@ impl ProcessSockets for ProcSockets {
             let Ok(text) = fs::read_to_string(format!("/proc/net/{file}")) else {
                 continue;
             };
-            for (mut socket, inode) in parse_proc_net(&text, protocol) {
-                socket.process = owners.get(&inode).cloned();
-                out.push(socket);
-            }
+            found.extend(parse_proc_net(&text, protocol));
         }
-        Ok(out)
+        let uid = own_uid();
+        let mine: HashSet<u64> = found
+            .iter()
+            .filter(|(s, inode)| s.uid == uid && *inode != 0)
+            .map(|(_, inode)| *inode)
+            .collect();
+        let owners = socket_owners(&mine);
+        Ok(found
+            .into_iter()
+            .map(|(mut socket, inode)| {
+                socket.process = owners.get(&inode).cloned();
+                socket
+            })
+            .collect())
     }
 }
 

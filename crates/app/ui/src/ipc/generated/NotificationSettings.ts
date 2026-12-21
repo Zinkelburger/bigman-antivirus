@@ -2,9 +2,13 @@
 
 export type NotificationSettings = { 
 /**
- * Anything rated Review or High, from any source.
+ * The findings to look at first (`IMPORTANT`).
  */
 findings: boolean, 
+/**
+ * Everything else rated Review or High, from any source.
+ */
+minor_findings: boolean, 
 /**
  * A program on the network for the first time, or reaching somewhere new.
  */

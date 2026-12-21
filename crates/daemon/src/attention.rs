@@ -505,6 +505,7 @@ pub fn open_items(daemon: &Daemon) -> anyhow::Result<Vec<OpenItem>> {
         };
         out.push(OpenItem {
             report_kind: report.map(|r| r.kind.clone()),
+            important: bigman_core::notify::important(event.rule.as_deref()),
             event,
             decide,
             headline,

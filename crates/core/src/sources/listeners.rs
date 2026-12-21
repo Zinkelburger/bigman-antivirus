@@ -60,7 +60,7 @@ impl Source for Listeners {
             }
             let mut r = Report::new("Listener", &key);
             listener_findings(&mut r, s);
-            let worst = r.findings.iter().max_by_key(|f| f.severity);
+            let worst = crate::notify::lead(&r.findings);
             observations.push(Observation {
                 at: ctx.now,
                 source: SourceId::Listener,

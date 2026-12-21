@@ -1,7 +1,9 @@
 use crate::{
     model::{now, Report, Severity},
+    notify::NotificationSettings,
     runner::{self, Cancel},
     store::{read_file, Store, MAX_INPUT},
+    usage::{UsageEntry, UsageKind},
 };
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -255,6 +257,38 @@ pub fn self_test(store: &Store, id: &str) -> Result<()> {
     let _ = read_file(&c.path, MAX_INPUT)?;
     Ok(())
 }
+/// A pop-up from the monitor itself, which does not wait for bigmand to gather
+/// entries, under the same choice as every other notification: none while they
+/// are paused, and only findings to look at first unless you asked for the rest.
+fn alert(store: &Store, rule: &str, summary: &str, body: &str) {
+    // Settings that cannot be read are the defaults: a touched decoy is shown.
+    let settings = store
+        .path("bigman.db")
+        .ok()
+        .filter(|p| p.exists())
+        .and_then(|p| crate::store::db::Db::open(&p).ok())
+        .map(|db| NotificationSettings::load(&db))
+        .unwrap_or_default();
+    let wanted = if crate::notify::important(Some(rule)) {
+        settings.findings
+    } else {
+        settings.minor_findings
+    };
+    if !wanted || settings.paused(now()) {
+        return;
+    }
+    notify(summary, body);
+    let _ = crate::usage::add(
+        store,
+        &[UsageEntry {
+            at: now(),
+            by: "bigman".into(),
+            kind: UsageKind::Notification,
+            name: rule.into(),
+        }],
+    );
+}
+
 pub fn notify(summary: &str, body: &str) {
     // Tests run the real monitor loop; under test only a stand-in notify-send
     // runs (crate::acting), never one that posts to the desktop of whoever is
@@ -856,7 +890,9 @@ fn monitor(
                         "Kernel event queue overflowed. Some access events were lost.".into(),
                     );
                     store.save(&r)?;
-                    notify(
+                    alert(
+                        store,
+                        "monitor.stopped",
                         "Bigman monitoring incomplete",
                         "Kernel event queue overflowed",
                     );
@@ -939,7 +975,9 @@ fn monitor(
                 );
                 store.save(&r)?;
                 disarm(store, &c.id)?;
-                notify(
+                alert(
+                    store,
+                    "canary.event",
                     "Bigman canary removed",
                     &format!(
                         "{} is gone, so Bigman stopped watching it",
@@ -990,7 +1028,12 @@ fn persistence_check(store: &Store, stop: &Cancel) -> Result<()> {
             store.save(&r)?;
         }
         if r.findings.iter().any(|f| f.severity != Severity::Info) || !r.errors.is_empty() {
-            notify("Bigman system changes", r.status());
+            alert(
+                store,
+                "persistence.change",
+                "Bigman system changes",
+                r.status(),
+            );
         }
         store.write("last-change-fingerprint.json", &fingerprint)?;
     }
@@ -1105,7 +1148,7 @@ fn triggered(
             });
         });
     }
-    notify("Bigman canary triggered", &summary);
+    alert(store, "canary.event", "Bigman canary triggered", &summary);
     Ok(())
 }
 #[cfg(test)]

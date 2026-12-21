@@ -234,11 +234,7 @@ pub fn observation(
             at,
             source: SourceId::Download,
             key,
-            rule: r
-                .findings
-                .iter()
-                .max_by_key(|f| f.severity)
-                .map(|f| f.rule.clone()),
+            rule: crate::notify::lead(&r.findings).map(|f| f.rule.clone()),
             severity: r
                 .findings
                 .iter()

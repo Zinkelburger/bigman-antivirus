@@ -5,8 +5,8 @@ use super::{Event, SourceId};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-/// How many items are open, for the tray, the rail badge, the Overview result
-/// line and the notification title. Every one of them reads this and nothing else.
+/// How many items are open. The tray, the rail badge and the top of Overview
+/// show `important`; Overview's full list and Activity show `open`.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default, TS)]
 #[ts(export)]
 pub struct Attention {
@@ -14,6 +14,9 @@ pub struct Attention {
     pub open: u32,
     /// How many of the open items are rated High.
     pub high: u32,
+    /// How many of the open items are ones to look at first
+    /// (`notify::IMPORTANT`), the ones that notify by default. The rest can wait.
+    pub important: u32,
 }
 
 /// The decision that closes or reopens an item. Most are the verb the view
@@ -133,6 +136,8 @@ pub struct OpenItem {
     /// The verb that closes it where it is decided. `looked` when the thing has
     /// no verb of its own, or its verb no longer applies (the row is gone).
     pub decide: Verb,
+    /// One to look at first (`notify::IMPORTANT`); the others can wait.
+    pub important: bool,
     /// The kind of report the entry links to, such as "File scan", so a client
     /// can say which view holds the decision.
     pub report_kind: Option<String>,

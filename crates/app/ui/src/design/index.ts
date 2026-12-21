@@ -89,6 +89,7 @@ export { TransactionPreviewHost, usePreviews, WaitingIndicator } from "./transac
 export { FlaggedFiles, heldIn } from "./report-actions";
 export { hardeningSummary, type HardeningSummary } from "./hardening";
 export { LastResult } from "./last-result";
+export { NotificationControl, notificationLevel, type NotificationLevel } from "./notifications";
 export { SourceGapLine, SourceRemedy } from "./source-gap";
 export {
   readinessItems,

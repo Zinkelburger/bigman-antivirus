@@ -22,6 +22,7 @@ use bigman_core::{
     runner::Cancel,
     sources::{network_snapshot, Preferences},
     store::{db::EventQuery, Store},
+    usage,
 };
 use std::sync::Mutex;
 use timeline::Timeline;
@@ -166,6 +167,7 @@ fn policy_widened_export(
     let notice = Notice {
         title: title.into(),
         body: format!("{summary}. Activity has the details."),
+        rules: vec![],
     };
     Some((entry, notice))
 }
@@ -642,6 +644,12 @@ impl Daemon {
                         Setting::Notifications(n) => Response::Notifications(n),
                         _ => unreachable!("a change answers with its own kind"),
                     }
+                }
+                Request::UsageLog => Response::UsageLog(usage::log(store)),
+                Request::SetUsageLog { on } => Response::UsageLog(usage::turn(store, on)?),
+                Request::AddUsage { entries } => {
+                    usage::add(store, &entries)?;
+                    Response::UsageLog(usage::log(store))
                 }
                 Request::Policy => Response::Policy(Box::new(self.policy_status())),
                 Request::Export => {

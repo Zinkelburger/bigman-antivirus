@@ -6,7 +6,7 @@ import { OverviewPage } from "./OverviewPage";
 
 describe("Overview's Hardening tile", () => {
   it("shows on Overview as a tile that opens Protect > Hardening", async () => {
-    useShell.setState({ tab: "overview" });
+    useShell.setState({ tab: "overview", overviewMore: true });
     useShell.setState({ protectView: "running" });
     const { user } = renderWithDaemon(<OverviewPage />);
     // The tile counts the way the view does: three to review, two optional.
@@ -18,13 +18,13 @@ describe("Overview's Hardening tile", () => {
   });
 
   it("shows incomplete coverage on the Overview tile", async () => {
-    useShell.setState({ tab: "overview" });
+    useShell.setState({ tab: "overview", overviewMore: true });
     renderWithDaemon(<OverviewPage />, "incomplete");
     const tile = await screen.findByRole("button", { name: /Hardening/ });
     await waitFor(() => expect(tile).toHaveTextContent("1 setting not checked"));
   });
   it("moves focus to the new page's heading when a tile switches tabs", async () => {
-    useShell.setState({ tab: "overview" });
+    useShell.setState({ tab: "overview", overviewMore: true });
     const { user } = renderWithDaemon(
       <>
         <main>

@@ -151,7 +151,7 @@ impl Source for Packages {
                 .join("\n");
             let worst = receipt
                 .as_ref()
-                .and_then(|r| r.findings.iter().max_by_key(|f| f.severity));
+                .and_then(|r| crate::notify::lead(&r.findings));
             if let Some(r) = &receipt {
                 self.pending
                     .push((r.id.clone(), t.at.min(ctx.now), ctx.now + AFTER_SECS));

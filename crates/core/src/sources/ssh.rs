@@ -19,7 +19,7 @@ use std::{
 
 /// The finding a check wrote into a scratch report, as a timeline observation.
 fn observe(r: &Report, now: u64, key: String) -> Option<Observation> {
-    let f = r.findings.iter().max_by_key(|f| f.severity)?;
+    let f = crate::notify::lead(&r.findings)?;
     Some(Observation {
         at: now,
         source: SourceId::Ssh,
@@ -226,7 +226,8 @@ impl Source for Tunnels {
         "ssh_tunnels"
     }
     fn interval(&self) -> Duration {
-        Duration::from_secs(3)
+        // Reads every process you run. A tunnel worth telling you about stays up.
+        Duration::from_secs(10)
     }
     fn collect(&mut self, ctx: &Ctx) -> Result<Collected, Gap> {
         let procs = self

@@ -6,6 +6,7 @@ import type { NotificationSettings } from "./generated/NotificationSettings";
 import type { Preferences } from "./generated/Preferences";
 import type { Request } from "./generated/Request";
 import type { SourceId } from "./generated/SourceId";
+import type { UsageEntry } from "./generated/UsageEntry";
 import { call, DisconnectedError, transport } from "./transport";
 
 // While the daemon is unreachable, poll every few seconds so views recover quickly.
@@ -352,6 +353,22 @@ export function useSetNotifications() {
     onSuccess: (settings) => client.setQueryData(["notifications"], settings),
   });
 }
+
+/** Whether the usage log is kept, and the file it is in. */
+export function useUsageLog() {
+  return useQuery({ queryKey: ["usage-log"], queryFn: () => call({ type: "usage_log" }, "usage_log") });
+}
+
+export function useSetUsageLog() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (on: boolean) => call({ type: "set_usage_log", on }, "usage_log"),
+    onSuccess: (log) => client.setQueryData(["usage-log"], log),
+  });
+}
+
+/** Adds to the usage log; bigmand ignores it while the log is off. */
+export const addUsage = (entries: UsageEntry[]) => call({ type: "add_usage", entries }, "usage_log");
 
 /** What Bigman sends to a log collector, and how each sink is doing. Changes go through `Action` "export". */
 export function useExport() {

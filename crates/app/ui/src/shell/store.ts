@@ -43,10 +43,15 @@ interface ShellStore {
   /** Setup, at one of its views: the readiness checklist unless another is named. */
   openSetup: (view?: SetupView) => void;
   takeProtectDetail: () => void;
+  /** Overview shows everything under its lead: checks, all entries, recent activity. Remembered between launches. */
+  overviewMore: boolean;
+  setOverviewMore: (more: boolean) => void;
   setTab: (tab: TabId) => void;
   setOpenOnly: (on: boolean) => void;
   setRange: (range: Range) => void;
 }
+
+const MORE = "bigman.overview-more";
 
 export const useShell = create<ShellStore>((set) => ({
   tab: "overview",
@@ -76,6 +81,11 @@ export const useShell = create<ShellStore>((set) => ({
   },
   // Asking for the entries to review means the entries list, whichever was open.
   setOpenOnly: (openOnly) => set(openOnly ? { openOnly, activityView: "entries" } : { openOnly }),
+  overviewMore: localStorage.getItem(MORE) === "1",
+  setOverviewMore: (overviewMore) => {
+    localStorage.setItem(MORE, overviewMore ? "1" : "0");
+    set({ overviewMore });
+  },
   setTab: (tab) => {
     // A drill-down belongs to the tab that opened it.
     useDrilldown.getState().close();

@@ -15,6 +15,7 @@ use bigman_core::{
     runner::Cancel,
     sources::{label, Ctx, Preferences, Source, SourceStatus},
     store::{db::Db, Store},
+    usage::{self, UsageEntry, UsageKind},
 };
 use std::{
     collections::{BTreeMap, HashMap},
@@ -247,11 +248,17 @@ impl Timeline {
         std::mem::take(&mut *self.flips.lock().unwrap())
     }
 
-    /// The notification due now, if any: its title is the open count, and an
-    /// entry whose item was dealt with while it waited is left out.
+    /// The notification due now, if any: its title counts the open items these
+    /// settings notify about, and an entry whose item was dealt with while it waited is left out.
     pub fn due_notice(&self, now: u64) -> Option<bigman_core::notify::Notice> {
         let settings = self.notifications();
-        let open = self.db.attention().map(|a| a.open).unwrap_or(0);
+        let open = self.db.attention().map_or(0, |a| {
+            if settings.minor_findings {
+                a.open
+            } else {
+                a.important
+            }
+        });
         self.batch.lock().unwrap().due(&settings, now, open, |e| {
             self.db.is_open(e.source, &e.key).unwrap_or(true)
         })
@@ -461,11 +468,29 @@ pub fn start(
         let mut last_downsample = 0;
         loop {
             let now = now();
-            if let Some(n) = daemon.timeline.due_notice(now) {
+            for n in [
+                daemon.timeline.due_notice(now),
+                daemon.timeline.take_notice(now),
+            ]
+            .into_iter()
+            .flatten()
+            {
                 notifier.notify(&n.title, &n.body);
-            }
-            if let Some(n) = daemon.timeline.take_notice(now) {
-                notifier.notify(&n.title, &n.body);
+                let shown = if n.rules.is_empty() {
+                    vec![n.title]
+                } else {
+                    n.rules
+                };
+                let entries: Vec<UsageEntry> = shown
+                    .into_iter()
+                    .map(|name| UsageEntry {
+                        at: now,
+                        by: "bigman".into(),
+                        kind: UsageKind::Notification,
+                        name,
+                    })
+                    .collect();
+                let _ = usage::add(&daemon.store, &entries);
             }
             if now >= last_downsample + 3600 {
                 if let Err(e) = daemon.timeline.db.downsample(now) {

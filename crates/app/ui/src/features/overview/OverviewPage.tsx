@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { CircleSlash } from "lucide-react";
+import { ChevronDown, ChevronRight, ChevronUp, CircleSlash } from "lucide-react";
 import {
   ActionButton,
   EventPanel,
@@ -13,6 +13,7 @@ import {
   itemContext,
   itemSentence,
   maxSeverity,
+  NotificationControl,
   nowSeconds,
   PageHeader,
   plural,
@@ -25,6 +26,7 @@ import {
   reportStatus,
   Select,
   SEVERITY_RANK,
+  SeverityBadge,
   SKIP_REASON,
   Skeleton,
   StatusLine,
@@ -60,6 +62,9 @@ const RANGES = [
 ] as const satisfies readonly { value: Range; label: string }[];
 const RANGE_SECONDS: Partial<Record<Range, number>> = { "24h": 86_400, "7d": 7 * 86_400 };
 
+/** Entries the page leads with; the ones after them are under Show more. */
+const FIRST_SHOWN = 3;
+
 /** Entries to review the list shows before the row that opens the rest; one more is shown rather than hidden. */
 const PINNED_SHOWN = 7;
 
@@ -76,26 +81,39 @@ function pinnedEntry(item: OpenItem): TimelineEntry {
   return { ...(entry as TimelineEntry), id: itemKey(item), summary: itemSentence(item), detail: itemContext(item), open: true };
 }
 
+/** "15 entries, 6 rated High": every open entry, so what waits is never understated. */
+function countLine(items: OpenItem[]): string {
+  const high = items.filter((i) => i.event.severity === "high").length;
+  const rated = high === 0 ? "" : `, ${high === items.length ? (high === 1 ? "rated" : "all rated") : `${String(high)} rated`} High`;
+  return `${plural(items.length, "entry")}${rated}`;
+}
+
 /**
- * The one sentence the eye lands on: how many entries wait for you, an
- * incomplete last scan, or the calm status line. The entries themselves lead
- * the life list below. The count is the open items: the number on the rail,
- * the tray and in notifications.
+ * The one sentence the eye lands on: how many entries to look at first (the
+ * number on the rail and in the tray), and under it how many more can wait.
+ * With none open, the calm status line. An incomplete last scan is always said.
  */
-function ResultLine({ items, status, now }: { items: OpenItem[]; status: ProtectionStatus; now: number }) {
+function Lead({ first, waiting, status, now }: { first: OpenItem[]; waiting: OpenItem[]; status: ProtectionStatus; now: number }) {
   const scan = status.last_scan;
   const incomplete = scan && reportStatus(scan) === "Incomplete" ? scan : null;
-  const high = items.filter((i) => i.event.severity === "high").length;
+  const open = first.length + waiting.length;
   return (
     <>
-      {items.length > 0 && (
-        <h2 className="m-0 text-body font-semibold text-ink">
-          Findings to review: {plural(items.length, "entry")}
-          {high > 0 && `, ${high === items.length ? (high === 1 ? "rated" : "all rated") : `${String(high)} rated`} High`}.
-        </h2>
+      {open > 0 && (
+        <div className="flex flex-col gap-0.5">
+          <h2 className="m-0 text-title font-semibold text-ink">
+            {first.length > 0 ? `${first.length === 1 ? "1 thing" : `${String(first.length)} things`} to look at first` : "Nothing to look at first"}
+          </h2>
+          {(waiting.length > 0 || first.length > FIRST_SHOWN) && (
+            <p className="m-0 text-body text-ink-muted">
+              {first.length > FIRST_SHOWN && `The newest ${String(FIRST_SHOWN)} are here; all of them are under Show more. `}
+              {waiting.length > 0 && (first.length > 0 ? `${countLine(waiting)}, can wait.` : `${countLine(waiting)}, can wait until you have time.`)}
+            </p>
+          )}
+        </div>
       )}
       {incomplete &&
-        (items.length > 0 ? (
+        (open > 0 ? (
           // With entries waiting, they are what the eye lands on: the gap is one line under them, reasons included.
           <IncompleteScanLine scan={incomplete} />
         ) : (
@@ -105,7 +123,7 @@ function ResultLine({ items, status, now }: { items: OpenItem[]; status: Protect
             errors={incomplete.errors}
           />
         ))}
-      {items.length === 0 && !incomplete && scan && (
+      {open === 0 && !incomplete && scan && (
         <StatusLine ranAt={scan.created} signaturesUpdated={status.signatures?.updated} now={now} />
       )}
     </>
@@ -132,6 +150,32 @@ function IncompleteScanLine({ scan }: { scan: Report }) {
         Details
       </ActionButton>
     </div>
+  );
+}
+
+/** The entries to look at first, each one press from its evidence and its decision. */
+function FirstThings({ items, onOpen }: { items: OpenItem[]; onOpen: (item: OpenItem) => void }) {
+  if (items.length === 0) return null;
+  return (
+    <ul data-usage-list="Look at first" aria-label="Look at first" className="m-0 flex list-none flex-col gap-2 p-0">
+      {items.map((item) => (
+        <li key={itemKey(item)}>
+          <button
+            type="button"
+            aria-haspopup="dialog"
+            onClick={() => onOpen(item)}
+            className="flex w-full cursor-pointer items-center gap-4 rounded-panel border border-rule-strong bg-surface px-4 py-3 text-left transition-colors hover:bg-ground"
+          >
+            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <span className="text-body font-semibold break-words text-ink">{itemSentence(item)}</span>
+              <span className="text-small break-words text-ink-muted">{itemContext(item)}</span>
+            </span>
+            <SeverityBadge severity={item.event.severity} />
+            <ChevronRight aria-hidden size={16} className="shrink-0 text-ink-muted" />
+          </button>
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -174,78 +218,34 @@ function updatesTile(r: Report | undefined, now: number) {
 }
 
 /**
- * What is left to set up, while nothing waits for review: counted as Setup, the
- * tile and the status strip count it, and split by who finishes each item.
- * Numbered steps for the person come first; then what Bigman finishes on its
- * own and, on a managed laptop, what is left to whoever looks after the
- * computer. With entries to review on the page the Readiness tile says this.
+ * The next thing to set up, while nothing waits for review: one step, not the
+ * whole list, which is in Setup. On a managed laptop only the steps that are
+ * the person's own count; the rest is for whoever looks after the computer.
  */
-function GettingStarted({ onOpenSetup }: { onOpenSetup: () => void }) {
+function NextStep({ onOpenSetup }: { onOpenSetup: () => void }) {
   const readiness = useReadiness().data;
   const policy = usePolicy().data;
   const openProtect = useShell((s) => s.openProtect);
   if (!readiness) return null;
-  const left = readinessItems(readiness).filter((i) => i.required && !i.done);
-  if (left.length === 0) return null;
   const managed = policy?.managed ?? false;
   // Installing tools and joining groups are an organization's on a managed laptop;
   // only the person at the keyboard can say they recognise their startup files.
-  const theirs = (i: (typeof left)[number]) => i.step && (!managed || i.id === "baseline");
-  const steps = left.filter(theirs);
-  const forOrg = left.filter((i) => i.step && !theirs(i));
-  const itself = left.filter((i) => !i.step);
-  const locked = Object.keys(policy?.locks ?? {}).filter((k) => k.startsWith("checks."));
-  const title = `${left.length === 1 ? "One thing" : `${String(left.length)} things`} left to set up`;
-  const parts = [
-    steps.length ? `${steps.length === 1 ? "one is" : `${String(steps.length)} are`} for you` : null,
-    itself.length ? `${itself.length === 1 ? "one" : String(itself.length)} Bigman finishes on its own` : null,
-    forOrg.length ? `${forOrg.length === 1 ? "one is" : `${String(forOrg.length)} are`} for whoever looks after this computer` : null,
-  ].filter((x): x is string => x !== null);
+  const [step, ...later] = readinessItems(readiness).filter((i) => i.required && !i.done && i.step && (!managed || i.id === "baseline"));
+  if (!step) return null;
   return (
-    <section aria-labelledby="getting-started" className="flex flex-col gap-4 rounded-panel border border-rule bg-surface p-4">
-      <div className="flex flex-col gap-1">
-        <h2 id="getting-started" className="m-0 text-body font-semibold text-ink">
-          {title}
+    <section aria-labelledby="next-step" className="flex flex-col gap-3 rounded-panel border border-rule bg-surface p-4">
+      <div className="flex flex-col gap-0.5">
+        <p className="m-0 text-small font-semibold text-ink-muted">Next to set up</p>
+        <h2 id="next-step" className="m-0 text-body font-semibold text-ink">
+          {step.todo}
         </h2>
-        {parts.length > 0 && <p className="m-0 max-w-[56ch] text-ink-muted">Of these, {parts.join(", ")}. Bigman already checks what it can.</p>}
       </div>
-      {steps.length > 0 && (
-        <ol className="m-0 flex list-none flex-col gap-4 p-0">
-          {steps.map((step, i) => (
-            <li key={step.id} className="grid grid-cols-[1.75rem_minmax(0,1fr)] gap-x-2">
-              <span aria-hidden className="mt-0.5 flex size-6 items-center justify-center rounded-full border border-rule-strong text-small font-semibold text-ink">
-                {i + 1}
-              </span>
-              <div className="flex min-w-0 flex-col gap-2">
-                <h3 className="m-0 text-body font-semibold text-ink">
-                  <span className="sr-only">Step {i + 1}: </span>
-                  {step.todo}
-                </h3>
-                <ReadyDetail item={step} readiness={readiness} brief go={{ openProtect: (view) => openProtect(view) }} />
-              </div>
-            </li>
-          ))}
-        </ol>
-      )}
-      {[...itself, ...forOrg].length > 0 && (
-        <ul className="m-0 flex list-none flex-col gap-1 p-0 text-small text-ink-muted">
-          {itself.map((i) => (
-            <li key={i.id}>{i.pending}. Bigman finishes this on its own.</li>
-          ))}
-          {forOrg.map((i) => (
-            <li key={i.id}>{i.pending}. That is for whoever looks after this computer; Setup has the details.</li>
-          ))}
-        </ul>
-      )}
-      <p className="m-0 max-w-[56ch] text-small text-ink-muted">
-        While it runs, Bigman checks new downloads and project folders, compares your startup files, and downloads security data and malware
-        signatures once a day, all on its own.{" "}
-        {managed
-          ? `Your organization manages it on this computer${locked.length ? " and set which of these run" : ""}; Setup says what it set and what it receives.`
-          : "Setup turns any of these off."}
-      </p>
-      <div>
-        <ActionButton variant="quiet" onClick={onOpenSetup}>
+      <ReadyDetail item={step} readiness={readiness} brief go={{ openProtect: (view) => openProtect(view) }} />
+      <div className="flex flex-wrap items-center gap-x-2 text-small text-ink-muted">
+        <span>
+          {later.length === 0 ? "That is the last one." : `${later.length === 1 ? "1 more" : `${String(later.length)} more`} after this.`} Bigman already checks what it can.
+        </span>
+        <ActionButton variant="quiet" className="h-6 px-1.5 text-small" onClick={onOpenSetup}>
           Open Setup
         </ActionButton>
       </div>
@@ -278,7 +278,7 @@ export function OverviewPage() {
   const open = useDrilldown((s) => s.open);
   const close = useDrilldown((s) => s.close);
   const client = useQueryClient();
-  const { range, setRange, openProtect, openSetup, setTab, setOpenOnly } = useShell();
+  const { range, setRange, openProtect, openSetup, setTab, setOpenOnly, overviewMore, setOverviewMore } = useShell();
   const now = nowSeconds();
 
   const overviewRange: Range = range === "7d" ? "7d" : "24h";
@@ -301,6 +301,8 @@ export function OverviewPage() {
   const inRange = (events.data ?? []).filter((e) => e.at >= since);
   const byId = new Map(inRange.map((e) => [String(e.id), e]));
   const toReview = ranked(openItems.data ?? []);
+  const first = toReview.filter((i) => i.important);
+  const waiting = toReview.filter((i) => !i.important);
   const openKeys = new Set(toReview.map(itemKey));
   // Entries to review lead the list whatever their age; the dated groups hold
   // everything else in the range. The store's counts carry repeats from before
@@ -355,11 +357,9 @@ export function OverviewPage() {
 
   return (
     <>
-      <PageHeader
-        title="Overview"
-        controls={<Select label="Time range" hideLabel value={overviewRange} options={RANGES} onChange={setRange} />}
-      />
+      <PageHeader title="Overview" />
       <div className="flex flex-col gap-5 px-6 py-5">
+        {!disconnected && <NotificationControl />}
         {disconnected && (
           <IncompleteNotice
             kind="disconnected"
@@ -375,13 +375,28 @@ export function OverviewPage() {
         {status.isError && !disconnected && (
           <IncompleteNotice title="Bigman could not report its status" errors={[status.error.message]} />
         )}
-        {data && openItems.data && <ResultLine items={openItems.data} status={data} now={now} />}
-        {/* With entries to review, the Readiness tile says what is left to set up. */}
-        {!disconnected && openItems.data?.length === 0 && <GettingStarted onOpenSetup={openSetup} />}
+        {data && openItems.data && <Lead first={first} waiting={waiting} status={data} now={now} />}
+        {!disconnected && <FirstThings items={first.slice(0, FIRST_SHOWN)} onOpen={(item) => openEntry(item, toReview.indexOf(item))} />}
+        {/* With something to look at first, the status strip says what is left to set up. */}
+        {!disconnected && openItems.data && first.length === 0 && <NextStep onOpenSetup={openSetup} />}
         {openItems.isError && !disconnected && (
           <IncompleteNotice title="Entries to review could not be listed" errors={[openItems.error.message]} />
         )}
 
+        {!disconnected && (
+          <div>
+            <ActionButton variant="secondary" aria-expanded={overviewMore} aria-controls="overview-more" onClick={() => setOverviewMore(!overviewMore)}>
+              {overviewMore ? <ChevronUp aria-hidden size={16} /> : <ChevronDown aria-hidden size={16} />}
+              {overviewMore ? "Show less" : "Show more"}
+            </ActionButton>
+          </div>
+        )}
+        {(overviewMore || disconnected) && (
+        <div id="overview-more" className="flex flex-col gap-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="m-0 text-body font-semibold text-ink">{toReview.length > 0 ? `Findings to review: ${countLine(toReview)}.` : "Checks and recent entries"}</h2>
+          <Select label="Time range" hideLabel value={overviewRange} options={RANGES} onChange={setRange} />
+        </div>
         <section aria-label="Status" className="grid grid-cols-2 gap-3 xl:grid-cols-4">
           <StatusTile
             label="Readiness"
@@ -494,6 +509,8 @@ export function OverviewPage() {
             />
           )}
         </section>
+        </div>
+        )}
       </div>
     </>
   );

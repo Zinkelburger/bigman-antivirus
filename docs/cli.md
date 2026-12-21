@@ -44,6 +44,8 @@ bigman harden harden.sshd --keep                # stop suggesting it; --suggest-
 bigman history
 bigman history REPORT_ID
 bigman --json scan ~/Downloads
+bigman usage --on                       # start the usage log (this computer only; names, never paths or arguments)
+bigman usage                            # what got used in the last 30 days; --days N, --json for a model, --off
 bigman daemon status
 bigman daemon stop                      # stop background checks; the app starts them again when it opens
 bigman export status                    # what is sent to a log collector and where; --json

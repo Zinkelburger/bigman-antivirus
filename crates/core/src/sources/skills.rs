@@ -111,10 +111,7 @@ pub fn observation(at: u64, item: &SkillItem, before: bool, report: &Report) -> 
         at,
         source: SourceId::Skill,
         key: format!("skill:{}:{}", item.key, item.hash),
-        rule: item
-            .findings
-            .iter()
-            .max_by_key(|f| f.severity)
+        rule: crate::notify::lead(&item.findings)
             .map(|f| f.rule.clone())
             .or_else(|| (item.status == Status::Changed).then(|| "skill.changed".to_string())),
         severity,

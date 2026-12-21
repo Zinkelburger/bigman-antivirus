@@ -244,6 +244,10 @@ impl Db {
         let opened = (|| -> Result<()> {
             let conn = db.lock();
             conn.pragma_update(None, "journal_mode", "WAL")?;
+            // With WAL, NORMAL cannot damage the store; a power cut can lose the
+            // last moments of history. FULL made every one-second sample wait
+            // for the disk.
+            conn.pragma_update(None, "synchronous", "NORMAL")?;
             conn.pragma_update(None, "foreign_keys", "ON")?;
             drop(conn);
             db.migrate(path)
@@ -515,21 +519,30 @@ impl Db {
             .map(|at| at as u64))
     }
 
-    /// How many items are open and how many of those are rated High. An item is
+    /// How many items are open, how many of those are rated High, and how many
+    /// are ones to look at first. An item is
     /// one source and key; it is open while its newest Review or High entry is
     /// newer than its last closing.
     pub fn attention(&self) -> Result<Attention> {
-        let (open, high) = self.lock().query_row(
+        let first = crate::notify::IMPORTANT
+            .map(|r| format!("'{r}'"))
+            .join(", ");
+        let (open, high, important) = self.lock().query_row(
             &format!(
-                "SELECT count(*), coalesce(sum(e.severity = 'high'), 0) FROM ({ITEMS}) i
+                "SELECT count(*), coalesce(sum(e.severity = 'high'), 0),
+                        coalesce(sum(coalesce(e.rule IN ({first}), 0)), 0) FROM ({ITEMS}) i
                  JOIN events e ON e.id = i.last
                  LEFT JOIN attention a ON a.source = i.source AND a.key = i.key
                  WHERE coalesce(a.closed_through, 0) < i.last"
             ),
             [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
-        Ok(Attention { open, high })
+        Ok(Attention {
+            open,
+            high,
+            important,
+        })
     }
 
     /// The newest Review or High entry of every open item: High first, then newest.
@@ -836,6 +849,10 @@ impl Db {
     /// Whether a just-recorded entry should be announced: it is rated Review or
     /// High and its item has not been announced since it last closed. Records
     /// the announcement, so a recurring entry is announced once per opening.
+    /// One exception: an entry to look at first (`notify::IMPORTANT`) is announced
+    /// although its item is open for something that could wait, which by default
+    /// showed nothing: a malware match in a folder whose last scan had a lesser
+    /// finding must not pass in silence.
     pub fn announce(&self, e: &Event) -> Result<bool> {
         if e.severity == Severity::Info {
             return Ok(false);
@@ -850,7 +867,19 @@ impl Db {
             )
             .optional()?
             .unwrap_or((0, 0));
-        if e.id <= closed || notified > closed {
+        let first = |rule: Option<String>| crate::notify::important(rule.as_deref());
+        let outranks = |conn: &Connection| -> Result<bool> {
+            if !first(e.rule.clone()) {
+                return Ok(false);
+            }
+            let before = conn
+                .query_row("SELECT rule FROM events WHERE id = ?1", [notified], |r| {
+                    r.get::<_, Option<String>>(0)
+                })
+                .optional()?;
+            Ok(!first(before.flatten()))
+        };
+        if e.id <= closed || (notified > closed && !outranks(&tx)?) {
             return Ok(false);
         }
         tx.execute(
@@ -1374,7 +1403,11 @@ mod tests {
         db.record(&observation("net:curl", 130)).unwrap();
         assert_eq!(
             db.attention().unwrap(),
-            Attention { open: 2, high: 1 },
+            Attention {
+                open: 2,
+                high: 1,
+                ..Default::default()
+            },
             "repeats fold into one item; Info is not an item"
         );
         let open = db.open_items().unwrap();
@@ -1394,7 +1427,14 @@ mod tests {
             (closing.verb, closing.reopen, closing.by.as_str()),
             (Verb::Looked, false, "sam")
         );
-        assert_eq!(db.attention().unwrap(), Attention { open: 1, high: 1 });
+        assert_eq!(
+            db.attention().unwrap(),
+            Attention {
+                open: 1,
+                high: 1,
+                ..Default::default()
+            }
+        );
         assert!(!db.is_open(l, "listener:a").unwrap());
         assert!(
             db.close(l, "listener:a", Verb::Looked, "sam", "", 201)
@@ -1410,7 +1450,14 @@ mod tests {
         // The same thing seen again after it closed opens it again.
         db.record(&finding(l, "listener:a", Severity::Review, 300))
             .unwrap();
-        assert_eq!(db.attention().unwrap(), Attention { open: 2, high: 1 });
+        assert_eq!(
+            db.attention().unwrap(),
+            Attention {
+                open: 2,
+                high: 1,
+                ..Default::default()
+            }
+        );
         // An Info entry for a closed item does not.
         db.close(l, "listener:a", Verb::Looked, "sam", "", 310)
             .unwrap();
@@ -1606,7 +1653,14 @@ mod tests {
         }
         let db = Db::open(&path).unwrap();
         assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
-        assert_eq!(db.attention().unwrap(), Attention { open: 1, high: 1 });
+        assert_eq!(
+            db.attention().unwrap(),
+            Attention {
+                open: 1,
+                high: 1,
+                ..Default::default()
+            }
+        );
         assert!(!db.is_open(SourceId::Listener, "listener:old").unwrap());
         let log = db.closings(0, 10).unwrap();
         assert_eq!(log.len(), 1);
@@ -1659,7 +1713,14 @@ mod tests {
         let db = Db::open(&path).unwrap();
         assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
         assert_eq!(db.queue_export(5, |id| format!("record {id}")).unwrap(), 1);
-        assert_eq!(db.attention().unwrap(), Attention { open: 1, high: 0 });
+        assert_eq!(
+            db.attention().unwrap(),
+            Attention {
+                open: 1,
+                high: 0,
+                ..Default::default()
+            }
+        );
     }
 
     #[test]
@@ -1669,7 +1730,14 @@ mod tests {
         store_with(&path, 3, &MIGRATIONS[..3]);
         let db = Db::open(&path).unwrap();
         assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
-        assert_eq!(db.attention().unwrap(), Attention { open: 1, high: 0 });
+        assert_eq!(
+            db.attention().unwrap(),
+            Attention {
+                open: 1,
+                high: 0,
+                ..Default::default()
+            }
+        );
         db.queue_export(5, |id| format!("record {id}")).unwrap();
     }
 

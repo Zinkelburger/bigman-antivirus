@@ -96,11 +96,7 @@ pub fn report_observation(r: &Report) -> Observation {
             SourceId::Scan
         },
         key: report_key(r),
-        rule: r
-            .findings
-            .iter()
-            .max_by_key(|f| f.severity)
-            .map(|f| f.rule.clone()),
+        rule: crate::notify::lead(&r.findings).map(|f| f.rule.clone()),
         severity: if ITEMIZED.contains(&r.kind.as_str()) {
             Severity::Info
         } else {

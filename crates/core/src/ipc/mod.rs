@@ -27,6 +27,7 @@ use crate::{
     policy::PolicyStatus,
     rules::RuleInfo,
     sources::{NetworkSnapshot, Preferences, SourceStatus},
+    usage::{UsageEntry, UsageLog},
 };
 use anyhow::{bail, Context, Result};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -196,6 +197,16 @@ pub enum Request {
     SetNotifications {
         settings: NotificationSettings,
     },
+    /// Whether the usage log is kept, and where. Off until you turn it on.
+    UsageLog,
+    SetUsageLog {
+        on: bool,
+    },
+    /// What the app showed and which of its controls were pressed. Ignored
+    /// while the log is off.
+    AddUsage {
+        entries: Vec<UsageEntry>,
+    },
     /// The export settings and each sink's cursor and last error. Changing
     /// them is `Action::Export`, previewed like any other change.
     Export,
@@ -282,6 +293,7 @@ pub enum Response {
     Sources(Vec<SourceStatus>),
     Notifications(NotificationSettings),
     Preferences(Preferences),
+    UsageLog(UsageLog),
     Export(Box<ExportStatus>),
     ExportTest(Vec<SinkResult>),
     Policy(Box<PolicyStatus>),

@@ -108,10 +108,11 @@ describe("Setup: who starts bigmand at login", () => {
 });
 
 describe("Setup notifications", () => {
-  it("keeps findings on by default and saves a category change", async () => {
+  it("keeps only important findings on by default and saves a category change", async () => {
     const { user } = setup("settings");
-    const findings = await screen.findByRole("switch", { name: /Findings to review/ });
-    expect(findings).toHaveAttribute("aria-checked", "true");
+    // Only the few findings worth an interruption are on; the rest is a choice.
+    expect(await screen.findByRole("switch", { name: "Important findings" })).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("switch", { name: "Other findings" })).toHaveAttribute("aria-checked", "false");
     const connections = screen.getByRole("switch", { name: /New connections/ });
     expect(connections).toHaveAttribute("aria-checked", "false");
     await user.click(connections);
@@ -123,6 +124,18 @@ describe("Setup notifications", () => {
     expect((await screen.findAllByText(/not collected \(no permission to read\)/)).length).toBeGreaterThan(0);
     expect(screen.getByRole("heading", { name: "SELinux and AppArmor denials cannot be read (not done)" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Let Bigman read denials…" })).toBeInTheDocument();
+  });
+});
+
+describe("Setup usage log", () => {
+  it("is off until turned on, and says where the file is and what it never holds", async () => {
+    const { user } = setup("settings");
+    const log = await screen.findByRole("switch", { name: "Keep a usage log" });
+    expect(log).toHaveAttribute("aria-checked", "false");
+    expect(screen.getByText(/Never file names, addresses or what a finding was about/)).toBeInTheDocument();
+    expect(screen.getByText("/home/sam/.local/share/bigman/usage.jsonl")).toBeInTheDocument();
+    await user.click(log);
+    await waitFor(() => expect(screen.getByRole("switch", { name: "Keep a usage log" })).toHaveAttribute("aria-checked", "true"));
   });
 });
 
@@ -240,7 +253,7 @@ describe("Setup when an organization manages Bigman", () => {
     if (!details) throw new Error("managed details missing");
     const text = details.textContent;
     expect(text).toMatch(/Checks that run on their own: it keeps Check new downloads and Check for security updates on\./);
-    expect(text).toMatch(/Notifications: it keeps Findings to review on\./);
+    expect(text).toMatch(/Notifications: it keeps Important findings on\./);
     expect(text).toMatch(/Every Activity entry, with its evidence, up to 8 KiB each: file paths \(and so user and project names\)/);
     expect(text).toMatch(/What you decide about an entry that is sent/);
     expect(text).toMatch(/Every record carries this computer's hostname .* Whole files and Bigman's reports are not sent\./);

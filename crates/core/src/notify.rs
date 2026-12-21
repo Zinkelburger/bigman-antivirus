@@ -2,11 +2,12 @@
 //! gather for 30 seconds into one notification, at most one a minute, and only for
 //! the categories the user keeps on. Activity always has everything.
 //!
-//! An entry rated Review or High interrupts once per opening of its item: not
-//! again while the item stays open, and again if it reopens after you dealt
-//! with it. The title is the number of open items, the same number the tray,
-//! the rail badge and Overview show.
-use crate::model::{Event, Severity, SourceId};
+//! By default only the few findings in `IMPORTANT` interrupt; everything else
+//! rated Review or High waits in Overview and Activity (`minor_findings` turns
+//! notifications for those on too). Either interrupts once per opening of its
+//! item: not again while the item stays open, and again if it reopens after you
+//! dealt with it.
+use crate::model::{Event, Finding, Severity, SourceId};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -15,11 +16,38 @@ pub const BATCH_SECS: u64 = 30;
 /// Never notify more often than this.
 pub const MIN_GAP_SECS: u64 = 60;
 
+/// The findings worth interrupting someone for: each one is specific, rare on a
+/// working computer, and better known now than tonight. Anything that ordinary
+/// work sets off (a new project folder, an updated AI skill, pending updates)
+/// does not belong here, whatever its rating.
+pub const IMPORTANT: [&str; 4] = [
+    "clamav.match",
+    "canary.event",
+    "ssh.key.added",
+    "net.listener.docker_api",
+];
+
+/// Whether a finding of this rule is one to look at first.
+pub fn important(rule: Option<&str>) -> bool {
+    rule.is_some_and(|r| IMPORTANT.contains(&r))
+}
+
+/// The finding an entry about several is named after: the highest rated, and
+/// among those one worth interrupting for, so it is never hidden behind another.
+pub fn lead(findings: &[Finding]) -> Option<&Finding> {
+    findings
+        .iter()
+        .max_by_key(|f| (f.severity, important(Some(&f.rule))))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[serde(default)]
 #[ts(export)]
 pub struct NotificationSettings {
-    /// Anything rated Review or High, from any source.
+    /// The findings to look at first (`IMPORTANT`).
     pub findings: bool,
+    /// Everything else rated Review or High, from any source.
+    pub minor_findings: bool,
     /// A program on the network for the first time, or reaching somewhere new.
     pub new_connections: bool,
     /// A program starting to listen for connections.
@@ -36,6 +64,7 @@ impl Default for NotificationSettings {
     fn default() -> Self {
         NotificationSettings {
             findings: true,
+            minor_findings: false,
             new_connections: false,
             new_listeners: false,
             packages: false,
@@ -70,7 +99,14 @@ impl NotificationSettings {
     /// opening was not announced yet (the store keeps that, see `Db::announce`).
     pub fn wants(&self, e: &Event, opens: bool) -> bool {
         if e.severity != Severity::Info {
-            return self.findings && opens;
+            // The decoy monitor announces a touched decoy itself, at once.
+            return opens
+                && e.source != SourceId::Canary
+                && if important(e.rule.as_deref()) {
+                    self.findings
+                } else {
+                    self.minor_findings
+                };
         }
         // Repeats are in Activity's count, not worth a notification.
         if e.seen_before > 0 {
@@ -103,6 +139,8 @@ pub struct Batch {
 pub struct Notice {
     pub title: String,
     pub body: String,
+    /// The rules behind it, for the usage log: which findings interrupt.
+    pub rules: Vec<String>,
 }
 
 impl Batch {
@@ -115,7 +153,7 @@ impl Batch {
 
     /// The notification to show now, if one is due. While paused, entries are
     /// dropped rather than saved up for a burst when the pause ends. `open` is
-    /// the number of open items now; `still_open` leaves out an entry whose item
+    /// the number of open items now that these settings notify about; `still_open` leaves out an entry whose item
     /// was dealt with while its notification waited.
     pub fn due(
         &mut self,
@@ -169,9 +207,13 @@ fn notice(events: &[Event], open: u32) -> Notice {
     if events.len() > 3 {
         lines.push(format!("and {} more", events.len() - 3));
     }
+    let mut rules: Vec<String> = events.iter().filter_map(|e| e.rule.clone()).collect();
+    rules.sort();
+    rules.dedup();
     Notice {
         title,
         body: lines.join("\n"),
+        rules,
     }
 }
 
@@ -185,7 +227,7 @@ mod tests {
             at: 0,
             source,
             key: summary.into(),
-            rule: None,
+            rule: (severity != Severity::Info).then(|| "net.listener.docker_api".into()),
             severity,
             summary: summary.into(),
             evidence: String::new(),
@@ -227,6 +269,66 @@ mod tests {
             &event(SourceId::Listener, Severity::High, 0, "dockerd"),
             true
         ));
+    }
+
+    #[test]
+    fn only_the_important_findings_interrupt_unless_you_ask_for_the_rest() {
+        let named = |rule: &str, source| Event {
+            rule: Some(rule.into()),
+            ..event(source, Severity::High, 0, "x")
+        };
+        let s = NotificationSettings::default();
+        // What a working day sets off, as recorded on the owner's computer on
+        // 2026-12-19: project folders, AI skills, updates, an open port.
+        for (rule, source) in [
+            ("shell.execute-download", SourceId::Project),
+            ("repo.envrc", SourceId::Project),
+            ("skill.binary", SourceId::Skill),
+            ("advisory.update-available", SourceId::Scan),
+            ("net.listener.wildcard", SourceId::Listener),
+        ] {
+            assert!(!s.wants(&named(rule, source), true), "{rule} can wait");
+        }
+        for (rule, source) in [
+            ("clamav.match", SourceId::Download),
+            ("ssh.key.added", SourceId::Ssh),
+            ("net.listener.docker_api", SourceId::Listener),
+        ] {
+            assert!(s.wants(&named(rule, source), true), "{rule} interrupts");
+        }
+        let all = NotificationSettings {
+            minor_findings: true,
+            ..s
+        };
+        assert!(all.wants(&named("repo.envrc", SourceId::Project), true));
+        // The monitor already showed this one itself.
+        assert!(!all.wants(&named("canary.event", SourceId::Canary), true));
+    }
+
+    #[test]
+    fn settings_saved_before_a_category_existed_keep_their_choices() {
+        let old = r#"{"findings":false,"new_connections":true,"new_listeners":false,"packages":false,"denials":false,"paused_until":null}"#;
+        let s: NotificationSettings = serde_json::from_str(old).unwrap();
+        assert!(!s.findings && s.new_connections && !s.minor_findings);
+    }
+
+    #[test]
+    fn an_entry_is_named_after_the_finding_worth_interrupting_for() {
+        let finding = |rule: &str, severity| Finding {
+            rule: rule.into(),
+            severity,
+            summary: String::new(),
+            evidence: String::new(),
+            action: String::new(),
+            command: None,
+        };
+        let f = [
+            finding("clamav.match", Severity::High),
+            finding("shell.execute-download", Severity::High),
+            finding("shell.delete", Severity::Review),
+        ];
+        assert_eq!(lead(&f).unwrap().rule, "clamav.match");
+        assert_eq!(lead(&f[1..]).unwrap().rule, "shell.execute-download");
     }
 
     #[test]

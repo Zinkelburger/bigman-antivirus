@@ -4,6 +4,81 @@ import { useShell } from "@/shell/store";
 import { renderWithDaemon } from "@/test-utils";
 import { OverviewPage } from "./OverviewPage";
 
+/** The checks, every entry and the recent list are under Show more; most tests here read those. */
+beforeEach(() => useShell.setState({ overviewMore: true }));
+
+describe("Overview at first sight", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    useShell.setState({ tab: "overview", overviewMore: false });
+  });
+
+  it("leads with what to look at first and says how much can wait, with everything else one press away", async () => {
+    const { user } = renderWithDaemon(<OverviewPage />);
+    expect(await screen.findByRole("heading", { name: "2 things to look at first" })).toBeInTheDocument();
+    // What waits is counted with its rating, never understated.
+    expect(screen.getByText("13 entries, 4 rated High, can wait.")).toBeInTheDocument();
+    const first = within(screen.getByRole("list", { name: "Look at first" })).getAllByRole("button").map((b) => b.textContent);
+    expect(first).toHaveLength(2);
+    expect(first[0]).toContain("The container API is reachable on port 2375");
+    expect(first[1]).toContain("invoice-copy.zip in Downloads matches a ClamAV signature");
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Readiness/ })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Show more" }));
+    expect(await screen.findByRole("listbox", { name: /^Entries to review/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Show less" })).toHaveAttribute("aria-expanded", "true");
+    // Remembered for the next launch.
+    expect(localStorage.getItem("bigman.overview-more")).toBe("1");
+  });
+
+  it("opens one of them with its evidence and decision", async () => {
+    const { user } = renderWithDaemon(<OverviewPage />);
+    await user.click(await screen.findByRole("button", { name: /container API is reachable/ }));
+    const panel = await screen.findByRole("dialog", { name: "The container API is reachable on port 2375" });
+    await user.click(within(panel).getByRole("button", { name: "Mark as reviewed" }));
+    expect(await screen.findByRole("heading", { name: "1 thing to look at first" })).toBeInTheDocument();
+  });
+
+  it("still says what an incomplete scan did not check", async () => {
+    renderWithDaemon(<OverviewPage />, "incomplete");
+    expect(await screen.findByText(/^Your last scan of .* is incomplete: 1 item not checked/)).toBeInTheDocument();
+  });
+});
+
+describe("Overview notifications", () => {
+  beforeEach(() => useShell.setState({ tab: "overview", overviewMore: false }));
+  const level = (name: string) => screen.findByRole("radio", { name });
+
+  it("starts at Important only and changes in one press", async () => {
+    const { user } = renderWithDaemon(<OverviewPage />);
+    expect(await level("Important only")).toBeChecked();
+    await user.click(await level("Quiet"));
+    await waitFor(async () => expect(await level("Quiet")).toBeChecked());
+    expect(screen.getByText("Nothing pops up. Entries wait here.")).toBeInTheDocument();
+    // Quiet has nothing to pause.
+    expect(screen.queryByRole("button", { name: "Pause for 1 hour" })).not.toBeInTheDocument();
+    // Arrow keys move the choice, as in any radio group.
+    (await level("Quiet")).focus();
+    await user.keyboard("{ArrowRight}");
+    await waitFor(async () => expect(await level("Important only")).toBeChecked());
+  });
+
+  it("pauses for an hour and resumes", async () => {
+    const { user } = renderWithDaemon(<OverviewPage />);
+    await user.click(await screen.findByRole("button", { name: "Pause for 1 hour" }));
+    expect(await screen.findByText(/^Paused until .*Nothing pops up until then\.$/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Resume now" }));
+    expect(await screen.findByRole("button", { name: "Pause for 1 hour" })).toBeInTheDocument();
+  });
+
+  it("does not offer a level an organization's settings rule out", async () => {
+    renderWithDaemon(<OverviewPage />, "managed");
+    // The policy keeps findings on, so Quiet cannot be chosen.
+    expect(await level("Quiet")).toBeDisabled();
+    expect(screen.getByText("Some of these are set by your organization.")).toBeInTheDocument();
+  });
+});
+
 describe("Overview updates tile", () => {
   it("opens Protect > Updates before the first check", async () => {
     useShell.setState({ tab: "overview", protectView: "running" });
@@ -46,46 +121,42 @@ describe("Overview tiles", () => {
 describe("Overview guided steps", () => {
   beforeEach(() => localStorage.clear());
 
-  it("lists only the steps a person still has to take, and says what runs on its own", async () => {
+  it("shows one step at a time, with the rest in Setup", async () => {
+    useShell.setState({ tab: "overview", overviewMore: false });
     const { user } = renderWithDaemon(<OverviewPage />, "empty");
-    // One count, as the tile and the status strip count: four things, three of them yours.
-    expect(await screen.findByRole("heading", { name: "4 things left to set up" })).toBeInTheDocument();
-    expect(screen.getByText(/Of these, 3 are for you, one Bigman finishes on its own\./)).toBeInTheDocument();
-    expect(screen.getByText(/compares your startup files, and downloads security data and malware signatures once a day/)).toBeInTheDocument();
-    const steps = screen.getAllByRole("listitem").map((li) => li.textContent);
-    expect(steps.some((t) => t.includes("Install ClamAV"))).toBe(true);
-    expect(steps.some((t) => t.includes("Look through your startup files"))).toBe(true);
-    expect(steps.some((t) => t.includes("Let Bigman read SELinux and AppArmor denials"))).toBe(true);
-    // Nothing a schedule covers is a step: no checkup, no signature update, no comparison button to press first.
-    expect(screen.queryByRole("button", { name: "Run checkup" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Update signatures" })).not.toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Install ClamAV" })).toBeInTheDocument();
+    expect(screen.getByText(/^2 more after this\. Bigman already checks what it can\.$/)).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Look through your startup files" })).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Install ClamAV…" }));
     const dialog = await screen.findByRole("dialog", { name: "Install optional tools" });
     await user.click(await within(dialog).findByRole("button", { name: "Install" }));
     await within(dialog).findByText(/Installed clamav/);
     await user.click(within(dialog).getByRole("button", { name: "Close dialog" }));
+    // Done: the next one takes its place.
     await waitFor(() => expect(screen.queryByRole("button", { name: "Install ClamAV…" })).not.toBeInTheDocument());
-    expect(screen.getByRole("heading", { name: /things left to set up/ })).toBeInTheDocument();
+    expect(screen.getByText("Next to set up")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Open Setup" }));
+    expect(useShell.getState()).toMatchObject({ tab: "setup", setupView: "readiness" });
   });
 
   it("is gone on a computer that is set up, and the tile says Ready", async () => {
     renderWithDaemon(<OverviewPage />, "calm");
     expect(await screen.findByRole("button", { name: /^Readiness.*Ready/ })).toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: /left to set up/ })).not.toBeInTheDocument();
+    expect(screen.queryByText("Next to set up")).not.toBeInTheDocument();
   });
 
   it("leaves what is left to the Readiness tile while entries wait for review", async () => {
     renderWithDaemon(<OverviewPage />, "managed");
     expect(await screen.findByRole("button", { name: /^Readiness.*2 things left.*Next: Look through your startup files/ })).toBeInTheDocument();
     await screen.findByRole("listbox", { name: /^Entries to review/ });
-    expect(screen.queryByRole("heading", { name: /left to set up/ })).not.toBeInTheDocument();
+    expect(screen.queryByText("Next to set up")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Join systemd-journal…" })).not.toBeInTheDocument();
   });
 
   it("is not shown while background checks are down, so it never claims they run", async () => {
     renderWithDaemon(<OverviewPage />, "disconnected");
     expect(await screen.findByText("Background checks are not running")).toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: /left to set up/ })).not.toBeInTheDocument();
+    expect(screen.queryByText("Next to set up")).not.toBeInTheDocument();
   });
 });
 

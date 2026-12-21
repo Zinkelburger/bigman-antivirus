@@ -130,7 +130,7 @@ One record per field when a setting changes, from Setup, the tray or the CLI, or
 
 | Field | Type | Meaning |
 |---|---|---|
-| `setting` | string | `checks.check_updates`, `checks.watch_downloads`, `checks.watch_projects`, `checks.update_signatures`, `notifications.findings`, `notifications.new_connections`, `notifications.new_listeners`, `notifications.packages`, `notifications.denials`, `export.journald`, `export.file`, `export.min_severity`, `export.evidence`, `export.heartbeat_secs` |
+| `setting` | string | `checks.check_updates`, `checks.watch_downloads`, `checks.watch_projects`, `checks.update_signatures`, `notifications.findings`, `notifications.minor_findings`, `notifications.new_connections`, `notifications.new_listeners`, `notifications.packages`, `notifications.denials`, `export.journald`, `export.file`, `export.min_severity`, `export.evidence`, `export.heartbeat_secs` |
 | `from`, `to` | bool, string or number | The value before and after: a JSON boolean for an on/off setting, a string for `export.file`, `export.min_severity` and `export.evidence`, a number for `export.heartbeat_secs`. Left out when unset, as `export.file` is while the file is off |
 | `lowered` | bool | True when the change reduces what is checked, shown or sent: a check or notification category turned off, a sink turned off or the file cleared, `min_severity` raised, `evidence` set to `none`, `heartbeat_secs` lengthened |
 | `by` | string | `user` for a request through bigmand (Setup, the tray, the CLI); `policy` when the policy file locking, changing or releasing the setting changed the value in effect (releasing gives the user's own choice back). The summary starts "Changed" or "The policy changed" |
