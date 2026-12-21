@@ -1,0 +1,8 @@
+{
+  "driver": "brief",
+  "fires": [
+    "server.account-added"
+  ],
+  "about": "An account with a login shell appears.",
+  "input": "input.json"
+}

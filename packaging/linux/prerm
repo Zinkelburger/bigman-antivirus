@@ -42,6 +42,12 @@ if [ -d /run/systemd/system ]; then
   done
 fi
 
+# The server's hourly brief, if an administrator turned it on. Its record in
+# /var/lib/bigman stays.
+if [ -d /run/systemd/system ]; then
+  systemctl disable --now bigman-brief.timer > /dev/null 2>&1 || true
+fi
+
 unit=bigman-canary-helper.service
 if [ -d /run/systemd/system ]; then
   systemctl disable --now "$unit" > /dev/null 2>&1 || true

@@ -1,0 +1,30 @@
+{
+  "start": {
+    "now": 1797868800,
+    "files": [
+      {
+        "path": "/etc/sudoers",
+        "group": "sudo",
+        "digest": "aa",
+        "about": "mode 0440, owner uid 0, 40 bytes"
+      }
+    ]
+  },
+  "now": {
+    "now": 1797872400,
+    "files": [
+      {
+        "path": "/etc/sudoers",
+        "group": "sudo",
+        "digest": "aa",
+        "about": "mode 0440, owner uid 0, 40 bytes"
+      },
+      {
+        "path": "/etc/sudoers.d/support",
+        "group": "sudo",
+        "digest": "bb",
+        "about": "mode 0440, owner uid 0, 40 bytes"
+      }
+    ]
+  }
+}

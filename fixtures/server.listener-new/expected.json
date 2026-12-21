@@ -1,0 +1,8 @@
+{
+  "driver": "brief",
+  "fires": [
+    "server.listener-new"
+  ],
+  "about": "A program opens port 4444 on every address; a deploy also moves a local port.",
+  "input": "input.json"
+}

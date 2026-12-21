@@ -378,6 +378,17 @@ fn run(dir: &Path, expected: &Expected) -> BTreeSet<String> {
                 ssh::stray_key_finding(&mut r, &input, head.len() as u64, 0o600);
             }
         }
+        "brief" => {
+            #[derive(Deserialize)]
+            struct Runs {
+                start: checks::brief::Facts,
+                now: checks::brief::Facts,
+            }
+            let runs: Runs = serde_json::from_value(json()).unwrap();
+            let (_, state) = checks::brief::assess(None, &runs.start);
+            let (brief, _) = checks::brief::assess(Some(&state), &runs.now);
+            return brief.findings.into_iter().map(|f| f.rule).collect();
+        }
         "heartbeat" => {
             let ticks: Vec<heartbeat::Tick> = serde_json::from_value(json()).unwrap();
             let mut tracker = heartbeat::Tracker::default();
@@ -504,7 +515,7 @@ fn rule_ids_in_source_and_registry_match() {
             let id = cap[1].to_string();
             // File, host and systemd unit names that share a family's first word.
             let file_name = [
-                ".json", ".lock", ".log", ".dat", ".sh", ".py", ".desktop", ".com", ".org",
+                ".json", ".lock", ".log", ".dat", ".sh", ".py", ".js", ".desktop", ".com", ".org",
                 ".service", ".socket",
             ]
             .iter()

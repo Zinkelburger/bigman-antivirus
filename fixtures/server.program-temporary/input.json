@@ -1,0 +1,16 @@
+{
+  "start": {
+    "now": 1797868800
+  },
+  "now": {
+    "now": 1797872400,
+    "processes": [
+      {
+        "pid": 4242,
+        "uid": 33,
+        "name": "kworkerd",
+        "exe": "/tmp/.x/kworkerd"
+      }
+    ]
+  }
+}

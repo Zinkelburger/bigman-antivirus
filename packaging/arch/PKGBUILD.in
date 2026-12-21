@@ -21,7 +21,8 @@ sha256sums=('@SHA256@')
 package() {
   cd "bigman-$pkgver"
   install -Dm755 -t "$pkgdir/usr/bin" bin/bigman bin/bigmand bin/bigman-app bin/bigman-canary-helper
-  install -Dm644 -t "$pkgdir/usr/lib/systemd/system" lib/systemd/system/bigman-canary-helper.service
+  install -Dm644 -t "$pkgdir/usr/lib/systemd/system" lib/systemd/system/bigman-canary-helper.service \
+    lib/systemd/system/bigman-brief.service lib/systemd/system/bigman-brief.timer
   # Disabled user units an administrator can turn on for every account.
   install -Dm644 -t "$pkgdir/usr/lib/systemd/user" lib/systemd/user/bigmand.service \
     lib/systemd/user/bigman-update.service lib/systemd/user/bigman-update.timer

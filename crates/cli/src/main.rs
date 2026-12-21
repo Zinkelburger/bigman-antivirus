@@ -16,6 +16,8 @@ use std::{
 };
 use store::Store;
 
+mod brief;
+
 // Every print in this file goes through `write_stdout`: `bigman stop-watch | head`
 // closes the pipe early, and std's own macros panic then.
 macro_rules! print {
@@ -60,6 +62,9 @@ enum Commands {
     /// Open the desktop app.
     Gui,
     Doctor,
+    /// A server's state on one short page, for you or an AI agent over SSH: new
+    /// findings, what changed, logins, containers and updates (docs/servers.md).
+    Brief(brief::Args),
     /// Settings you could change to harden this computer. With an id, shows
     /// exactly what would change; nothing changes without --apply.
     Harden {
@@ -624,6 +629,22 @@ fn note_command(store: &Store, command: &Option<Commands>, name: String) {
     );
 }
 
+/// `note_command` for `bigman brief`, whose record is elsewhere for root: the
+/// usage log is the one `bigman usage` reads, and no folder is made for one
+/// that was never turned on. The timer's own runs are left out.
+fn note_brief(state: Option<PathBuf>, command: &Option<Commands>, name: String) {
+    // systemd sets this to the pid of the program it started itself.
+    let by_timer =
+        std::env::var("SYSTEMD_EXEC_PID").is_ok_and(|p| p == std::process::id().to_string());
+    let root = state.unwrap_or_else(store::default_root);
+    if by_timer || !usage::kept_in(&root) {
+        return;
+    }
+    if let Ok(store) = Store::open(Some(root)) {
+        note_command(&store, command, name);
+    }
+}
+
 fn usage_report(store: &Store, on: bool, off: bool, days: u64, json: bool) -> Result<()> {
     let log = if on || off {
         usage::turn(store, on)?
@@ -710,6 +731,11 @@ fn run() -> Result<()> {
     }) = &cli.command
     {
         std::process::exit(receipt_hook(stage.as_deref(), *preview, manager.as_deref()));
+    }
+    // Has a state folder of its own as root, and must start before any thread.
+    if let Some(Commands::Brief(args)) = &cli.command {
+        note_brief(cli.state.clone(), &cli.command, name);
+        std::process::exit(brief::run(args, cli.state, cli.json)?);
     }
     let store = Store::open(cli.state)?;
     note_command(&store, &cli.command, name);
@@ -1231,7 +1257,7 @@ fn run() -> Result<()> {
             None
         }
         // Handled before the store is opened.
-        Some(Commands::Receipt { .. }) => None,
+        Some(Commands::Receipt { .. } | Commands::Brief(_)) => None,
         Some(Commands::NativeInstall { extension_id }) => {
             for p in setup::register_native_hosts(extension_id.as_deref())? {
                 println!("Registered {}", p.display());

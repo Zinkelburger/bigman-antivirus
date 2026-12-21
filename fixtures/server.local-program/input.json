@@ -1,0 +1,24 @@
+{
+  "start": {
+    "now": 1797868800,
+    "files": [
+      {
+        "path": "/usr/local/bin/tool",
+        "group": "local",
+        "digest": "aa",
+        "about": "mode 0440, owner uid 0, 40 bytes"
+      }
+    ]
+  },
+  "now": {
+    "now": 1797872400,
+    "files": [
+      {
+        "path": "/usr/local/bin/tool",
+        "group": "local",
+        "digest": "bb",
+        "about": "mode 0440, owner uid 0, 40 bytes"
+      }
+    ]
+  }
+}

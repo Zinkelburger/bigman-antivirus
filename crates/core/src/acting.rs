@@ -327,6 +327,7 @@ mod tests {
         ("crates/canary-helper/src/server.rs", 1, "usermod, run only by the root helper, with the path its configuration gives (a stand-in in its tests)"),
         ("crates/cli/src/main.rs", 1, "the receipt hook's package readers (rpm, dpkg-deb, dpkg-query, bsdtar, pacman)"),
         ("crates/core/src/checks/advisories/gather.rs", 1, "package and advisory reads"),
+        ("crates/core/src/checks/brief/gather.rs", 1, "journalctl, docker and podman ps and inspect, apt-get --simulate: reads"),
         ("crates/core/src/checks/canary/setup.rs", 1, "bigmand, Bigman's own daemon"),
         ("crates/core/src/checks/changes.rs", 1, "crontab -l"),
         ("crates/core/src/checks/channels.rs", 1, "flatpak remotes"),
@@ -437,7 +438,7 @@ mod tests {
     fn every_signal_to_another_process_is_checked_first() {
         const SIGNALS: &[(&str, usize, usize)] = &[
             // (file, signals sent, may_signal checks)
-            ("crates/core/src/runner.rs", 2, 0),
+            ("crates/core/src/runner.rs", 3, 0),
             ("crates/core/src/checks/canary/respond.rs", 1, 1),
             ("crates/core/src/checks/canary/setup.rs", 1, 1),
             ("crates/core/src/checks/respawn.rs", 1, 1),

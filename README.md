@@ -103,6 +103,7 @@ An organization can also **lock settings** with a root-owned file, `/etc/bigman/
 
 - [docs/features.md](docs/features.md): every workflow, what it does and the boundary it promises
 - [docs/cli.md](docs/cli.md): command reference, quarantine, the rehearsal sandbox, limits and optional tools
+- [docs/servers.md](docs/servers.md): `bigman brief` on a server over SSH: new keys, logins, ports, startup files, containers and updates on one page, for you or an AI agent, with an optional hourly timer and alerts
 - [docs/canaries.md](docs/canaries.md): decoy files and the monitor
 - [docs/export.md](docs/export.md): event export for an organization's log collector: the record schema, the journald and file sinks, delivery and limits
 - [docs/organizations.md](docs/organizations.md): for administrators: the policy file that locks settings, what employees are shown, seeing a laptop that went quiet, and the limits

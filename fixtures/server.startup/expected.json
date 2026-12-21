@@ -1,0 +1,8 @@
+{
+  "driver": "brief",
+  "fires": [
+    "server.startup"
+  ],
+  "about": "A new file in /etc/cron.d that no package installs.",
+  "input": "input.json"
+}

@@ -1,0 +1,8 @@
+{
+  "driver": "brief",
+  "fires": [
+    "server.updates-pending"
+  ],
+  "about": "A security update waits on a server without automatic updates.",
+  "input": "input.json"
+}

@@ -1,0 +1,47 @@
+{
+  "start": {
+    "now": 1797868800,
+    "accounts": [
+      {
+        "name": "root",
+        "uid": 0,
+        "login": true
+      }
+    ],
+    "keys": [
+      {
+        "account": "root",
+        "file": "/root/.ssh/authorized_keys",
+        "kind": "ssh-ed25519",
+        "fingerprint": "SHA256:hTOPNSEtBp/y5RTtNxIDaTjZXCkr7kq9wI9L3CFyUXs",
+        "comment": "owner@example.invalid"
+      }
+    ]
+  },
+  "now": {
+    "now": 1797872400,
+    "accounts": [
+      {
+        "name": "root",
+        "uid": 0,
+        "login": true
+      }
+    ],
+    "keys": [
+      {
+        "account": "root",
+        "file": "/root/.ssh/authorized_keys",
+        "kind": "ssh-ed25519",
+        "fingerprint": "SHA256:hTOPNSEtBp/y5RTtNxIDaTjZXCkr7kq9wI9L3CFyUXs",
+        "comment": "owner@example.invalid"
+      },
+      {
+        "account": "root",
+        "file": "/root/.ssh/authorized_keys",
+        "kind": "ssh-ed25519",
+        "fingerprint": "SHA256:fixtureFixtureFixtureFixtureFixtureFixture1",
+        "comment": "new@example.invalid"
+      }
+    ]
+  }
+}

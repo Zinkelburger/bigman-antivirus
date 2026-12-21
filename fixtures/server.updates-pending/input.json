@@ -1,0 +1,16 @@
+{
+  "start": {
+    "now": 1797868800
+  },
+  "now": {
+    "now": 1797872400,
+    "updates": {
+      "pending": 3,
+      "security": [
+        "openssl"
+      ],
+      "lists": 1797868800,
+      "automatic": false
+    }
+  }
+}

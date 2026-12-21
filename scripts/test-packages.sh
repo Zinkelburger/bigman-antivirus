@@ -56,6 +56,11 @@ unit=/usr/lib/systemd/system/bigman-canary-helper.service
 grep -qx 'ExecStart=/usr/bin/bigman-canary-helper' "$unit" || fail "$unit is missing or runs another program"
 # Installed disabled: nothing runs as root until reader identification is turned on.
 [[ ! -e /etc/systemd/system/multi-user.target.wants/bigman-canary-helper.service ]] || fail 'the helper was enabled at install'
+# The server's hourly brief, also disabled.
+for unit in bigman-brief.service bigman-brief.timer; do
+  [[ -f /usr/lib/systemd/system/$unit ]] || fail "/usr/lib/systemd/system/$unit is missing"
+done
+[[ ! -e /etc/systemd/system/timers.target.wants/bigman-brief.timer ]] || fail 'the brief timer was enabled at install'
 # The user units an administrator can turn on for every account, also disabled.
 for unit in bigmand.service bigman-update.service bigman-update.timer; do
   [[ -f /usr/lib/systemd/user/$unit ]] || fail "/usr/lib/systemd/user/$unit is missing"

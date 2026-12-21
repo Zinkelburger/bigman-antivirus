@@ -1,0 +1,42 @@
+{
+  "start": {
+    "now": 1797868800,
+    "listeners": [
+      {
+        "protocol": "tcp",
+        "address": "0.0.0.0",
+        "port": 443,
+        "program": "/usr/bin/docker-proxy"
+      },
+      {
+        "protocol": "tcp",
+        "address": "127.0.0.1",
+        "port": 4000,
+        "program": "/usr/bin/docker-proxy"
+      }
+    ]
+  },
+  "now": {
+    "now": 1797872400,
+    "listeners": [
+      {
+        "protocol": "tcp",
+        "address": "0.0.0.0",
+        "port": 443,
+        "program": "/usr/bin/docker-proxy"
+      },
+      {
+        "protocol": "tcp",
+        "address": "127.0.0.1",
+        "port": 4001,
+        "program": "/usr/bin/docker-proxy"
+      },
+      {
+        "protocol": "tcp",
+        "address": "0.0.0.0",
+        "port": 4444,
+        "program": "/usr/bin/ncat"
+      }
+    ]
+  }
+}

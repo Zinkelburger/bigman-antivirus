@@ -1,0 +1,21 @@
+{
+  "start": {
+    "now": 1797868800
+  },
+  "now": {
+    "now": 1797872400,
+    "containers": [
+      {
+        "name": "proxy",
+        "image": "traefik:3",
+        "network": "bridge",
+        "mounts": [
+          [
+            "/var/run/docker.sock",
+            false
+          ]
+        ]
+      }
+    ]
+  }
+}

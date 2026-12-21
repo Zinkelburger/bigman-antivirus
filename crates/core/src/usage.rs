@@ -66,6 +66,12 @@ pub struct UsageLog {
     pub path: PathBuf,
 }
 
+/// Whether a usage log was ever turned on in this state folder, without making
+/// the folder.
+pub fn kept_in(root: &std::path::Path) -> bool {
+    root.join(SWITCH).is_file()
+}
+
 pub fn log(store: &Store) -> UsageLog {
     UsageLog {
         on: store.read::<bool>(SWITCH).unwrap_or(false),

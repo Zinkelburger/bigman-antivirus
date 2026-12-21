@@ -1,0 +1,11 @@
+# Starts bigman-brief.service every hour. Installed disabled; see docs/servers.md.
+[Unit]
+Description=Hourly Bigman brief
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=10m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

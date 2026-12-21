@@ -52,6 +52,9 @@ install -Dm755 -t "$dir/bin" "$target/release/bigman" "$target/release/bigmand" 
 install -Dm644 packaging/linux/bigman-app.desktop "$dir/share/applications/bigman-app.desktop"
 # For the Arch package: the helper's unit and the scripts its bigman-bin.install runs.
 install -Dm644 packaging/linux/bigman-canary-helper.service "$dir/lib/systemd/system/bigman-canary-helper.service"
+# A server's hourly brief (docs/servers.md), installed disabled.
+install -Dm644 -t "$dir/lib/systemd/system" packaging/linux/server/bigman-brief.service \
+  packaging/linux/server/bigman-brief.timer
 # The user units an administrator can turn on for every account, installed disabled.
 install -Dm644 -t "$dir/lib/systemd/user" packaging/linux/user/bigmand.service \
   packaging/linux/user/bigman-update.service packaging/linux/user/bigman-update.timer
