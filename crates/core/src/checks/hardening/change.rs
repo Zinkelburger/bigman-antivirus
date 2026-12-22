@@ -3,7 +3,12 @@
 //! runs. Changes made as root are operations of Bigman's administrator entry
 //! point instead ([`crate::privileged`]); this shape with `admin: true` is only
 //! read from records older Bigman wrote, and never run.
-use crate::runner::{self, Cancel};
+use super::edit::{Edit, PutBack};
+use crate::{
+    checks::changes,
+    runner::{self, Cancel},
+    store::Store,
+};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{fs, path::PathBuf};
@@ -17,6 +22,10 @@ pub enum Step {
     Write { path: PathBuf, content: String },
     /// Delete a file Bigman wrote earlier; nothing happens when it is already gone.
     Remove { path: PathBuf },
+    /// Add or turn off lines in one of your settings files.
+    Edit(Edit),
+    /// Take those lines out again, or put the old ones back.
+    PutBack(PutBack),
 }
 
 /// What one fix (or its undo) does as you. `admin` is true only in records
@@ -48,6 +57,8 @@ fn sh_line(step: &Step) -> String {
             quote(&path.to_string_lossy())
         ),
         Step::Remove { path } => format!("rm -f -- {}", quote(&path.to_string_lossy())),
+        Step::Edit(e) => e.describe(),
+        Step::PutBack(p) => p.describe(),
     }
 }
 
@@ -61,7 +72,11 @@ impl Change {
 
     /// Who runs the steps, in one sentence for the preview's prose.
     pub fn who(&self) -> &'static str {
-        "These commands run as you; no password is needed."
+        if self.steps.iter().any(|s| matches!(s, Step::Run { .. })) {
+            "These commands run as you; no password is needed."
+        } else {
+            "Bigman changes this file as you; no password is needed."
+        }
     }
 
     /// The steps as a reader sees them: one command per line, file contents indented.
@@ -75,6 +90,8 @@ impl Change {
                         out.push_str(&format!("    {line}\n"));
                     }
                 }
+                Step::Edit(e) => out.push_str(&e.describe()),
+                Step::PutBack(p) => out.push_str(&p.describe()),
                 other => {
                     out.push_str(&sh_line(other));
                     out.push('\n');
@@ -82,6 +99,30 @@ impl Change {
             }
         }
         out.trim_end().into()
+    }
+
+    /// The files the steps write, or remove, themselves.
+    fn files(&self) -> Vec<PathBuf> {
+        self.steps
+            .iter()
+            .filter_map(|s| match s {
+                Step::Run { .. } => None,
+                Step::Write { path, .. } | Step::Remove { path } => Some(path.clone()),
+                Step::Edit(e) => Some(e.path.clone()),
+                Step::PutBack(p) => Some(p.path.clone()),
+            })
+            .collect()
+    }
+
+    /// [`Change::apply`] for a change you saw and confirmed, so a startup file
+    /// it edits (`~/.ssh/config` is one) is not a change to look at.
+    pub fn confirmed(&self, store: &Store, stop: &Cancel) -> Result<()> {
+        let before = changes::as_they_are(self.files());
+        self.apply(stop)?;
+        if before.is_empty() {
+            return Ok(());
+        }
+        changes::own_edits(store, &before)
     }
 
     pub fn apply(&self, stop: &Cancel) -> Result<()> {
@@ -118,6 +159,8 @@ impl Change {
                     }
                     _ => {}
                 },
+                Step::Edit(e) => e.apply()?,
+                Step::PutBack(p) => p.apply()?,
             }
         }
         Ok(())

@@ -1,0 +1,18 @@
+{
+  "ssh_client": {
+    "path": "/home/alice/.ssh/config",
+    "can_change": true,
+    "host_keys": {
+      "path": "/home/alice/.ssh/config",
+      "seen": "0000000000000000000000000000000000000000000000000000000000000000",
+      "cuts": [
+        {
+          "at": 0,
+          "old": "StrictHostKeyChecking no",
+          "new": "# Turned off by Bigman: StrictHostKeyChecking no",
+          "line": 1
+        }
+      ]
+    }
+  }
+}

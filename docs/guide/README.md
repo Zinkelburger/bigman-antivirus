@@ -74,7 +74,16 @@ Ordered by how much each helps against what has really been happening to Linux u
 
 It is not only npm: PyPI and crates.io have had their own cases ([SC-03](../threats/02-supply-chain-packages.md#sc-03-python-install-time-and-interpreter-startup-code-setuppy-build-backends-pth), [SC-04](../threats/02-supply-chain-packages.md#sc-04-rust-buildrs-and-proc-macro-execution-at-build-time)).
 
-**Avoid it.** Waiting a few days before you take a new version helps most. These settings do it. You set them once, by hand:
+**Avoid it.** Waiting a few days before you take a new version helps most. Bigman can set that up, and can look packages up before they are installed:
+
+```sh
+bigman harden                 # lists the waiting setting for each package manager you have; each change is previewed and has an undo
+bigman guard on --apply       # npm, pip, cargo and the like ask Bigman before they install
+```
+
+After the second one you type `npm install NAME` as always. Everything it would install is looked up in the public list of malicious packages, and the command is stopped if something is on it. `bigman guard off --apply` takes it out again. [What it covers](../features.md#checking-before-an-install).
+
+To set the wait by hand:
 
 | | Setting | Needs |
 |---|---|---|
@@ -98,7 +107,7 @@ Commit your lockfile, the file that pins exact versions, and use `npm ci` where 
 
 **Fix it.** If a bad version was installed, assume it ran. Deleting `node_modules` does not undo that. Go to [I think something ran](./something-ran.md).
 
-**Bigman.** `bigman lockfile package-lock.json --against OLD-COPY` shows what an update really changes, such as a new install script ([`lockfile.new-install-hook`](../rules.md#lockfilenew-install-hook)) or a different download address ([`lockfile.source-changed`](../rules.md#lockfilesource-changed)). `bigman packages ./project` reads a project's install scripts before you run them. `bigman inventory --check` compares what is installed with public lists of malicious packages. `bigman harden harden.npm.ignore_scripts` turns npm's scripts off for you. It is not offered on npm 12, which does not need it. Bigman does not stop an install, and does not suggest the waiting settings.
+**Bigman.** `bigman lockfile package-lock.json --against OLD-COPY` shows what an update really changes, such as a new install script ([`lockfile.new-install-hook`](../rules.md#lockfilenew-install-hook)) or a different download address ([`lockfile.source-changed`](../rules.md#lockfilesource-changed)). `bigman packages ./project` reads a project's install scripts before you run them. After an install, Bigman looks up what is new in the public lists of malicious packages and brings up a notification if something is on them ([`package.known-malicious`](../rules.md#packageknown-malicious)); `bigman inventory --check` does it now. `bigman harden harden.npm.ignore_scripts` turns npm's scripts off for you. It is not offered on npm 12, which does not need it. Two limits. A list holds what someone has reported, so for the first hours only the waiting period helps. And the check before an install works for what you type in a terminal, not for scripts or your editor.
 
 ## Opening someone's repo or a take-home job
 
@@ -180,7 +189,7 @@ Commit your lockfile, the file that pins exact versions, and use `npm ci` where 
 
 **Fix it.** Revoke, do not just delete: a deleted copy still works for whoever has another. The order is in [I think something ran](./something-ran.md).
 
-**Bigman.** It notices git's plain text store ([`git.plaintext-credentials`](../rules.md#gitplaintext-credentials)), a new key that can log in to your account ([`ssh.key.added`](../rules.md#sshkeyadded)), and a program that opens a decoy file you set up with `bigman canary arm` ([`canary.event`](../rules.md#canaryevent)). The browser extension stops some lookalike addresses, not all: `npmjs.help` passes today. Bigman does not notice a program that reads your real keys, and does not yet list the tokens on your disk or keys without a passphrase.
+**Bigman.** It notices git's plain text store ([`git.plaintext-credentials`](../rules.md#gitplaintext-credentials)), a new key that can log in to your account ([`ssh.key.added`](../rules.md#sshkeyadded)), and a program that opens a decoy file you set up with `bigman canary arm` ([`canary.event`](../rules.md#canaryevent)). The browser extension stops some lookalike addresses, not all: `npmjs.help` passes today. Bigman does not notice a program that reads your real keys, and does not yet list the tokens on your disk. `bigman harden` points out an SSH key without a passphrase ([`harden.ssh.key_passphrase`](../rules.md#hardensshkey_passphrase)) and key files that other accounts can read ([`harden.files.private`](../rules.md#hardenfilesprivate)).
 
 ## Being reachable from the network
 

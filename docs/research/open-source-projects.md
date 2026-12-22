@@ -200,7 +200,8 @@ Most malicious releases are found within a day or so, and every major manager ca
 | uv | `exclude-newer`, accepts "24 hours". https://docs.astral.sh/uv/reference/settings/ | Not set |
 | pip | `--uploaded-prior-to`, accepts `P3D`. https://pip.pypa.io/en/stable/news/ | Not set |
 
-- **How**: a hardening suggestion next to `harden.npm.ignore_scripts`: `harden.packages.wait`, Info, one per manager in use, previewed and undoable. Older pnpm and Yarn releases have other defaults, so read the installed version. Raise to Review when someone turned a default off (`minimumReleaseAge: 0`), because it is an explicit loosening.
+- **Built** on 2026-12-22 as `harden.packages.wait`, with three days, versions and files checked again in [hardening.md](hardening.md#a-waiting-period-for-new-packages-hardenpackageswait). A value someone set to 0 is taken as their answer and not reported.
+- **How** (as first proposed): a hardening suggestion next to `harden.npm.ignore_scripts`: `harden.packages.wait`, Info, one per manager in use, previewed and undoable. Older pnpm and Yarn releases have other defaults, so read the installed version. Raise to Review when someone turned a default off (`minimumReleaseAge: 0`), because it is an explicit loosening.
 - **Effort**: small. **False positives**: none; it is a choice. State the cost: an urgent fix also waits, and npm documents that `npm audit fix` can be held back.
 
 ---

@@ -163,6 +163,12 @@ Every finding the desktop app, the `bigman` command and `bigmand` show comes fro
 | `harden.group.docker` | Review | Your account is in the docker group | HI-16 |
 | `harden.home.readable` | Review | Other accounts can open your home folder | CR-10 |
 | `harden.npm.ignore_scripts` | Info | npm runs dependency install scripts | SC-01 |
+| `harden.packages.wait` | Info | New package releases are installed at once | SC-05, SC-06, SC-03, SC-11 |
+| `harden.ssh.forward_agent` | Info | SSH lends your keys to every server | CR-09, NE-05 |
+| `harden.ssh.host_keys` | Info | SSH does not check a server's identity | NE-05 |
+| `harden.ssh.key_passphrase` | Info | An SSH key has no passphrase | CR-08 |
+| `harden.files.private` | Review | Other accounts can read your passwords or keys | CR-10 |
+| `harden.editor.workspace_trust` | Info | Cursor trusts every folder you open | SC-20, SC-24 |
 | `lynis.finding` | Review | Lynis recommendation | HI-24 |
 | `osv.advisory` | Review | A dependency has a published advisory | SC-05, SC-10 |
 | `yara.output` | Review | YARA-X rules matched | MW-01 |
@@ -1463,6 +1469,54 @@ What you can do: Remove access for others (chmod o-rwx); the undo restores the p
 npm runs preinstall, install and postinstall scripts from every dependency during npm install. Self-spreading npm worms in 2025 ran from those scripts.
 
 What you can do: Set ignore-scripts=true in your user .npmrc and rebuild only the packages that need it.
+
+## `harden.packages.wait`
+
+**New package releases are installed at once** (Info)
+
+A package manager you use (npm, pnpm, Yarn, Bun, uv or pip) installs a release the moment it is published. When someone takes over a package, the bad release is usually found and removed within hours or days, so a short wait skips it.
+
+What you can do: Add a waiting period of three days to your own settings file for that manager; the undo takes the line out again. Urgent security fixes wait too, unless you install one by name without the wait.
+
+## `harden.ssh.forward_agent`
+
+**SSH lends your keys to every server** (Info)
+
+~/.ssh/config turns on agent forwarding for every server. While you are connected, whoever runs a server can use the keys in your SSH agent to log in elsewhere as you.
+
+What you can do: Turn the line off, use ssh -J to reach a server through another, and add ForwardAgent only under a Host entry for a server you run yourself.
+
+## `harden.ssh.host_keys`
+
+**SSH does not check a server's identity** (Info)
+
+~/.ssh/config sets StrictHostKeyChecking to no for every server, so SSH connects even when a server's key is not the one it remembers.
+
+What you can do: Turn the line off. For scripts that connect to new servers, set StrictHostKeyChecking accept-new under a Host entry for them.
+
+## `harden.ssh.key_passphrase`
+
+**An SSH key has no passphrase** (Info)
+
+A private key in ~/.ssh is stored without a passphrase, so anyone who gets a copy of the file can log in as you. Bigman reads the file's header, which says whether it is locked, and not the key. Keys held in a security key are not reported.
+
+What you can do: Run ssh-keygen -p on the key and choose a passphrase; servers keep accepting it. Leave a key that a job uses with nobody there.
+
+## `harden.files.private`
+
+**Other accounts can read your passwords or keys** (Review)
+
+A file that holds passwords, keys, tokens or your shell history can be read by other accounts on this computer: its permissions allow it, and so does every folder on the way to it. Review when other people's accounts exist, Info otherwise.
+
+What you can do: Remove access for everyone but you (chmod); the undo restores each file's previous permissions.
+
+## `harden.editor.workspace_trust`
+
+**Cursor trusts every folder you open** (Info)
+
+Cursor turns workspace trust off by default, so a project can start its own tasks as soon as its folder is opened. VS Code asks first.
+
+What you can do: Set security.workspace.trust.enabled to true in Cursor's user settings; the undo takes the line out again.
 
 ## `lynis.finding`
 

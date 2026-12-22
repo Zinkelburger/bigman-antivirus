@@ -17,10 +17,10 @@ The prioritised plan built from these files is in [research/roadmap.md](../resea
 | [03 Distro packaging and install channels](./03-distro-packaging-and-install-channels.md) | DP- | 23 | 3 | 16 | 4 |
 | [04 Host integrity and hardening audit](./04-host-integrity-and-hardening-audit.md) | HI- | 25 | 0 | 23 | 2 |
 | [05 Malware families and detection](./05-malware-families-and-detection.md) | MW- | 24 | 0 | 23 | 1 |
-| [06 Credential and secret protection](./06-credential-and-secret-protection.md) | CR- | 22 | 0 | 9 | 13 |
+| [06 Credential and secret protection](./06-credential-and-secret-protection.md) | CR- | 22 | 0 | 10 | 12 |
 | [07 Network exposure and remote access](./07-network-exposure-and-remote-access.md) | NE- | 22 | 0 | 19 | 3 |
 | [08 Desktop and sandboxing](./08-desktop-and-sandboxing.md) | DS- | 22 | 0 | 13 | 9 |
-| **Total** | | **184** | **5** | **137** | **42** |
+| **Total** | | **184** | **5** | **138** | **41** |
 
 "Partial" usually means an existing workflow (ClamAV scans, `bigman check`, the startup baseline, the inventory's known-bad check, the canary or the browser extension) catches some indicators but not the threat as a whole.
 

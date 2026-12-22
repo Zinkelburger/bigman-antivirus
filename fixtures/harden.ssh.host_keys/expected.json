@@ -1,0 +1,8 @@
+{
+  "driver": "hardening",
+  "fires": [
+    "harden.ssh.host_keys"
+  ],
+  "about": "StrictHostKeyChecking no before any Host line in ~/.ssh/config.",
+  "input": "input.json"
+}

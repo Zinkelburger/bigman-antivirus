@@ -1,0 +1,23 @@
+{
+  "waits": [
+    {
+      "manager": "npm",
+      "version": "11.12.0",
+      "file": "/home/alice/.npmrc",
+      "edit": {
+        "path": "/home/alice/.npmrc",
+        "cuts": [
+          {
+            "at": 0,
+            "new": "min-release-age=3\n"
+          }
+        ]
+      }
+    },
+    {
+      "manager": "pnpm",
+      "version": "11.2.0",
+      "file": "/home/alice/.config/pnpm/config.yaml"
+    }
+  ]
+}

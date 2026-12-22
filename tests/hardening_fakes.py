@@ -8,7 +8,9 @@ hermetically and its administrator changes are exercised without root.
   Bigman finds these through BIGMAN_TEST_STAND_INS, never PATH, and debug builds
   only honour that variable. Creating `deny-pkexec` in the tools folder makes it exit 126, as when the
   password dialog is dismissed.
-- npm 10 keeps `ignore-scripts` in a file; kwriteconfig6 edits the private
+- npm keeps `ignore-scripts` in a file, says it is 10.9.8 unless a file
+  `npm-version` in the tools folder says otherwise, and reads
+  `min-release-age` from the private ~/.npmrc; kwriteconfig6 edits the private
   kscreenlockerrc; dbus-send does nothing; chmod runs the real one.
 
 Every suite also starts its children through this module (`hermetic` and
@@ -231,13 +233,18 @@ if program and pathlib.Path(program).parent == here:
 '''
 
 NPM = r'''
-import pathlib, sys
+import os, pathlib, sys
 setting = pathlib.Path(__file__).with_name('npm-ignore-scripts')
+version = pathlib.Path(__file__).with_name('npm-version')
+rc = pathlib.Path(os.environ['HOME']) / '.npmrc'
 args = sys.argv[1:]
 if args == ['--version']:
-    print('10.9.8')
+    print(version.read_text() if version.exists() else '10.9.8')
 elif args[:3] == ['config', 'get', 'ignore-scripts']:
     print(setting.read_text() if setting.exists() else 'false')
+elif args == ['config', 'get', 'min-release-age']:
+    lines = rc.read_text().splitlines() if rc.exists() else []
+    print(next((l.split('=', 1)[1] for l in lines if l.startswith('min-release-age=')), 'null'))
 elif args[:4] == ['config', 'set', 'ignore-scripts', 'true']:
     setting.write_text('true')
 elif args[:3] == ['config', 'delete', 'ignore-scripts']:

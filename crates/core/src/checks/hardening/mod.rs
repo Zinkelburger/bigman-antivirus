@@ -7,8 +7,13 @@
 //! `gather` reads the facts without root; `assess` turns them into suggestions
 //! and is pure, so fixtures drive it directly.
 pub mod change;
+pub mod edit;
+pub mod editor;
+pub mod files;
 pub mod firewall;
 pub mod gather;
+pub mod packages;
+pub mod ssh;
 
 use crate::{
     model::{now, Coverage, Report, Severity, SkipReason},
@@ -176,6 +181,16 @@ pub struct Inputs {
     pub encryption: Option<Vec<MountEncryption>>,
     /// None when the computer did not boot with UEFI or the variable is unreadable.
     pub secure_boot: Option<bool>,
+    /// The package managers you use, with their waiting periods.
+    pub waits: Vec<packages::Wait>,
+    /// Your ~/.ssh/config, as far as it applies to every server.
+    pub ssh_client: Option<ssh::Client>,
+    /// Private keys in ~/.ssh without a passphrase.
+    pub ssh_open_keys: Option<Vec<ssh::OpenKey>>,
+    /// Files with secrets that other accounts can read.
+    pub exposed_files: Option<Vec<files::Exposed>>,
+    /// Cursor's settings, when you use it.
+    pub cursor: Option<editor::Cursor>,
     /// What could not be read, and why.
     pub unread: Vec<(String, SkipReason, String)>,
 }
@@ -267,6 +282,17 @@ pub enum Before {
     },
     /// The home folder's permission bits.
     Mode { mode: u32 },
+    /// Files in the home folder and the permission bits each had.
+    Modes { files: Vec<(String, u32)> },
+    /// Lines Bigman added to a settings file, and whether it made the file
+    /// and the folder it is in.
+    Added {
+        text: String,
+        created: bool,
+        folder: bool,
+    },
+    /// Lines of a settings file that were turned off.
+    Lines { lines: Vec<String> },
 }
 
 /// A change Bigman made, kept so it can be undone later.
@@ -1370,6 +1396,10 @@ pub fn assess(
     screen_lock_rule(&mut b);
     boot_rules(&mut b);
     account_rules(&mut b);
+    packages::assess(&mut b);
+    ssh::assess(&mut b);
+    files::assess(&mut b);
+    editor::assess(&mut b);
     for (what, why, detail) in &inputs.unread {
         b.skip(what, *why, detail.clone());
     }
@@ -1524,7 +1554,7 @@ pub fn apply(store: &Store, id: &str, stop: &Cancel) -> Result<String> {
     undo_change(&s.id, &before)?;
     let before = match &work {
         Work::User(c) => {
-            c.apply(stop)?;
+            c.confirmed(store, stop)?;
             before
         }
         // What root found and replaced, when it says and Bigman can undo it;
@@ -1647,7 +1677,7 @@ pub fn undo_plan(store: &Store, id: &str) -> Result<(AppliedChange, Work)> {
 pub fn undo(store: &Store, id: &str, stop: &Cancel) -> Result<String> {
     let (a, work) = undo_plan(store, id)?;
     match &work {
-        Work::User(c) => c.apply(stop)?,
+        Work::User(c) => c.confirmed(store, stop)?,
         Work::Admin(op) => {
             crate::privileged::run(op, stop)?;
         }
@@ -1737,7 +1767,30 @@ pub fn undo_change(id: &str, before: &Before) -> Result<Work> {
         argv.extend(ports.iter().cloned());
         return admin(argv);
     }
+    let home = crate::store::home();
+    let yours = |c: Option<Change>| c.map(Work::User).ok_or_else(unexpected);
+    if let Some(manager) = id.strip_prefix(packages::RULE) {
+        let (
+            Some(manager),
+            Before::Added {
+                text,
+                created,
+                folder,
+            },
+        ) = (manager.strip_prefix(':'), before)
+        else {
+            return Err(unexpected());
+        };
+        return yours(packages::undo(manager, text, *created, *folder, &home));
+    }
     Ok(match (id, before) {
+        (editor::RULE, Before::Added { text, created, .. }) => {
+            yours(editor::undo(text, *created, &home))?
+        }
+        (ssh::FORWARD | ssh::HOST_KEYS, Before::Lines { lines }) => {
+            yours(ssh::undo(id, lines, &home))?
+        }
+        (files::RULE, Before::Modes { files }) => yours(files::undo(files, &home))?,
         ("harden.firewall.off", Before::Firewall { name }) => Work::Admin(Op::FirewallOff(
             Firewall::from_name(name).ok_or_else(unexpected)?,
         )),
@@ -1754,7 +1807,7 @@ pub fn undo_change(id: &str, before: &Before) -> Result<Work> {
             Work::User(Change::user(vec![run(&[
                 "chmod",
                 &format!("{mode:o}"),
-                &crate::store::home().to_string_lossy(),
+                &home.to_string_lossy(),
             ])]))
         }
         ("harden.screen_lock", Before::ScreenLock { desktop, settings })

@@ -1,0 +1,8 @@
+{
+  "driver": "hardening",
+  "fires": [
+    "harden.files.private"
+  ],
+  "about": "AWS keys other accounts can read, on a computer with a second account.",
+  "input": "input.json"
+}

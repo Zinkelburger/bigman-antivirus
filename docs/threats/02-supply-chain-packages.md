@@ -60,7 +60,7 @@
   - A runtime download of Bun or another interpreter from inside an install script.
   - Detached child processes that outlive `npm install`.
   - Read-only commands: `npm query ':attr(scripts, [postinstall])'`, `npm query ':attr(scripts, [preinstall])'`, `npm ls --all`, `npm config get ignore-scripts`, `npm config get allow-scripts`, `pnpm ignored-builds` (pnpm 10+), `find node_modules -name binding.gyp -not -path '*/node_modules/*/node_modules/*/node_modules/*'`.
-- **Bigman today:** Partial. Lockfiles add `lockfile.install-hook` and, in diff mode, `lockfile.new-install-hook`; npm packages with a `binding.gyp` and no install script get `package.gyp-build`, since npm builds them at install.
+- **Bigman today:** Partial. Lockfiles add `lockfile.install-hook` and, in diff mode, `lockfile.new-install-hook`; npm packages with a `binding.gyp` and no install script get `package.gyp-build`, since npm builds them at install. `bigman guard on` (opt-in) looks up everything `npm install` would bring before it runs, and stops when a record of the malicious-packages list covers a version; `bigmand` looks up what was installed within five minutes.
   - Covered: `package.lifecycle`, `package.script` and the `shell.*` rules on script text and referenced files, `.tgz` inspection without extraction, and `bigman package-policy` (writes `ignore-scripts=true`). `bigman inventory --check` finds listed malicious versions (`package.known-malicious`).
   - Covered: `harden.npm.ignore_scripts` (Info) suggests `ignore-scripts=true` in the user `.npmrc` on npm older than 12; npm 12 already blocks dependency scripts by default ([hardening research](../research/hardening.md)).
   - Gaps:
@@ -127,7 +127,7 @@
   - Wheel `RECORD` files listing `.pth` files outside the package's own directory.
   - `entry_points.txt` console scripts that shadow common commands (`pip`, `python`, `git`).
   - Read-only commands: `python3 -c 'import site,sys; print(site.getsitepackages(), site.getusersitepackages())'`, `find ~/.local/lib /usr/lib/python3*/site-packages /usr/local/lib -name '*.pth' -exec grep -l '^import' {} +`, `pip inspect` (JSON inventory, no network), `pip-audit` (vulnerabilities), `unzip -l pkg.whl`, `tar -tzf pkg.tar.gz`.
-- **Bigman today:** Partial. Wheels and sdists given to Inspect get `py.startup-code` (.pth import lines and sitecustomize, High when they decode, execute or connect), `py.entrypoint-shadow` and `py.setup-exec`; Python project folders get the same rules. `bigman inventory` lists what pip, pipx and uv installed for you, and `--check` compares it with the public list of malicious packages. `.pth` files already in `site-packages` are not read.
+- **Bigman today:** Partial. Wheels and sdists given to Inspect get `py.startup-code` (.pth import lines and sitecustomize, High when they decode, execute or connect), `py.entrypoint-shadow` and `py.setup-exec`; Python project folders get the same rules. `bigman inventory` lists what pip, pipx and uv installed for you, and `--check` compares it with the public list of malicious packages; `bigmand` does so within five minutes of an install. `harden.packages.wait` offers a three-day waiting period for uv and pip. `.pth` files already in `site-packages` are not read.
 - **Proposed mitigation / detection:**
   1. Extend `bigman packages` to accept `.whl` (zip) and `.tar.gz` sdists, without extracting to disk:
      - `py.pth-exec` (High): a `.pth` with an executable line.
@@ -203,10 +203,11 @@
   - Publish time within the last few hours, which is the case for most compromised versions caught within 1-12 hours.
   - On the maintainer side: write-capable tokens in `~/.npmrc` (`_authToken=`), `~/.pypirc`, `~/.cargo/credentials.toml`, `~/.gem/credentials` and `~/.config/gh/hosts.yml`.
 - **Bigman today:** Partial.
-  - `bigman inventory --check`, when you run it, compares the packages installed here and named in your projects' lockfiles with the OpenSSF malicious-packages list (`package.known-malicious`, High for a listed version). `bigman audit osv` reports such records as the same finding, apart from ordinary vulnerabilities.
+  - `bigmand` within five minutes of an install, and `bigman inventory --check` when you run it, compare the packages installed here and named in your projects' lockfiles with the OpenSSF malicious-packages list (`package.known-malicious`, High for a listed version). `bigman audit osv` reports such records as the same finding, apart from ordinary vulnerabilities.
   - `bigman inventory --find NAME@VERSION` answers whether a release named in the news is here, and where.
   - `shell.credentials` flags scripts referencing `.npmrc`/`NPM_TOKEN`.
   - `bigman doctor` detects Git's plaintext `store` helper, but not plaintext registry tokens.
+  - `harden.packages.wait` (Info) offers a three-day waiting period for new releases in npm, pnpm, Yarn, Bun, uv and pip, as a previewed, undoable line in your own settings file ([hardening research](../research/hardening.md)). A project's own setting is not read.
 - **Proposed mitigation / detection:**
   1. `osv.malicious` (High): split OSV results whose ID starts with `MAL-` (OpenSSF malicious-packages) from vulnerability advisories, with guidance to "treat the host as exposed and rotate credentials" rather than "update".
   2. Doctor `registry.plaintext-token` (Review): presence (not contents) of `_authToken` lines in `~/.npmrc`, `password` in `~/.pypirc`, `~/.cargo/credentials.toml` and `~/.gem/credentials`, with guidance on trusted publishing and short-lived tokens. Cross-reference: [credentials](./06-credential-and-secret-protection.md).
@@ -257,6 +258,7 @@
   - A project cloned or pulled into the usual code folders is checked for the hooks these worms commit: `repo.ai-hooks` and `repo.autorun-task`.
   - `bigman canary arm` places a decoy credential file, and a home-wide secret sweep that reads it produces a verified read receipt. This is one of the few signals that works after the fact.
   - `bigman changes` and `bigmand` watch `~/.bashrc`/`~/.zshrc`, which caught Nx's rc modification, and user systemd units.
+  - `harden.packages.wait` (Info) offers a waiting period, so a release a worm published hours ago is not installed (SC-05).
 - **Proposed mitigation / detection:**
   1. Feed-driven IOC sweep `bigman sweep supply-chain`: match file names, SHA-256 hashes and package@version lists from a signed, user-updatable JSON bundle (generated from OSV `MAL-` records and vendor IOC tables) against `node_modules`, `~/.npm/_cacache` index entries, `~/.bun/install/cache`, lockfiles and running process command lines. Read-only, offline once the bundle is downloaded.
   2. Repo-check rules from SC-20/SC-21 applied to every git checkout under a user-chosen root, such as `~/src`.
@@ -284,7 +286,7 @@
   - Packages created within days, with a single maintainer, near-zero downloads, and a repository URL that points at the *popular* project's GitHub (metadata spoofing).
   - Version numbers far above any plausible history.
   - Read-only: `npm view <name> time maintainers repository --json`, `pip index versions <name>`, `pip download --no-deps --no-binary :all: <name> -d /tmp/x` (downloads, does not install; inspect offline).
-- **Bigman today:** Partial. `bigman inventory --check`, when you run it, compares installed packages and lockfiles with the OpenSSF malicious-packages list, which holds reported typosquats (`package.known-malicious`). A name that merely resembles a popular one is not flagged.
+- **Bigman today:** Partial. Before an install (`bigman guard on`), within five minutes after one, and with `bigman inventory --check`, packages are compared with the OpenSSF malicious-packages list, which holds reported typosquats (`package.known-malicious`). A name that merely resembles a popular one is not flagged.
 - **Proposed mitigation / detection:**
   - Ship an offline, periodically refreshed list of the top ~5,000 names per ecosystem (derived from public download-count datasets), and flag `package.lookalike` (Review) for any dependency within edit distance 1 (2 for long names) or a separator/scope variant of a top name that is not itself in the list.
   - Apply the check in `bigman packages`, `--diff` mode and the browser extension's download scanning when a `.tgz`/`.whl`/`.gem` is downloaded.
@@ -363,7 +365,7 @@
   - 2022-03: `node-ipc` 10.1.1-10.1.2 overwrote files on hosts geolocated to Russia/Belarus (CVE-2022-23812), and `peacenotwar` wrote files to the desktop. https://github.com/advisories/GHSA-97m3-w2cp-4xx6, https://snyk.io/blog/peacenotwar-malicious-npm-node-ipc-package-vulnerability/
   - 2026-05-14: node-ipc again had three malicious versions flagged (reported by StepSecurity per secondary sources; details unverified here).
 - **What a defender inspects (indicators):** Code paths gated on locale, timezone, IP geolocation lookups or the presence of specific desktop paths. Writes to `~/Desktop` or `~/OneDrive`. Unbounded loops in install or import paths.
-- **Bigman today:** Partial: `bigman audit osv` reports the advisory once filed.
+- **Bigman today:** Partial: `bigman audit osv` reports the advisory once filed, and `harden.packages.wait` offers a waiting period that skips releases withdrawn within days.
 - **Proposed mitigation / detection:** A `js.geo-conditional` rule (Review) for references to IP-geolocation services or `Intl.DateTimeFormat().resolvedOptions().timeZone` combined with filesystem writes in lifecycle or entry files. Release-age cooldown guidance (SC-05).
 - **Test case idea:** A fixture JS file containing both a geolocation-API hostname string and `fs.writeFileSync`, inert. Expect `js.geo-conditional`.
 - **References:**
@@ -579,7 +581,7 @@
   - `Makefile`/`justfile` targets invoked by IDE tasks.
   - In the user's git config: `core.hooksPath` and `core.fsmonitor`.
   - Read-only: `git config --show-origin --get-regexp '^(core\.hookspath|core\.fsmonitor|filter\.|diff\..*\.textconv)'`, `find . -path ./node_modules -prune -o \( -name tasks.json -o -name .envrc -o -name devcontainer.json \) -print`, `jq '.tasks[] | select(.runOptions.runOn=="folderOpen")' .vscode/tasks.json`.
-- **Bigman today:** Covered for the files these tools read on open. The daemon's project watch runs these checks on every project cloned or unpacked into the usual code folders (`~/Projects`, `~/src`, `~/code` and similar, and Downloads) as soon as git finishes, and again after a pull, merge, checkout, reset or rebase, when only what the update added is said. `repo.autorun-task` is High when the task hides its output or downloads and runs code. `bigman repo-check` (on a folder, or on a GitHub, GitLab, Codeberg or Bitbucket URL before cloning) and project inspection report `repo.autorun-task`, `repo.envrc`, `repo.devcontainer-command` (High for initializeCommand), `repo.git-filter`, `repo.git-hooks` and `repo.git-config-command`. Nothing in the project is run, so what those commands then call is not followed.
+- **Bigman today:** Covered for the files these tools read on open. The daemon's project watch runs these checks on every project cloned or unpacked into the usual code folders (`~/Projects`, `~/src`, `~/code` and similar, and Downloads) as soon as git finishes, and again after a pull, merge, checkout, reset or rebase, when only what the update added is said. `repo.autorun-task` is High when the task hides its output or downloads and runs code. `bigman repo-check` (on a folder, or on a GitHub, GitLab, Codeberg or Bitbucket URL before cloning) and project inspection report `repo.autorun-task`, `repo.envrc`, `repo.devcontainer-command` (High for initializeCommand), `repo.git-filter`, `repo.git-hooks` and `repo.git-config-command`. Nothing in the project is run, so what those commands then call is not followed. `harden.editor.workspace_trust` (Info) reports Cursor running without workspace trust, which is its default, and offers the setting as a previewed, undoable change.
 - **Proposed mitigation / detection:** New `bigman repo-check DIR`, read-only and intended to run *before* opening a repo in an IDE. It can also be offered by the browser extension after a `git clone` URL is copied.
   - Rules:
     - `repo.ide-autorun` (High): `folderOpen` tasks.
@@ -826,7 +828,7 @@ Ecosystem tooling Bigman can optionally call, as it already does with OSV-Scanne
 3. **Scope of `repo-check`.** Should it run automatically over a configured `~/src` root on the existing 5-minute monitor (diffing `.vscode/`, `.claude/`, `.github/workflows/`, `.envrc`), or stay an explicit pre-open command to avoid surprising I/O across large trees?
 4. **AI-tool config privacy.** `~/.claude.json` and MCP configs contain tokens and project paths. Is it acceptable to parse them (key names and commands only, never values) in a "no telemetry" tool, and should reports redact project paths by default?
 5. **External tools.** Is it acceptable to shell out to `zizmor`, `guarddog`, `pip-audit`, `cargo audit`/`deny` when present, as with OSV-Scanner, or should Bigman port selected rules natively to keep the Rust-only, deterministic footprint?
-6. **Policy writing beyond npm.** `bigman package-policy` writes `ignore-scripts=true`. Should it also offer (with backup) npm 12 `allow-scripts`, pnpm `minimumReleaseAge`, yarn `npmMinimalAgeGate`, bun `minimumReleaseAge`, uv `exclude-newer`, and VS Code `task.allowAutomaticTasks: off`? Writing editor settings is a new class of change.
+6. **Policy writing beyond npm.** `bigman package-policy` writes `ignore-scripts=true`. Should it also offer npm 12 `allow-scripts`? The release-age settings of npm, pnpm, Yarn, Bun, uv and pip, and Cursor's workspace trust, are offered since 2026-12-22 as previewed, undoable changes under Hardening (`harden.packages.wait`, `harden.editor.workspace_trust`), in your own settings files and not in projects.
 7. **Sandbox rehearsal for packages.** Should `bigman sandbox` gain a mode to run a single package's lifecycle script offline with a fake HOME seeded with decoy credentials, reporting which decoys were read? This is high-signal, but it is dynamic execution of untrusted code even inside Bubblewrap.
 
 ### Items not fully verified (web search budget ran out during research)
@@ -834,6 +836,4 @@ Ecosystem tooling Bigman can optionally call, as it already does with OSV-Scanne
 - Axios attribution to UNC1069 (Google Threat Intelligence): secondary only.
 - PyPI incidents for Telnyx (4.87.1/4.87.2), `lightning` (2.6.2/2.6.3), Xinference (2.6.0-2.6.2) and `spellcheckpy`: secondary only.
 - GlassWorm 2026 wave counts (72/73 extensions): secondary only. Koi Security's original blog URLs now redirect to a Palo Alto Networks product page.
-- Exact units and defaults for yarn `npmMinimalAgeGate`, and pip support for relative `--uploaded-prior-to` durations: sources disagree.
-- Whether pnpm's `minimumReleaseAge` default of 1440 applies from pnpm 11 specifically. The docs show the default without a version; Socket attributes it to pnpm v11.
 - A reported October 2026 GhostAction resurgence: single low-quality source.

@@ -2292,6 +2292,21 @@
    ],
    "file": "docs/references/pages/bugzilla.redhat.com/show-bug-cgi-id-2379592-00811508.md"
   },
+  "https://bun.com/blog/bun-v1.3": {
+   "file": "docs/references/pages/bun.com/blog-bun-v1-3-26de6c87.md",
+   "cited_in": [
+    "docs/research/hardening.md"
+   ],
+   "wayback": "https://web.archive.org/web/20261213060951/https://bun.com/blog/bun-v1.3",
+   "title": "Bun 1.3",
+   "site": "Bun",
+   "published": "2025-10-10T20:00:00.000Z",
+   "captured": "2026-12-22T20:21:32Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "7414d7ef19299daa5fa4559ca33a599d9069c0d36ad9fbe402a9f665695fa9e1"
+  },
   "https://bun.com/docs/pm/cli/install": {
    "title": "bun install | Bun Docs",
    "site": "Bun",
@@ -2307,6 +2322,7 @@
   "https://bun.com/docs/runtime/bunfig": {
    "file": "docs/references/pages/bun.com/docs-runtime-bunfig-fa518315.md",
    "cited_in": [
+    "docs/research/hardening.md",
     "docs/research/open-source-projects.md"
    ],
    "wayback": "https://web.archive.org/web/20261221221605/https://bun.com/docs/runtime/bunfig",
@@ -2535,6 +2551,7 @@
    "sha256": "fac17fd8b671e29eff207ac757a3c6e42730a4c55ea8d0ed0af76a7a6fdc2e05",
    "wayback": "https://web.archive.org/web/20250201032307/https://code.visualstudio.com/docs/editor/workspace-trust",
    "cited_in": [
+    "docs/research/hardening.md",
     "docs/threats/02-supply-chain-packages.md"
    ],
    "file": "docs/references/pages/code.visualstudio.com/docs-editor-workspace-trust-40233c45.md"
@@ -2563,6 +2580,21 @@
     "docs/threats/01-phishing-social-engineering.md"
    ],
    "file": "docs/references/pages/cseweb.ucsd.edu/savage-papers-kdd09-pdf-41458490.md"
+  },
+  "https://cursor.com/docs/agent/security": {
+   "file": "docs/references/pages/cursor.com/docs-agent-security-c6ff26b0.md",
+   "cited_in": [
+    "docs/research/hardening.md"
+   ],
+   "wayback": "https://web.archive.org/web/20261028025018/https://cursor.com/docs/agent/security",
+   "title": "Agent security | SpaceXSI Docs",
+   "site": "SpaceXSI Docs",
+   "captured": "2026-12-22T20:21:33Z",
+   "via": "live",
+   "source_url": "https://docs.grok.com/build/agents-window/agent/security",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "e7b5fc96b958454d1f3832fbce65d46943f20c5435636a0cf978b60b2520f46c"
   },
   "https://cwe.mitre.org/data/definitions/22.html": {
    "title": "CWE - CWE-22: Improper Limitation of a Pathname to a Restricted Directory (5.0)",
@@ -2892,6 +2924,32 @@
     "docs/threats/03-distro-packaging-and-install-channels.md"
    ],
    "file": "docs/references/pages/docs.appimage.org/packaging-guide-optional-signatures-html-b48a0760.md"
+  },
+  "https://docs.astral.sh/uv/concepts/configuration-files/": {
+   "file": "docs/references/pages/docs.astral.sh/uv-concepts-configuration-files-3a7250bd.md",
+   "cited_in": [
+    "docs/research/hardening.md"
+   ],
+   "wayback": "https://web.archive.org/web/20261221005309/https://docs.astral.sh/uv/concepts/configuration-files/",
+   "title": "Configuration files | uv",
+   "captured": "2026-12-22T20:21:33Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "44d0beb3e3754ae2fd72ff5ba491ad064611908247502030aec7f25dcf873cb2"
+  },
+  "https://docs.astral.sh/uv/concepts/resolution/": {
+   "file": "docs/references/pages/docs.astral.sh/uv-concepts-resolution-487cc5f0.md",
+   "cited_in": [
+    "docs/research/hardening.md"
+   ],
+   "wayback": "https://web.archive.org/web/20261221130316/https://docs.astral.sh/uv/concepts/resolution/",
+   "title": "Resolution | uv",
+   "captured": "2026-12-22T20:21:37Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "271f183a0db2561f7d3f736c5c3e89f5e5ea787021064ceb91b9a3bcd9c29884"
   },
   "https://docs.astral.sh/uv/reference/cli/": {
    "title": "Commands | uv",
@@ -3385,6 +3443,7 @@
   "https://docs.npmjs.com/cli/v11/using-npm/config": {
    "file": "docs/references/pages/docs.npmjs.com/cli-v11-using-npm-config-64e8affe.md",
    "cited_in": [
+    "docs/research/hardening.md",
     "docs/research/open-source-projects.md"
    ],
    "wayback": "https://web.archive.org/web/20261122231338/https://docs.npmjs.com/cli/v11/using-npm/config/",
@@ -4824,6 +4883,20 @@
    ],
    "file": "docs/references/pages/github.com/aquasecurity-vuln-list-28c44a56.md"
   },
+  "https://github.com/astral-sh/uv/releases/tag/0.9.17": {
+   "file": "docs/references/pages/github.com/astral-sh-uv-releases-tag-0-9-17-e589e521.md",
+   "cited_in": [
+    "docs/research/hardening.md"
+   ],
+   "wayback": "https://web.archive.org/web/20261103160755/https://github.com/astral-sh/uv/releases/tag/0.9.17",
+   "title": "Release 0.9.17 · astral-sh/uv",
+   "site": "GitHub",
+   "captured": "2026-12-22T20:21:34Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "5db3c57186c4322511f6e4d874c3466a5a1ba1157918138162e6e60be5e21617"
+  },
   "https://github.com/awslabs/git-secrets": {
    "title": "GitHub - awslabs/git-secrets: Prevents you from committing secrets and credentials into git repositories",
    "site": "GitHub",
@@ -5736,6 +5809,20 @@
    ],
    "file": "docs/references/pages/github.com/netblue30-firejail-87690bc2.md"
   },
+  "https://github.com/npm/cli/releases/tag/v11.10.0": {
+   "file": "docs/references/pages/github.com/npm-cli-releases-tag-v11-10-0-d91fc7a1.md",
+   "cited_in": [
+    "docs/research/hardening.md"
+   ],
+   "wayback": "https://web.archive.org/web/20261221141817/https://github.com/npm/cli/releases/tag/v11.10.0",
+   "title": "Release v11.10.0 · npm/cli",
+   "site": "GitHub",
+   "captured": "2026-12-22T20:21:39Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "0bcc23c2fb4c1bbe62eaa7266d778b82ad15b9a777122705d466b2c4eaf336c3"
+  },
   "https://github.com/npm/cli/releases/tag/v12.0.0": {
    "file": "docs/references/pages/github.com/npm-cli-releases-tag-v12-0-0-66eec7ff.md",
    "cited_in": [
@@ -5811,6 +5898,7 @@
    "sha256": "f7def3693eb111eb5f338bd8f234ff48356a39a17902b8b2d0d7c1e9b52dc8ce",
    "wayback": "https://web.archive.org/web/20261023130016/https://github.com/openssh/openssh-portable/blob/master/PROTOCOL.key",
    "cited_in": [
+    "docs/research/hardening.md",
     "docs/threats/06-credential-and-secret-protection.md"
    ],
    "file": "docs/references/pages/github.com/openssh-openssh-portable-blob-master-protocol-key-e06fe015.md"
@@ -5945,6 +6033,34 @@
    "http_status": 200,
    "content_type": "text/html",
    "sha256": "c99c5c7c96141665a63c3eee6bd6e153a724b22acaaeb7a090b8c7fed3fbacef"
+  },
+  "https://github.com/pnpm/pnpm/releases/tag/v10.16.0": {
+   "file": "docs/references/pages/github.com/pnpm-pnpm-releases-tag-v10-16-0-53256f20.md",
+   "cited_in": [
+    "docs/research/hardening.md"
+   ],
+   "wayback": "https://web.archive.org/web/20261022225553/https://github.com/pnpm/pnpm/releases/tag/v10.16.0",
+   "title": "Release pnpm 10.16 · pnpm/pnpm",
+   "site": "GitHub",
+   "captured": "2026-12-22T20:21:44Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "de20d532f6044e254ef10382e82cbb35186d5e94faba23d926042972c37dd615"
+  },
+  "https://github.com/pnpm/pnpm/releases/tag/v11.0.0": {
+   "file": "docs/references/pages/github.com/pnpm-pnpm-releases-tag-v11-0-0-e14ba032.md",
+   "cited_in": [
+    "docs/research/hardening.md"
+   ],
+   "wayback": "https://web.archive.org/web/20261023175858/https://github.com/pnpm/pnpm/releases/tag/v11.0.0",
+   "title": "Release pnpm 11 · pnpm/pnpm",
+   "site": "GitHub",
+   "captured": "2026-12-22T20:21:46Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "637439033c4786da06e45b1ada55b7c3b4a6aa5b80ad61c6c6f5e1c5e9459335"
   },
   "https://github.com/praetorian-inc/noseyparker": {
    "title": "GitHub - praetorian-inc/noseyparker: Nosey Parker is a command-line tool that finds secrets and sensitive information in textual data and Git history.",
@@ -6371,6 +6487,34 @@
     "docs/threats/04-host-integrity-and-hardening-audit.md"
    ],
    "file": "docs/references/pages/github.com/wazuh-wazuh-tree-master-ruleset-rootcheck-e45b3cc6.md"
+  },
+  "https://github.com/yarnpkg/berry/releases/tag/%40yarnpkg%2Fcli%2F4.10.0": {
+   "file": "docs/references/pages/github.com/yarnpkg-berry-releases-tag-40yarnpkg-2fcli-2f4-10-0-dbcd6b09.md",
+   "cited_in": [
+    "docs/research/hardening.md"
+   ],
+   "wayback": "https://web.archive.org/web/20261110051135/https://github.com/yarnpkg/berry/releases/tag/%40yarnpkg%2Fcli%2F4.10.0",
+   "title": "Release v4.10.0 · yarnpkg/berry",
+   "site": "GitHub",
+   "captured": "2026-12-22T20:21:48Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "ea350fb1a854cad32142c626a68f9a20c4c434f09a26e3f9a620d036760a09d5"
+  },
+  "https://github.com/yarnpkg/berry/releases/tag/%40yarnpkg%2Fcli%2F4.15.0": {
+   "file": "docs/references/pages/github.com/yarnpkg-berry-releases-tag-40yarnpkg-2fcli-2f4-15-0-2dde1a0d.md",
+   "cited_in": [
+    "docs/research/hardening.md"
+   ],
+   "wayback": "https://web.archive.org/web/20260608092136/https://github.com/yarnpkg/berry/releases/tag/%40yarnpkg%2Fcli%2F4.15.0",
+   "title": "Release v4.15.0 · yarnpkg/berry",
+   "site": "GitHub",
+   "captured": "2026-12-22T20:21:50Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "d114158a1cf353bf2c28d2ec3222db0d5e1c6f2b6ad5e528580423d8453a50b8"
   },
   "https://github.com/zizmorcore/zizmor": {
    "title": "GitHub - zizmorcore/zizmor: Static analysis for GitHub Actions (and more)",
@@ -7135,6 +7279,7 @@
    "via": "live",
    "sha256": "7381696a690d349ab50e6e86d4760838ed0e123a75d04061ad2a4847c27d7805",
    "cited_in": [
+    "docs/research/hardening.md",
     "docs/threats/06-credential-and-secret-protection.md"
    ],
    "file": "docs/references/pages/man.openbsd.org/ssh-keygen-876a2faa.md"
@@ -7145,6 +7290,7 @@
    "via": "live",
    "sha256": "27b86744bdf4423258f63169042e114a3376e34d7ace5dbce6034483356d79ea",
    "cited_in": [
+    "docs/research/hardening.md",
     "docs/threats/06-credential-and-secret-protection.md",
     "docs/threats/07-network-exposure-and-remote-access.md"
    ],
@@ -7497,6 +7643,7 @@
    "sha256": "38283f3b4c7ecb063d588ce1adec974fb26654680f144bcd37439076c5a648f1",
    "wayback": "https://web.archive.org/web/20261019111315/https://matrix.org/blog/2019/05/08/post-mortem-and-remediations-for-apr-11-security-incident/",
    "cited_in": [
+    "docs/research/hardening.md",
     "docs/threats/06-credential-and-secret-protection.md"
    ],
    "file": "docs/references/pages/matrix.org/blog-2019-05-08-post-mortem-and-remediations-for-apr-11-security-incident-17e8e19c.md"
@@ -8090,6 +8237,19 @@
    ],
    "file": "docs/references/pages/phabricator.kde.org/r120-637cd0bf62e419b8038cb9b1565089fbd341ee7a-c4e98c7d.md"
   },
+  "https://pip.pypa.io/en/stable/cli/pip_install/": {
+   "file": "docs/references/pages/pip.pypa.io/en-stable-cli-pip-install-b533bc77.md",
+   "cited_in": [
+    "docs/research/hardening.md"
+   ],
+   "wayback": "https://web.archive.org/web/20261221142317/https://pip.pypa.io/en/stable/cli/pip_install/",
+   "title": "pip install - pip documentation v26.3.1ContentsMenuExpandLight modeDark modeAuto light/dark, in light modeAuto light/dark, in dark mode",
+   "captured": "2026-12-22T20:21:36Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "cdc167be5b4c53ec4a4a673ef9d2b661f9fb285efbd1fe8e811eeddc6db49169"
+  },
   "https://pip.pypa.io/en/stable/news/": {
    "file": "docs/references/pages/pip.pypa.io/en-stable-news-786ac7cb.md",
    "cited_in": [
@@ -8103,6 +8263,60 @@
    "content_type": "text/html",
    "sha256": "19dd5415ec72abc701ca8223ad58f9ff9b64a0c3e9e1cc763ecaa9c513ddc63c"
   },
+  "https://pip.pypa.io/en/stable/topics/configuration/": {
+   "file": "docs/references/pages/pip.pypa.io/en-stable-topics-configuration-1856cc5e.md",
+   "cited_in": [
+    "docs/research/hardening.md"
+   ],
+   "wayback": "https://web.archive.org/web/20261220220629/https://pip.pypa.io/en/stable/topics/configuration/",
+   "title": "Configuration - pip documentation v26.3.1ContentsMenuExpandLight modeDark modeAuto light/dark, in light modeAuto light/dark, in dark mode",
+   "captured": "2026-12-22T20:21:40Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "fdc155fb3f7f15ff6b0526e7fb8104787026d839d1feb6641b3ddedc4e703353"
+  },
+  "https://pip.pypa.io/en/stable/user_guide/": {
+   "file": "docs/references/pages/pip.pypa.io/en-stable-user-guide-16d80093.md",
+   "cited_in": [
+    "docs/research/hardening.md"
+   ],
+   "wayback": "https://web.archive.org/web/20261219010218/https://pip.pypa.io/en/stable/user_guide/",
+   "title": "User Guide - pip documentation v26.3.1ContentsMenuExpandLight modeDark modeAuto light/dark, in light modeAuto light/dark, in dark mode",
+   "captured": "2026-12-22T20:21:42Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "52f5faff30b7f468ed6167343bfb595f7ddc533f0b1244c93dbc85080c0d8e85"
+  },
+  "https://pnpm.io/10.x/cli/config": {
+   "file": "docs/references/pages/pnpm.io/10-x-cli-config-069bfd99.md",
+   "cited_in": [
+    "docs/research/hardening.md"
+   ],
+   "wayback": "https://web.archive.org/web/20260716232854/https://pnpm.io/10.x/cli/config",
+   "title": "pnpm config | pnpm",
+   "site": "pnpm",
+   "captured": "2026-12-22T20:21:37Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "1f0b71b5fcdfb25580777979a2b4be320055b061d435444d1cf7968d3aa4e414"
+  },
+  "https://pnpm.io/10.x/settings": {
+   "file": "docs/references/pages/pnpm.io/10-x-settings-fd28b93d.md",
+   "cited_in": [
+    "docs/research/hardening.md"
+   ],
+   "wayback": "https://web.archive.org/web/20260908050614/https://pnpm.io/10.x/settings",
+   "title": "Settings (pnpm-workspace.yaml) | pnpm",
+   "site": "pnpm",
+   "captured": "2026-12-22T20:21:40Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "fc83352da5901e7cb42d7b4df0b963a5a7528c38c2d83095503f58b8ea3e2259"
+  },
   "https://pnpm.io/cli/approve-builds": {
    "title": "pnpm approve-builds | pnpm",
    "site": "pnpm",
@@ -8114,6 +8328,20 @@
     "REVIEW.md"
    ],
    "file": "docs/references/pages/pnpm.io/cli-approve-builds-ce872f92.md"
+  },
+  "https://pnpm.io/configuring": {
+   "file": "docs/references/pages/pnpm.io/configuring-07bc9c10.md",
+   "cited_in": [
+    "docs/research/hardening.md"
+   ],
+   "wayback": "https://web.archive.org/web/20261215103736/https://pnpm.io/configuring",
+   "title": "Configuring | pnpm",
+   "site": "pnpm",
+   "captured": "2026-12-22T20:21:43Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "eb407e60717adfdbfd488161e349119f3fb6776e4907be70d184adf03f725093"
   },
   "https://pnpm.io/settings#minimumreleaseage": {
    "title": "Settings (pnpm-workspace.yaml) | pnpm",
@@ -8140,6 +8368,20 @@
    "http_status": 200,
    "content_type": "text/html",
    "sha256": "71c707576f0e7cce2711c511e49def121eea753bd24f28daa934af84026ad1c2"
+  },
+  "https://pnpm.io/settings/dependency-resolution": {
+   "file": "docs/references/pages/pnpm.io/settings-dependency-resolution-185f8e92.md",
+   "cited_in": [
+    "docs/research/hardening.md"
+   ],
+   "wayback": "https://web.archive.org/web/20261216212902/https://pnpm.io/settings/dependency-resolution",
+   "title": "Dependency Resolution Settings | pnpm",
+   "site": "pnpm",
+   "captured": "2026-12-22T20:21:49Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "80d1d9400bb1e3a0d55f9c70c06da35122ee2cd8b3ca0c20f817a4a6eef49da4"
   },
   "https://pnpm.io/supply-chain-security": {
    "title": "Mitigating supply chain attacks | pnpm",
@@ -9509,6 +9751,20 @@
     "docs/threats/08-desktop-and-sandboxing.md"
    ],
    "file": "docs/references/pages/thehackernews.com/2025-08-transparent-tribe-targets-indian-govt-html-cd91e046.md"
+  },
+  "https://thehackernews.com/2025/09/cursor-ai-code-editor-flaw-enables.html": {
+   "file": "docs/references/pages/thehackernews.com/2025-09-cursor-ai-code-editor-flaw-enables-html-7637a823.md",
+   "cited_in": [
+    "docs/research/hardening.md"
+   ],
+   "wayback": "https://web.archive.org/web/20260817020219/https://thehackernews.com/2025/09/cursor-ai-code-editor-flaw-enables.html",
+   "title": "Cursor AI Code Editor Flaw Enables Silent Code Execution via Malicious Repositories",
+   "site": "The Hacker News",
+   "captured": "2026-12-22T20:30:29Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "845593fab856523cf1b037f34684420fe37478b90358e9179c6c52cb207f4f39"
   },
   "https://thehackernews.com/2025/09/first-malicious-mcp-server-found.html": {
    "title": "First Malicious MCP Server Found Stealing Emails in Rogue Postmark-MCP Package",
@@ -12999,6 +13255,7 @@
   "https://yarnpkg.com/configuration/yarnrc": {
    "file": "docs/references/pages/yarnpkg.com/configuration-yarnrc-46db0fc3.md",
    "cited_in": [
+    "docs/research/hardening.md",
     "docs/research/open-source-projects.md"
    ],
    "wayback": "https://web.archive.org/web/20261217193238/https://yarnpkg.com/configuration/yarnrc",

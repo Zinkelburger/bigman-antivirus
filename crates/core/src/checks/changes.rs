@@ -1117,7 +1117,18 @@ pub fn restore_previous_baseline(store: &Store) -> Result<()> {
     std::fs::remove_file(store.root.join("baseline-previous.json"))?;
     Ok(())
 }
-/// When you last said you recognise the startup files: the baseline's time.
+/// The digest of each file as it is now, None when it is not there, for
+/// [`own_edits`] once they are edited.
+pub fn as_they_are(files: impl IntoIterator<Item = PathBuf>) -> Vec<(PathBuf, Option<String>)> {
+    files
+        .into_iter()
+        .map(|p| {
+            let had = std::fs::read(&p).ok().map(|b| crate::store::digest(&b));
+            (p, had)
+        })
+        .collect()
+}
+
 /// After Bigman edited startup files at your request: the list you recognise
 /// takes in those that were as it had them before the edit. `before` holds each
 /// file and the digest it had, None when it was not there. Anything else that
@@ -1141,6 +1152,7 @@ pub fn own_edits(store: &Store, before: &[(PathBuf, Option<String>)]) -> Result<
     store.write("baseline.json", &kept)
 }
 
+/// When you last said you recognise the startup files: the baseline's time.
 pub fn baseline_at(store: &Store) -> Option<u64> {
     std::fs::metadata(store.root.join("baseline.json"))
         .and_then(|m| m.modified())

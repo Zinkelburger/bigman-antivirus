@@ -21,7 +21,7 @@ use crate::{
     export::record::rfc3339,
     model::now,
     runner::{self, Cancel},
-    store::{digest, read_file, Store},
+    store::{read_file, Store},
 };
 use anyhow::{bail, Result};
 use command::{Ask, Named};
@@ -376,15 +376,7 @@ fn apply_to(store: &Store, shells: &Shells, remove: bool, wait: Option<u32>) -> 
     if remove && list.is_empty() {
         bail!("It is not on, so there is nothing to turn off");
     }
-    let before: Vec<(PathBuf, Option<String>)> = list
-        .iter()
-        .map(|e| {
-            (
-                e.path.clone(),
-                std::fs::read(&e.path).ok().map(|b| digest(&b)),
-            )
-        })
-        .collect();
+    let before = crate::checks::changes::as_they_are(list.iter().map(|e| e.path.clone()));
     if !remove {
         let mut set = settings(store);
         let first = !store.root.join(SETTINGS).exists();

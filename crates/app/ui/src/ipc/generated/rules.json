@@ -1710,6 +1710,71 @@
     ]
   },
   {
+    "id": "harden.packages.wait",
+    "severity": "info",
+    "title": "New package releases are installed at once",
+    "explanation": "A package manager you use (npm, pnpm, Yarn, Bun, uv or pip) installs a release the moment it is published. When someone takes over a package, the bad release is usually found and removed within hours or days, so a short wait skips it.",
+    "remediation": "Add a waiting period of three days to your own settings file for that manager; the undo takes the line out again. Urgent security fixes wait too, unless you install one by name without the wait.",
+    "threats": [
+      "SC-05",
+      "SC-06",
+      "SC-03",
+      "SC-11"
+    ]
+  },
+  {
+    "id": "harden.ssh.forward_agent",
+    "severity": "info",
+    "title": "SSH lends your keys to every server",
+    "explanation": "~/.ssh/config turns on agent forwarding for every server. While you are connected, whoever runs a server can use the keys in your SSH agent to log in elsewhere as you.",
+    "remediation": "Turn the line off, use ssh -J to reach a server through another, and add ForwardAgent only under a Host entry for a server you run yourself.",
+    "threats": [
+      "CR-09",
+      "NE-05"
+    ]
+  },
+  {
+    "id": "harden.ssh.host_keys",
+    "severity": "info",
+    "title": "SSH does not check a server's identity",
+    "explanation": "~/.ssh/config sets StrictHostKeyChecking to no for every server, so SSH connects even when a server's key is not the one it remembers.",
+    "remediation": "Turn the line off. For scripts that connect to new servers, set StrictHostKeyChecking accept-new under a Host entry for them.",
+    "threats": [
+      "NE-05"
+    ]
+  },
+  {
+    "id": "harden.ssh.key_passphrase",
+    "severity": "info",
+    "title": "An SSH key has no passphrase",
+    "explanation": "A private key in ~/.ssh is stored without a passphrase, so anyone who gets a copy of the file can log in as you. Bigman reads the file's header, which says whether it is locked, and not the key. Keys held in a security key are not reported.",
+    "remediation": "Run ssh-keygen -p on the key and choose a passphrase; servers keep accepting it. Leave a key that a job uses with nobody there.",
+    "threats": [
+      "CR-08"
+    ]
+  },
+  {
+    "id": "harden.files.private",
+    "severity": "review",
+    "title": "Other accounts can read your passwords or keys",
+    "explanation": "A file that holds passwords, keys, tokens or your shell history can be read by other accounts on this computer: its permissions allow it, and so does every folder on the way to it. Review when other people's accounts exist, Info otherwise.",
+    "remediation": "Remove access for everyone but you (chmod); the undo restores each file's previous permissions.",
+    "threats": [
+      "CR-10"
+    ]
+  },
+  {
+    "id": "harden.editor.workspace_trust",
+    "severity": "info",
+    "title": "Cursor trusts every folder you open",
+    "explanation": "Cursor turns workspace trust off by default, so a project can start its own tasks as soon as its folder is opened. VS Code asks first.",
+    "remediation": "Set security.workspace.trust.enabled to true in Cursor's user settings; the undo takes the line out again.",
+    "threats": [
+      "SC-20",
+      "SC-24"
+    ]
+  },
+  {
     "id": "lynis.finding",
     "severity": "review",
     "title": "Lynis recommendation",
