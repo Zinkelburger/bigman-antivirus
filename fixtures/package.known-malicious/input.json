@@ -1,0 +1,46 @@
+{
+  "items": [
+    {
+      "kind": "project_package",
+      "ecosystem": "npm",
+      "name": "chalk",
+      "version": "5.6.1",
+      "about": "",
+      "places": [
+        "/home/user/Projects/shop/package-lock.json"
+      ],
+      "found_in": 1
+    },
+    {
+      "kind": "project_package",
+      "ecosystem": "npm",
+      "name": "debug",
+      "version": "4.4.3",
+      "about": "",
+      "places": [
+        "/home/user/Projects/shop/package-lock.json"
+      ],
+      "found_in": 1
+    }
+  ],
+  "lists": {
+    "packages": {
+      "npm chalk": [
+        {
+          "id": "MAL-2025-46969",
+          "versions": [
+            "5.6.1"
+          ]
+        }
+      ],
+      "npm debug": [
+        {
+          "id": "MAL-2025-46974",
+          "versions": [
+            "4.4.2"
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -15,7 +15,7 @@ use crate::{
     runner::Cancel,
     store::read_file,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -34,7 +34,7 @@ const DEPTH: usize = 6;
 /// Places kept for one item; the rest are counted.
 const MAX_PLACES: usize = 10;
 
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     EditorExtension,
@@ -771,7 +771,7 @@ fn projects(roots: &[PathBuf], stop: &Cancel, f: &mut Found) {
                 match lockfile::parse(format, &t) {
                     Ok(list) => list
                         .iter()
-                        .filter(|p| lockfile::from_registry(p))
+                        .filter(|p| lockfile::from_registry(format, p))
                         .for_each(|p| add(eco, &p.name, &p.version)),
                     Err(e) => f.skip(
                         path.display().to_string(),

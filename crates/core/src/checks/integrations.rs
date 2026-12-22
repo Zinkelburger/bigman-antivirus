@@ -84,6 +84,11 @@ pub fn osv_findings(r: &mut Report, json: &str) -> bool {
         .flatten()
     {
         for vuln in package["vulnerabilities"].as_array().into_iter().flatten() {
+            // OpenSSF's records of malicious packages come in the same list.
+            if let Some(id) = vuln["id"].as_str().filter(|id| id.starts_with("MAL-")) {
+                r.add("package.known-malicious", Severity::High, &format!("{} is on a public list of malicious packages", package["package"]["name"].as_str().unwrap_or("A package")), format!("{}@{}, record {id}\n{}", package["package"]["name"], package["package"]["version"], vuln["summary"]), "Do not install the project. If you did, treat every key and token your account could read as copied: replace them from another computer, then remove the package.");
+                continue;
+            }
             r.add("osv.advisory", Severity::Review, vuln["id"].as_str().unwrap_or("Dependency advisory"), format!("{}@{}\n{}", package["package"]["name"], package["package"]["version"], vuln["summary"]), "Review affected and fixed versions in the advisory. A vulnerability is not evidence of installed malware.");
         }
     }

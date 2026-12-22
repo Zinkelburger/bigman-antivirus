@@ -790,7 +790,7 @@ Ecosystem tooling Bigman can optionally call, as it already does with OSV-Scanne
 | Tool | URL | License | What we can borrow | Caveats |
 |---|---|---|---|---|
 | OSV-Scanner | https://github.com/google/osv-scanner | Apache-2.0 | Lockfile parsers for 20+ formats; `MAL-` records via OSV | Already integrated; needs network unless using offline DB mode |
-| OpenSSF malicious-packages | https://github.com/ossf/malicious-packages | Apache-2.0 (data CC-BY-4.0 per repo, verify) | Ground-truth malicious package@version list across npm/PyPI/crates/RubyGems/Go/VS Code | Lag of hours to days after publication |
+| OpenSSF malicious-packages | https://github.com/ossf/malicious-packages | Apache-2.0 | Ground-truth malicious package@version list across npm/PyPI/crates/RubyGems/Go/VS Code | Lag of hours to days after publication |
 | OpenSSF package-analysis | https://github.com/ossf/package-analysis | Apache-2.0 | Dynamic-analysis indicator categories (file, network and command observations at install) for sandbox rule naming | Runs packages in gVisor; Bigman should only borrow the categories |
 | GuardDog (Datadog) | https://github.com/DataDog/guarddog | Apache-2.0 | Semgrep and YARA heuristics for PyPI/npm/Go/RubyGems/GitHub Actions: `exec-base64`, `download-executable`, `cmd-overwrite`, `typosquatting`, `npm-install-script`, `shady-links`, `steganography` | Semgrep dependency; port selected regex rules natively |
 | zizmor | https://github.com/zizmorcore/zizmor | MIT | GitHub Actions audits: `dangerous-triggers`, `template-injection`, `unpinned-uses`, `cache-poisoning`, `excessive-permissions`, `artipacked` | Rust; could be an optional external tool like OSV |

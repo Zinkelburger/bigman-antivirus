@@ -1,0 +1,8 @@
+{
+  "driver": "known-bad",
+  "fires": [
+    "package.known-malicious"
+  ],
+  "about": "The compromised chalk release of September 2025 in a lockfile; the release after it is not listed.",
+  "input": "input.json"
+}

@@ -19,6 +19,7 @@ pub mod integrations;
 pub mod inventory;
 pub mod isolated;
 pub mod known;
+pub mod known_bad;
 pub mod langpkg;
 pub mod lockfile;
 #[cfg(test)]

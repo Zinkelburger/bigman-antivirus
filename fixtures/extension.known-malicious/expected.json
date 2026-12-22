@@ -1,0 +1,8 @@
+{
+  "driver": "known-bad",
+  "fires": [
+    "extension.known-malicious"
+  ],
+  "about": "An editor extension the Marketplace removed as malware, and one it removed as spam, which is not a finding.",
+  "input": "input.json"
+}

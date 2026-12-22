@@ -73,6 +73,14 @@ enum Commands {
         /// when it is, 0 when not, 2 when not in what could be read.
         #[arg(long, value_name = "NAME[@VERSION]")]
         find: Option<String>,
+        /// Compare all of it with public lists of malicious packages and
+        /// extensions. Downloads the lists (about 55 MB, at most once a day);
+        /// nothing about this computer is sent.
+        #[arg(long, conflicts_with_all = ["find", "cyclonedx"])]
+        check: bool,
+        /// With --check: use the lists already downloaded.
+        #[arg(long, requires = "check")]
+        offline: bool,
         /// Print a CycloneDX 1.6 document, for a scanner or an asset list.
         #[arg(long, conflicts_with = "find")]
         cyclonedx: bool,
@@ -784,7 +792,21 @@ fn run() -> Result<()> {
             Some(r)
         }
         Some(Commands::Doctor) => Some(doctor::doctor(&store, &stop)?),
-        Some(Commands::Inventory { find, cyclonedx }) => {
+        Some(Commands::Inventory {
+            check: true,
+            offline,
+            ..
+        }) => {
+            let all = inventory::take(&inventory::Where::current(), &stop);
+            let opts = checks::advisories::Options {
+                offline,
+                ..Default::default()
+            };
+            Some(checks::known_bad::check(&store, &all, opts, &stop)?)
+        }
+        Some(Commands::Inventory {
+            find, cyclonedx, ..
+        }) => {
             let all = inventory::take(&inventory::Where::current(), &stop);
             if cyclonedx {
                 println!("{}", serde_json::to_string_pretty(&all.cyclonedx())?);

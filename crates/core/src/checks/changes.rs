@@ -30,12 +30,17 @@ const SYSTEM_BIN: [&str; 4] = ["/usr/bin", "/usr/sbin", "/bin", "/sbin"];
 /// are identified by size, inode and change time instead (see `fingerprint`).
 const HASHED: u64 = 256 * 1024;
 /// Where editors built on VS Code keep installed extensions, under your home.
-const EDITOR_EXTENSIONS: [&str; 7] = [
+const EDITOR_EXTENSIONS: [&str; 11] = [
     ".vscode/extensions",
     ".vscode-insiders/extensions",
     ".vscode-oss/extensions",
     ".cursor/extensions",
     ".windsurf/extensions",
+    // Where an editor on another computer puts them when it connects here.
+    ".vscode-server/extensions",
+    ".vscode-server-insiders/extensions",
+    ".cursor-server/extensions",
+    ".windsurf-server/extensions",
     ".var/app/com.visualstudio.code/data/vscode/extensions",
     ".var/app/com.vscodium.codium/data/codium/extensions",
 ];

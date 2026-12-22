@@ -296,6 +296,30 @@ fn run(dir: &Path, expected: &Expected) -> BTreeSet<String> {
                 .map(|i| i.rule)
                 .collect();
         }
+        "known-bad" => {
+            let v = json();
+            // The registry is one of a fixed set, so items are built by hand.
+            let items: Vec<checks::inventory::Item> = v["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|i| checks::inventory::Item {
+                    kind: serde_json::from_value(i["kind"].clone()).unwrap(),
+                    ecosystem: match i["ecosystem"].as_str() {
+                        Some("npm") => Some(checks::inventory::NPM),
+                        Some("VSCode") => Some(checks::inventory::VSCODE),
+                        _ => None,
+                    },
+                    name: i["name"].as_str().unwrap().into(),
+                    version: i["version"].as_str().unwrap().into(),
+                    about: String::new(),
+                    places: serde_json::from_value(i["places"].clone()).unwrap(),
+                    found_in: 1,
+                })
+                .collect();
+            let lists = serde_json::from_value(v["lists"].clone()).unwrap();
+            checks::known_bad::assess(&mut r, &items, &lists);
+        }
         "respawn" => {
             let watch: checks::respawn::Watch = serde_json::from_value(json()).unwrap();
             return rules_fired(&checks::respawn::assess(&watch));
@@ -515,8 +539,19 @@ fn rule_ids_in_source_and_registry_match() {
             let id = cap[1].to_string();
             // File, host and systemd unit names that share a family's first word.
             let file_name = [
-                ".json", ".lock", ".log", ".dat", ".sh", ".py", ".js", ".desktop", ".com", ".org",
-                ".service", ".socket",
+                ".json",
+                ".lock",
+                ".log",
+                ".dat",
+                ".sh",
+                ".py",
+                ".js",
+                ".desktop",
+                ".com",
+                ".org",
+                ".service",
+                ".socket",
+                ".vsixmanifest",
             ]
             .iter()
             .any(|s| id.ends_with(s));

@@ -1,0 +1,32 @@
+{
+  "items": [
+    {
+      "kind": "editor_extension",
+      "ecosystem": "VSCode",
+      "name": "example.dark-theme",
+      "version": "1.0.0",
+      "about": "",
+      "places": [
+        "/home/user/Projects/shop/package-lock.json"
+      ],
+      "found_in": 1
+    },
+    {
+      "kind": "editor_extension",
+      "ecosystem": "VSCode",
+      "name": "example.spam",
+      "version": "1.0.0",
+      "about": "",
+      "places": [
+        "/home/user/Projects/shop/package-lock.json"
+      ],
+      "found_in": 1
+    }
+  ],
+  "lists": {
+    "vscode": {
+      "example.dark-theme": "Malware",
+      "example.spam": "Spam"
+    }
+  }
+}

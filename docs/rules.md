@@ -185,6 +185,8 @@ Every finding the desktop app, the `bigman` command and `bigmand` show comes fro
 | `net.raw-socket` | Info | A program sends and receives raw IP packets | MW-17, NE-13 |
 | `watch.credentials` | Review | A program is told when your credential files change | CR-22, CR-18, CR-03 |
 | `watch.own-program` | Review | A program watches its own file | MW-06, MW-02 |
+| `package.known-malicious` | High | A package is on a public list of malicious packages | SC-01, SC-05, SC-13 |
+| `extension.known-malicious` | High | An extension is on a public list of bad extensions | SC-19, DS-06, DS-08 |
 | `remote.tunnel` | Review | A tunnel makes something on this computer reachable from outside | NE-20, NE-14 |
 | `remote.control` | Review | A program can let someone use this computer from elsewhere | NE-20 |
 | `remote.private-network` | Info | This computer is part of a private network | NE-20, NE-19 |
@@ -1637,6 +1639,22 @@ What you can do: If you do not recognise the program, read where it is and what 
 A program holds an inotify watch on the file it runs from, so the kernel tells it when that file is deleted or replaced. Programs that put themselves back after being removed do this; some self-updaters do too.
 
 What you can do: If you tried to remove this program and it came back, stop it first, then delete the file and its startup entry.
+
+## `package.known-malicious`
+
+**A package is on a public list of malicious packages** (High)
+
+Something installed here, started by an AI tool's settings or named in a project's lockfile is in the OpenSSF malicious-packages list. It is High when the record names that exact version, or covers every version of a package that came from the public registry. It is Review when the version is not known, when only the name matches (a private package can share it), or when the record describes bulk-published spam.
+
+What you can do: Treat every key and token your account could read as copied: replace them from another computer, then remove the package. If only a lockfile names it, do not install the project.
+
+## `extension.known-malicious`
+
+**An extension is on a public list of bad extensions** (High)
+
+An editor extension was removed from the VS Code Marketplace as malware or an impostor, or is listed as malicious by Open VSX; or a browser extension is listed as malware, spyware or adware by Malicious Extension Sentry. It is High for malware and spyware and Review for the rest. Stores do not always remove such an extension from computers that have it.
+
+What you can do: Remove it in the editor or browser, and replace the passwords and tokens it could have read.
 
 ## `remote.tunnel`
 

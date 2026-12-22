@@ -3,7 +3,7 @@
 //! raises severity. Nothing about installed packages leaves the machine: Fedora
 //! is asked through dnf's own metadata, Debian and Arch data are public files.
 pub mod backends;
-mod gather;
+pub(super) mod gather;
 pub mod version;
 
 pub use gather::{advisories, Options};

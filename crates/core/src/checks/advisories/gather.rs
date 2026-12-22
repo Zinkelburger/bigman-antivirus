@@ -22,12 +22,15 @@ const DAY: u64 = 86_400;
 const STALE: u64 = 7 * DAY;
 
 /// One public data file: where it is cached, what it is called, where it comes from.
-struct DataFile {
-    name: &'static str,
-    label: &'static str,
-    url: &'static str,
+pub(in crate::checks) struct DataFile {
+    pub name: &'static str,
+    pub label: &'static str,
+    pub url: &'static str,
     /// Largest download accepted.
-    bytes: u64,
+    pub bytes: u64,
+    /// Makes the file that is kept from the one downloaded, which is not. The
+    /// copy kept before stays when this fails.
+    pub convert: Option<fn(&Path, &Path) -> Result<()>>,
 }
 
 const KEV: DataFile = DataFile {
@@ -35,18 +38,21 @@ const KEV: DataFile = DataFile {
     label: "CISA Known Exploited Vulnerabilities",
     url: "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json",
     bytes: 16 * 1024 * 1024,
+    convert: None,
 };
 const DEBIAN: DataFile = DataFile {
     name: "debian-tracker.json",
     label: "Debian security tracker",
     url: "https://security-tracker.debian.org/tracker/data/json",
     bytes: 64 * 1024 * 1024,
+    convert: None,
 };
 const ARCH: DataFile = DataFile {
     name: "arch-all.json",
     label: "Arch Linux security tracker",
     url: "https://security.archlinux.org/issues/all.json",
     bytes: 16 * 1024 * 1024,
+    convert: None,
 };
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -66,7 +72,7 @@ struct Meta {
 
 /// A cached public data file, refreshed when older than a day (or on request).
 /// Returns the file and its age; a failed refresh keeps the old copy but says so.
-fn cached(
+pub(in crate::checks) fn cached(
     store: &Store,
     r: &mut Report,
     data: &DataFile,
@@ -86,16 +92,32 @@ fn cached(
             .as_ref()
             .filter(|_| file.exists())
             .and_then(|m| m.last_modified.clone());
-        match fetch::download(
+        let fetched = match data.convert {
+            None => file.clone(),
+            Some(_) => file.with_extension("download"),
+        };
+        let got = fetch::download(
             url,
-            &file,
+            &fetched,
             &Limits {
                 bytes: data.bytes,
                 seconds: 180,
             },
             since.as_deref(),
             stop,
-        ) {
+        )
+        .and_then(|got| {
+            if let Some(convert) = data.convert.filter(|_| got.status == 200) {
+                let made = file.with_extension("new");
+                let result =
+                    convert(&fetched, &made).and_then(|_| Ok(std::fs::rename(&made, &file)?));
+                let _ = std::fs::remove_file(&fetched);
+                let _ = std::fs::remove_file(&made);
+                result?;
+            }
+            Ok(got)
+        });
+        match got {
             Ok(got) => {
                 let m = Meta {
                     url: url.into(),
