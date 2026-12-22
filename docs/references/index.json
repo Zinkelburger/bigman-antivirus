@@ -2304,6 +2304,20 @@
    ],
    "file": "docs/references/pages/bun.com/docs-pm-cli-install-bf248001.md"
   },
+  "https://bun.com/docs/runtime/bunfig": {
+   "file": "docs/references/pages/bun.com/docs-runtime-bunfig-fa518315.md",
+   "cited_in": [
+    "docs/research/open-source-projects.md"
+   ],
+   "wayback": "https://web.archive.org/web/20261221221605/https://bun.com/docs/runtime/bunfig",
+   "title": "bunfig.toml | Bun Docs",
+   "site": "Bun",
+   "captured": "2026-12-22T07:59:09Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "962d641924a90672bb426083a6e5d7219238765bc4a38cdb615addfa63652d7d"
+  },
   "https://cheatsheetseries.owasp.org/cheatsheets/Unvalidated_Redirects_and_Forwards_Cheat_Sheet.html": {
    "title": "Unvalidated Redirects and Forwards - OWASP Cheat Sheet Series",
    "captured": "2026-11-02T18:25:12Z",
@@ -2890,6 +2904,19 @@
    ],
    "file": "docs/references/pages/docs.astral.sh/uv-reference-cli-481b7c00.md"
   },
+  "https://docs.astral.sh/uv/reference/settings/": {
+   "file": "docs/references/pages/docs.astral.sh/uv-reference-settings-674c1349.md",
+   "cited_in": [
+    "docs/research/open-source-projects.md"
+   ],
+   "wayback": "https://web.archive.org/web/20261216170920/https://docs.astral.sh/uv/reference/settings/",
+   "title": "Settings | uv",
+   "captured": "2026-12-22T07:59:10Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "5acfdd8446a8a166641c3e35cd99931eb216594d94fd44e883fe5566b6be184e"
+  },
   "https://docs.astral.sh/uv/reference/settings/#exclude-newer": {
    "title": "Settings | uv",
    "captured": "2026-11-02T18:27:33Z",
@@ -3354,6 +3381,20 @@
     "REVIEW.md"
    ],
    "file": "docs/references/pages/docs.npmjs.com/cli-v11-commands-npm-install-803a528e.md"
+  },
+  "https://docs.npmjs.com/cli/v11/using-npm/config": {
+   "file": "docs/references/pages/docs.npmjs.com/cli-v11-using-npm-config-64e8affe.md",
+   "cited_in": [
+    "docs/research/open-source-projects.md"
+   ],
+   "wayback": "https://web.archive.org/web/20261122231338/https://docs.npmjs.com/cli/v11/using-npm/config/",
+   "title": "Config | npm Docs",
+   "captured": "2026-12-22T07:59:13Z",
+   "via": "live",
+   "source_url": "https://docs.npmjs.com/cli/v11/using-npm/config/",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "1d13c2575cd5de93f2d9b80c526400146b4ccb296d46656c863668895c86e4ef"
   },
   "https://docs.npmjs.com/cli/v11/using-npm/config#ignore-scripts": {
    "file": "docs/references/pages/docs.npmjs.com/cli-v11-using-npm-config-a5651fcf.md",
@@ -4148,6 +4189,20 @@
    ],
    "file": "docs/references/pages/github.com/adguardteam-hostlistsregistry-cd84d389.md"
   },
+  "https://github.com/Aegrah/PANIX": {
+   "file": "docs/references/pages/github.com/aegrah-panix-4606805f.md",
+   "cited_in": [
+    "docs/research/open-source-projects.md"
+   ],
+   "wayback": "https://web.archive.org/web/20261105081554/https://github.com/aegrah/PANIX",
+   "title": "GitHub - Aegrah/PANIX: Customizable Linux Persistence Tool for Security Research and Detection Engineering.",
+   "site": "GitHub",
+   "captured": "2026-12-22T07:59:13Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "c46fc18617f1227036647d51cc93a013fb287e7dd90091d0858967c129b3817f"
+  },
   "https://github.com/AppImage/AppImageSpec": {
    "title": "GitHub - AppImage/AppImageSpec: This repository holds the specification for the AppImage format.",
    "site": "GitHub",
@@ -4214,6 +4269,7 @@
    "sha256": "f520f42e35ade95096569c2a9d3ab2b516514cbbdeb7e1fe84fd058f6a2ec781",
    "wayback": "https://web.archive.org/web/20260919155524/https://github.com/cisofy/lynis",
    "cited_in": [
+    "docs/research/open-source-projects.md",
     "docs/threats/03-distro-packaging-and-install-channels.md",
     "docs/threats/04-host-integrity-and-hardening-audit.md",
     "docs/threats/07-network-exposure-and-remote-access.md",
@@ -4254,11 +4310,26 @@
    "wayback": "https://web.archive.org/web/20260813184950/https://github.com/ComplianceAsCode/content",
    "cited_in": [
     "docs/research/linux-av-landscape-and-papers.md",
+    "docs/research/open-source-projects.md",
     "docs/threats/03-distro-packaging-and-install-channels.md",
     "docs/threats/04-host-integrity-and-hardening-audit.md",
     "docs/threats/07-network-exposure-and-remote-access.md"
    ],
    "file": "docs/references/pages/github.com/complianceascode-content-1ade68ca.md"
+  },
+  "https://github.com/CycloneDX/specification": {
+   "file": "docs/references/pages/github.com/cyclonedx-specification-bfc4ae55.md",
+   "cited_in": [
+    "docs/research/open-source-projects.md"
+   ],
+   "wayback": "https://web.archive.org/web/20261218144748/https://github.com/CycloneDX/specification",
+   "title": "GitHub - CycloneDX/specification: OWASP CycloneDX is a full-stack Bill of Materials (BOM) standard that provides advanced supply chain capabilities for cyber risk reduction. SBOM, SaaSBOM, HBOM, AI/ML-BOM, CBOM, OBOM, MBOM, VDR, and VEX",
+   "site": "GitHub",
+   "captured": "2026-12-22T07:59:17Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "760a38bda71ff40dc5624edbc5aec8bfd537c71e3ad28cb273cfca375eb4d8da"
   },
   "https://github.com/DataDog/guarddog": {
    "title": "GitHub - DataDog/guarddog: :snake: GuardDog is a CLI tool to Identify malicious PyPI and npm packages",
@@ -4272,6 +4343,34 @@
    ],
    "file": "docs/references/pages/github.com/datadog-guarddog-93a09c26.md"
   },
+  "https://github.com/DataDog/indicators-of-compromise": {
+   "file": "docs/references/pages/github.com/datadog-indicators-of-compromise-a0054ffa.md",
+   "cited_in": [
+    "docs/research/open-source-projects.md"
+   ],
+   "wayback": "https://web.archive.org/web/20260306091430/https://github.com/DataDog/indicators-of-compromise",
+   "title": "GitHub - DataDog/indicators-of-compromise: Public indicators of compromise from Datadog Security Research",
+   "site": "GitHub",
+   "captured": "2026-12-22T07:59:18Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "d115729e916c1f43c4d20fc4cf0b4d852aaef00acfd4f720653fab1586b593e9"
+  },
+  "https://github.com/DataDog/malicious-software-packages-dataset": {
+   "file": "docs/references/pages/github.com/datadog-malicious-software-packages-dataset-aa0f8bba.md",
+   "cited_in": [
+    "docs/research/open-source-projects.md"
+   ],
+   "wayback": "https://web.archive.org/web/20261023012629/https://github.com/DataDog/malicious-software-packages-dataset",
+   "title": "GitHub - DataDog/malicious-software-packages-dataset: An open-source dataset of malicious software packages found in the wild.",
+   "site": "GitHub",
+   "captured": "2026-12-22T07:59:22Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "16637608dc8ec1f175852f2abc2510ec2f1908c65900ec318cafe645a75ca464"
+  },
   "https://github.com/EmbarkStudios/cargo-deny": {
    "title": "GitHub - EmbarkStudios/cargo-deny: ❌ Cargo plugin for linting your dependencies 🦀",
    "site": "GitHub",
@@ -4282,6 +4381,20 @@
     "docs/threats/02-supply-chain-packages.md"
    ],
    "file": "docs/references/pages/github.com/embarkstudios-cargo-deny-b990544c.md"
+  },
+  "https://github.com/GTFOBins/GTFOBins.github.io": {
+   "file": "docs/references/pages/github.com/gtfobins-gtfobins-github-io-09681882.md",
+   "cited_in": [
+    "docs/research/open-source-projects.md"
+   ],
+   "wayback": "https://web.archive.org/web/20261218172407/https://github.com/GTFOBins/gtfobins.github.io",
+   "title": "GitHub - GTFOBins/GTFOBins.github.io: GTFOBins is a curated list of Unix-like executables that can be used to bypass local security restrictions in misconfigured systems.",
+   "site": "GitHub",
+   "captured": "2026-12-22T07:59:24Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "3ca8016af614f185b427748fddb7b20796006f921f2d04d57ce13b29722b723d"
   },
   "https://github.com/GitGuardian/ggshield": {
    "title": "GitHub - GitGuardian/ggshield: Detect and validate 500+ types of hardcoded secrets with advanced checks. Use it as a pre-commit hook, GitHub Action, or CLI for proactive secret detection and security.",
@@ -4306,6 +4419,20 @@
     "docs/threats/02-supply-chain-packages.md"
    ],
    "file": "docs/references/pages/github.com/lavamoat-lavamoat-tree-main-packages-allow-scripts-d0e070e8.md"
+  },
+  "https://github.com/MISP/misp-warninglists": {
+   "file": "docs/references/pages/github.com/misp-misp-warninglists-43deb2c9.md",
+   "cited_in": [
+    "docs/research/open-source-projects.md"
+   ],
+   "wayback": "https://web.archive.org/web/20260924135830/https://github.com/MISP/misp-warninglists",
+   "title": "GitHub - MISP/misp-warninglists: Warning lists to inform users of MISP about potential false-positives or other information in indicators",
+   "site": "GitHub",
+   "captured": "2026-12-22T07:59:25Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "e117fc0b304a640c538c8abd0066dfdca396b994124db04dd8b0401308e1fc68"
   },
   "https://github.com/Neo23x0/auditd": {
    "title": "GitHub - Neo23x0/auditd: Best Practice Auditd Configuration",
@@ -4417,6 +4544,7 @@
    "via": "live",
    "sha256": "f311b92fbce53c177be97ecaaf87c564304d88cbf13487e144bebeb420331bd9",
    "cited_in": [
+    "docs/research/open-source-projects.md",
     "docs/threats/04-host-integrity-and-hardening-audit.md"
    ],
    "file": "docs/references/pages/github.com/sigmahq-sigma-tree-master-rules-linux-f4cd17b1.md"
@@ -4471,6 +4599,19 @@
    "content_type": "text/html",
    "sha256": "e65ef8291e08b42b5d9f8595740295998db6f2ab6d4534aeda1eace75fa24fa7"
   },
+  "https://github.com/Velocidex/velociraptor/tree/master/artifacts/definitions/Linux": {
+   "file": "docs/references/pages/github.com/velocidex-velociraptor-tree-master-artifacts-definitions-linux-0acd64ff.md",
+   "cited_in": [
+    "docs/research/open-source-projects.md"
+   ],
+   "title": "velociraptor/artifacts/definitions/Linux at master · Velocidex/velociraptor",
+   "site": "GitHub",
+   "captured": "2026-12-22T07:59:28Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "77ae4b693b10e8af5655113720e0817d96d2d04667f049b6b16c37e406c00182"
+  },
   "https://github.com/VirusTotal/yara-x": {
    "title": "GitHub - VirusTotal/yara-x: A rewrite of YARA in Rust.",
    "site": "GitHub",
@@ -4490,9 +4631,24 @@
    "via": "live",
    "sha256": "6300a456469c1e8663a006d29cee2b83bf608f18f20a6ab019612b8c2d46fa60",
    "cited_in": [
+    "docs/research/open-source-projects.md",
     "docs/threats/06-credential-and-secret-protection.md"
    ],
    "file": "docs/references/pages/github.com/yelp-detect-secrets-77ac9723.md"
+  },
+  "https://github.com/a13xp0p0v/kernel-hardening-checker": {
+   "file": "docs/references/pages/github.com/a13xp0p0v-kernel-hardening-checker-82d1f578.md",
+   "cited_in": [
+    "docs/research/open-source-projects.md"
+   ],
+   "wayback": "https://web.archive.org/web/20260906050542/https://github.com/a13xp0p0v/kernel-hardening-checker",
+   "title": "GitHub - a13xp0p0v/kernel-hardening-checker: A tool for checking the security hardening options of the Linux kernel",
+   "site": "GitHub",
+   "captured": "2026-12-22T07:59:29Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "87561c79ccb3cb5c92d88e549f114ef68384a81300a174edc0b7f17c4606d4be"
   },
   "https://github.com/advisories/GHSA-97m3-w2cp-4xx6": {
    "title": "CVE-2022-23812 - GitHub Advisory Database",
@@ -4529,6 +4685,20 @@
    ],
    "file": "docs/references/pages/github.com/advisories-ghsa-pjwm-rvh2-c87w-d999195f.md"
   },
+  "https://github.com/affaan-m/agentshield": {
+   "file": "docs/references/pages/github.com/affaan-m-agentshield-2db8a178.md",
+   "cited_in": [
+    "docs/research/open-source-projects.md"
+   ],
+   "wayback": "https://web.archive.org/web/20261205024247/https://github.com/affaan-m/agentshield",
+   "title": "GitHub - affaan-m/agentshield: AI agent security scanner. Detect vulnerabilities in agent configurations, MCP servers, and tool permissions. Available as CLI, GitHub Action, ECC plugin, and GitHub App integration. 🛡️",
+   "site": "GitHub",
+   "captured": "2026-12-22T07:59:31Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "cdc622805b305aa3af933b87811cdf31ebeffadbb457989ff962444481ae18d0"
+  },
   "https://github.com/aide/aide": {
    "title": "GitHub - aide/aide: aide source code",
    "site": "GitHub",
@@ -4553,6 +4723,20 @@
     "docs/research/vulnerability-intelligence-and-feeds.md"
    ],
    "file": "docs/references/pages/github.com/anchore-grype-8560986e.md"
+  },
+  "https://github.com/anchore/syft": {
+   "file": "docs/references/pages/github.com/anchore-syft-ffdc0720.md",
+   "cited_in": [
+    "docs/research/open-source-projects.md"
+   ],
+   "wayback": "https://web.archive.org/web/20261214095946/https://github.com/anchore/syft",
+   "title": "GitHub - anchore/syft: CLI tool and library for generating a Software Bill of Materials from container images and filesystems",
+   "site": "GitHub",
+   "captured": "2026-12-22T07:59:33Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "45fae6f1ecacd048ed8d58b8a2af8b71f30b01061393ab32e37ca7128a2aa341"
   },
   "https://github.com/anchore/vunnel": {
    "title": "GitHub - anchore/vunnel: Tool for collecting vulnerability data from various sources (used to build the grype database)",
@@ -4603,6 +4787,20 @@
    ],
    "file": "docs/references/pages/github.com/aquasecurity-trivy-23036163.md"
   },
+  "https://github.com/aquasecurity/trivy-checks": {
+   "file": "docs/references/pages/github.com/aquasecurity-trivy-checks-7c6c51f2.md",
+   "cited_in": [
+    "docs/research/open-source-projects.md"
+   ],
+   "wayback": "https://web.archive.org/web/20261116090723/https://github.com/aquasecurity/trivy-checks",
+   "title": "GitHub - aquasecurity/trivy-checks",
+   "site": "GitHub",
+   "captured": "2026-12-22T07:59:36Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "a9b84a997ae33a5243b7715a57181655da9d23bf547784a04b6fa6206ba176f2"
+  },
   "https://github.com/aquasecurity/trivy/security/advisories/GHSA-69fq-xp46-6x23": {
    "title": "Trivy ecosystem supply chain temporarily compromised",
    "site": "GitHub",
@@ -4648,6 +4846,34 @@
     "docs/threats/01-phishing-social-engineering.md"
    ],
    "file": "docs/references/pages/github.com/axios-axios-issues-10636-d0452bca.md"
+  },
+  "https://github.com/badkeys/badkeys": {
+   "file": "docs/references/pages/github.com/badkeys-badkeys-a32ea88a.md",
+   "cited_in": [
+    "docs/research/open-source-projects.md"
+   ],
+   "wayback": "https://web.archive.org/web/20261206070241/https://github.com/badkeys/badkeys",
+   "title": "GitHub - badkeys/badkeys: Tool to find common vulnerabilities in cryptographic public keys",
+   "site": "GitHub",
+   "captured": "2026-12-22T07:59:39Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "5168ed0d8403034401901946f841240b89b4bc7dc2cf4774df5242ffbd42c5ce"
+  },
+  "https://github.com/betterleaks/betterleaks": {
+   "file": "docs/references/pages/github.com/betterleaks-betterleaks-4fda03f3.md",
+   "cited_in": [
+    "docs/research/open-source-projects.md"
+   ],
+   "wayback": "https://web.archive.org/web/20261218101227/https://github.com/betterleaks/betterleaks",
+   "title": "GitHub - betterleaks/betterleaks: Find leaked secrets everywhere.",
+   "site": "GitHub",
+   "captured": "2026-12-22T07:59:40Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "aad7173f324883831d87f62996998f567e3a1319c0500d069677bc8b99423beb"
   },
   "https://github.com/bluscreenofjeff/CCDC-Scripts": {
    "title": "GitHub - bluscreenofjeff/CCDC-Scripts: Scripts and resources for Red Teaming at CCDC competitions",
@@ -4709,6 +4935,34 @@
    ],
    "file": "docs/references/pages/github.com/chaifeng-ufw-docker-6bf99d28.md"
   },
+  "https://github.com/chainguard-dev/malcontent": {
+   "file": "docs/references/pages/github.com/chainguard-dev-malcontent-f630f5d7.md",
+   "cited_in": [
+    "docs/research/open-source-projects.md"
+   ],
+   "wayback": "https://web.archive.org/web/20261023000931/https://github.com/chainguard-dev/malcontent",
+   "title": "GitHub - chainguard-dev/malcontent: #supply #chain #attack #detection",
+   "site": "GitHub",
+   "captured": "2026-12-22T07:59:42Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "dd2927d839658cdd6787919ebfd71c033ebf63f40d03eccd0ed6e630c1247663"
+  },
+  "https://github.com/chainguard-dev/osquery-defense-kit": {
+   "file": "docs/references/pages/github.com/chainguard-dev-osquery-defense-kit-83057c6e.md",
+   "cited_in": [
+    "docs/research/open-source-projects.md"
+   ],
+   "wayback": "https://web.archive.org/web/20261126093136/https://github.com/chainguard-dev/osquery-defense-kit",
+   "title": "GitHub - chainguard-dev/osquery-defense-kit: Production-ready detection & response queries for osquery",
+   "site": "GitHub",
+   "captured": "2026-12-22T07:59:43Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "d84416749c16fff3dee347f1b7d3ec73616736bb9ec63e241a05e7efc2829f70"
+  },
   "https://github.com/cilium/tetragon": {
    "title": "GitHub - cilium/tetragon: eBPF-based Security Observability and Runtime Enforcement",
    "site": "GitHub",
@@ -4733,6 +4987,20 @@
     "docs/research/vulnerability-intelligence-and-feeds.md"
    ],
    "file": "docs/references/pages/github.com/cisagov-kev-data-2d59fcbe.md"
+  },
+  "https://github.com/cisco-ai-defense/skill-scanner#measured-results": {
+   "file": "docs/references/pages/github.com/cisco-ai-defense-skill-scanner-f15a76f8.md",
+   "cited_in": [
+    "docs/research/open-source-projects.md"
+   ],
+   "wayback": "https://web.archive.org/web/20261014080356/https://github.com/cisco-ai-defense/skill-scanner",
+   "title": "GitHub - cisco-ai-defense/skill-scanner: Security Scanner for Agent Skills",
+   "site": "GitHub",
+   "captured": "2026-12-22T07:59:45Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "df8353680f1f8a02f66cbd8a831024552c6c2a5e14815ab4572aedc72db5e896"
   },
   "https://github.com/containers/bubblewrap": {
    "title": "GitHub - containers/bubblewrap: Low-level unprivileged sandboxing tool used by Flatpak and similar projects",
@@ -4829,6 +5097,7 @@
    "sha256": "265f69e68d3eb1eeee3d99deebfd9975d58e70d69d18730b99cae338c9237e14",
    "wayback": "https://web.archive.org/web/20261022212640/https://github.com/docker/docker-bench-security",
    "cited_in": [
+    "docs/research/open-source-projects.md",
     "docs/threats/07-network-exposure-and-remote-access.md"
    ],
    "file": "docs/references/pages/github.com/docker-docker-bench-security-8a1de614.md"
@@ -4915,6 +5184,20 @@
    ],
    "file": "docs/references/pages/github.com/elceef-dnstwist-797b0b28.md"
   },
+  "https://github.com/endoflife-date/endoflife.date": {
+   "file": "docs/references/pages/github.com/endoflife-date-endoflife-date-8251e73c.md",
+   "cited_in": [
+    "docs/research/open-source-projects.md"
+   ],
+   "wayback_error": "URLError: <urlopen error [Errno 111] Connection refused>",
+   "title": "GitHub - endoflife-date/endoflife.date: Informative site with EoL dates of everything",
+   "site": "GitHub",
+   "captured": "2026-12-22T08:00:36Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "aa4c9116d0215420f4b5bd2699b62416ec40ee21e08e55e15a8cb55af32be4c5"
+  },
   "https://github.com/eset/malware-ioc": {
    "title": "GitHub - eset/malware-ioc: Indicators of Compromises (IOC) of our various investigations",
    "site": "GitHub",
@@ -4940,6 +5223,20 @@
     "docs/threats/07-network-exposure-and-remote-access.md"
    ],
    "file": "docs/references/pages/github.com/evilsocket-opensnitch-401437d2.md"
+  },
+  "https://github.com/extsentry/extsentry.github.io": {
+   "file": "docs/references/pages/github.com/extsentry-extsentry-github-io-b223ce16.md",
+   "cited_in": [
+    "docs/research/open-source-projects.md"
+   ],
+   "wayback": "https://web.archive.org/web/20260421163957/https://github.com/ExtSentry/ExtSentry.github.io",
+   "title": "GitHub - ExtSentry/ExtSentry.github.io: Browser Extension Threat Intelligence feed - extsentry.github.io",
+   "site": "GitHub",
+   "captured": "2026-12-22T08:00:38Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "4a15337bfbfa90dcefe36ec8c2ea8fd982425c3726a453254d2a3c2803efdd73"
   },
   "https://github.com/fail2ban/fail2ban": {
    "title": "GitHub - fail2ban/fail2ban: Daemon to ban hosts that cause multiple authentication errors",
@@ -5105,6 +5402,7 @@
    "sha256": "aee9c53456882ac8cd60ca9a3316f63776ae914096e0aef426066fe3e3bd2064",
    "wayback": "https://web.archive.org/web/20261027032739/https://github.com/gitleaks/gitleaks",
    "cited_in": [
+    "docs/research/open-source-projects.md",
     "docs/threats/06-credential-and-secret-protection.md"
    ],
    "file": "docs/references/pages/github.com/gitleaks-gitleaks-37f64e87.md"
@@ -5200,6 +5498,7 @@
    "sha256": "13a103d492e54931db2b385d1bc84ec4aa8baaa3087bdbfed459c64ffd84757a",
    "wayback": "https://web.archive.org/web/20260912134449/https://github.com/jtesta/ssh-audit",
    "cited_in": [
+    "docs/research/open-source-projects.md",
     "docs/threats/07-network-exposure-and-remote-access.md"
    ],
    "file": "docs/references/pages/github.com/jtesta-ssh-audit-47c741cc.md"
@@ -5324,6 +5623,20 @@
    ],
    "file": "docs/references/pages/github.com/login-f6cf006f.md"
   },
+  "https://github.com/magicsword-io/LOLRMM": {
+   "file": "docs/references/pages/github.com/magicsword-io-lolrmm-52ffda0a.md",
+   "cited_in": [
+    "docs/research/open-source-projects.md"
+   ],
+   "wayback": "https://web.archive.org/web/20260512080444/https://github.com/magicsword-io/LOLRMM",
+   "title": "GitHub - magicsword-io/LOLRMM: LotL RMM",
+   "site": "GitHub",
+   "captured": "2026-12-22T08:00:41Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "dae588ab8244b9151d2b3aa87aaed3b29b375248b88c47bafd2d420fc5a0362d"
+  },
   "https://github.com/mandiant/capa": {
    "title": "GitHub - mandiant/capa: The FLARE team's open-source tool to identify capabilities in executable files.",
    "site": "GitHub",
@@ -5382,6 +5695,7 @@
    "sha256": "18210d6748e70afc317d9c7fd98bb66bde5ea6ee8dd594ca26cb11f512406001",
    "wayback": "https://web.archive.org/web/20260903194733/https://github.com/mongodb/kingfisher",
    "cited_in": [
+    "docs/research/open-source-projects.md",
     "docs/threats/06-credential-and-secret-protection.md"
    ],
    "file": "docs/references/pages/github.com/mongodb-kingfisher-c9ae3655.md"
@@ -5522,6 +5836,7 @@
    "sha256": "92f569dc2d55aacc376b98abab710a0b2bf8b9fb04419a52dc666a8debcd1948",
    "wayback": "https://web.archive.org/web/20261011215104/https://github.com/osquery/osquery/tree/master/packs",
    "cited_in": [
+    "docs/research/open-source-projects.md",
     "docs/threats/04-host-integrity-and-hardening-audit.md"
    ],
    "file": "docs/references/pages/github.com/osquery-osquery-tree-master-packs-6e7fa92d.md"
@@ -5557,6 +5872,7 @@
    "sha256": "1250141f2cc5f0523bc091fa3bff7d8e95c387cb29f2c325dc62b4d61c12c678",
    "wayback": "https://web.archive.org/web/20260809131808/https://github.com/ossf/malicious-packages",
    "cited_in": [
+    "docs/research/open-source-projects.md",
     "docs/threats/02-supply-chain-packages.md"
    ],
    "file": "docs/references/pages/github.com/ossf-malicious-packages-74dee4d6.md"
@@ -5573,6 +5889,48 @@
     "docs/threats/02-supply-chain-packages.md"
    ],
    "file": "docs/references/pages/github.com/ossf-package-analysis-d4055d79.md"
+  },
+  "https://github.com/perplexityai/bumblebee": {
+   "file": "docs/references/pages/github.com/perplexityai-bumblebee-41e7c0b0.md",
+   "cited_in": [
+    "docs/research/open-source-projects.md"
+   ],
+   "wayback": "https://web.archive.org/web/20261210182455/https://github.com/perplexityai/bumblebee",
+   "title": "GitHub - perplexityai/bumblebee: Read-only developer endpoint scanner for on-disk package, extension, and developer-tool metadata, built to check exposure to known software supply-chain compromises.",
+   "site": "GitHub",
+   "captured": "2026-12-22T08:00:43Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "f77f80a0f223d66d49e7d77f3d7a0db633798894c2d3def1d0b6c3ca62dc9270"
+  },
+  "https://github.com/perplexityai/bumblebee/blob/main/docs/inventory-sources.md": {
+   "file": "docs/references/pages/github.com/perplexityai-bumblebee-blob-main-docs-inventory-sources-md-d0ce2115.md",
+   "cited_in": [
+    "docs/research/open-source-projects.md"
+   ],
+   "wayback": "https://web.archive.org/web/20261115043310/https://github.com/perplexityai/bumblebee/blob/main/docs/inventory-sources.md",
+   "title": "bumblebee/docs/inventory-sources.md at main · perplexityai/bumblebee",
+   "site": "GitHub",
+   "captured": "2026-12-22T08:00:44Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "4e69134e9dd6011ddbcc290757a89b27f02a2dbb5f9b83567dfcb829da2da2c7"
+  },
+  "https://github.com/perplexityai/bumblebee/tree/main/threat_intel": {
+   "file": "docs/references/pages/github.com/perplexityai-bumblebee-tree-main-threat-intel-b95f39ee.md",
+   "cited_in": [
+    "docs/research/open-source-projects.md"
+   ],
+   "wayback": "https://web.archive.org/web/20260523043856/https://github.com/perplexityai/bumblebee/tree/main/threat_intel",
+   "title": "bumblebee/threat_intel at main · perplexityai/bumblebee",
+   "site": "GitHub",
+   "captured": "2026-12-22T08:00:46Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "eb8e2e0d798df933402a16129710475f10da06c203fc14375ff0a4762a82d527"
   },
   "https://github.com/pnpm/pnpm/releases/tag/v10.0.0": {
    "file": "docs/references/pages/github.com/pnpm-pnpm-releases-tag-v10-0-0-66f21ab6.md",
@@ -5733,6 +6091,20 @@
    ],
    "file": "docs/references/pages/github.com/secretlint-secretlint-95676a96.md"
   },
+  "https://github.com/snyk/agent-scan": {
+   "file": "docs/references/pages/github.com/snyk-agent-scan-1842104d.md",
+   "cited_in": [
+    "docs/research/open-source-projects.md"
+   ],
+   "wayback": "https://web.archive.org/web/20261116171331/https://github.com/snyk/agent-scan",
+   "title": "GitHub - snyk/agent-scan: Security scanner for AI agents, MCP servers and agent skills.",
+   "site": "GitHub",
+   "captured": "2026-12-22T08:00:50Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "95307d736c17cfeb85ad95ba83b4371ad810dd85f086b474035c0c2f52dee8c9"
+  },
   "https://github.com/snyk/zip-slip-vulnerability": {
    "title": "GitHub - snyk/zip-slip-vulnerability: Zip Slip Vulnerability (Arbitrary file write through archive extraction)",
    "site": "GitHub",
@@ -5744,6 +6116,34 @@
     "docs/threats/08-desktop-and-sandboxing.md"
    ],
    "file": "docs/references/pages/github.com/snyk-zip-slip-vulnerability-e80f7104.md"
+  },
+  "https://github.com/step-security/dev-machine-guard": {
+   "file": "docs/references/pages/github.com/step-security-dev-machine-guard-85657f76.md",
+   "cited_in": [
+    "docs/research/open-source-projects.md"
+   ],
+   "wayback": "https://web.archive.org/web/20261127175312/https://github.com/step-security/dev-machine-guard",
+   "title": "GitHub - step-security/dev-machine-guard: Scan your dev machine for AI agents, MCP servers, IDE extensions, and suspicious packages - in seconds.",
+   "site": "GitHub",
+   "captured": "2026-12-22T08:00:58Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "aa46c79c96b785ae38cca573fa35d129ad303eaf4bfd3d6a0d5f45d3a33c55ca"
+  },
+  "https://github.com/step-security/dev-machine-guard/blob/main/SCAN_COVERAGE.md": {
+   "file": "docs/references/pages/github.com/step-security-dev-machine-guard-blob-main-scan-coverage-md-666cd4b6.md",
+   "cited_in": [
+    "docs/research/open-source-projects.md"
+   ],
+   "wayback": "https://web.archive.org/web/20260520080608/https://github.com/step-security/dev-machine-guard/blob/main/SCAN_COVERAGE.md",
+   "title": "dev-machine-guard/SCAN_COVERAGE.md at main · step-security/dev-machine-guard",
+   "site": "GitHub",
+   "captured": "2026-12-22T08:01:02Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "957985f8398aa4e37da9ed4b611e61887716495a90a9f5a579501817989b34b3"
   },
   "https://github.com/strace/strace": {
    "title": "GitHub - strace/strace: strace is a diagnostic, debugging and instructional userspace utility for Linux",
@@ -5798,6 +6198,19 @@
    ],
    "file": "docs/references/pages/github.com/tchx84-flatseal-5800e044.md"
   },
+  "https://github.com/tclahr/uac/tree/main/artifacts/files/applications/ai_tools": {
+   "file": "docs/references/pages/github.com/tclahr-uac-tree-main-artifacts-files-applications-ai-tools-a9746617.md",
+   "cited_in": [
+    "docs/research/open-source-projects.md"
+   ],
+   "title": "uac/artifacts/files/applications/ai_tools at main · tclahr/uac",
+   "site": "GitHub",
+   "captured": "2026-12-22T08:01:03Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "9c4addc2a532dd102e1d89b1ed0256f2d3e3b69e3ae55e58429a1857e3bce2f8"
+  },
   "https://github.com/thinkst/canarytokens": {
    "title": "GitHub - thinkst/canarytokens: Canarytokens helps track activity and actions on your network",
    "site": "GitHub",
@@ -5822,6 +6235,20 @@
    ],
    "file": "docs/references/pages/github.com/thinkst-opencanary-b6ef8a98.md"
   },
+  "https://github.com/toborrm9/malicious_extension_sentry": {
+   "file": "docs/references/pages/github.com/toborrm9-malicious-extension-sentry-49cde532.md",
+   "cited_in": [
+    "docs/research/open-source-projects.md"
+   ],
+   "wayback": "https://web.archive.org/web/20260819062642/https://github.com/toborrm9/malicious_extension_sentry",
+   "title": "GitHub - toborrm9/malicious_extension_sentry: Malicious Extension Database",
+   "site": "GitHub",
+   "captured": "2026-12-22T08:01:05Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "cb44ad0031a051410106e5d6c0be4ae97047b79602a75f1082cd0cc9cfb3aacc"
+  },
   "https://github.com/trimstray/linux-hardening-checklist": {
    "title": "GitHub - trimstray/linux-hardening-checklist: Simple checklist to help you deploying the most important areas of the GNU/Linux production systems - work in progress.",
    "site": "GitHub",
@@ -5842,6 +6269,7 @@
    "sha256": "c3b0c0760b4bb75b2082ae242075c192b3783e8412c4fc355c3afdd66d744121",
    "wayback": "https://web.archive.org/web/20261022041717/https://github.com/trufflesecurity/trufflehog",
    "cited_in": [
+    "docs/research/open-source-projects.md",
     "docs/threats/06-credential-and-secret-protection.md"
    ],
    "file": "docs/references/pages/github.com/trufflesecurity-trufflehog-5450689a.md"
@@ -5882,6 +6310,19 @@
    ],
    "file": "docs/references/pages/github.com/ublockorigin-ubol-home-84ed7fe9.md"
   },
+  "https://github.com/vsxsentry/vsxsentry.github.io": {
+   "file": "docs/references/pages/github.com/vsxsentry-vsxsentry-github-io-fd2308ee.md",
+   "cited_in": [
+    "docs/research/open-source-projects.md"
+   ],
+   "title": "GitHub - vsxsentry/vsxsentry.github.io: VSX Extension Threat Intelligence",
+   "site": "GitHub",
+   "captured": "2026-12-22T08:01:06Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "ee80e1ceb4db77d0c5f921deaa5c52e71686ec86c255555366ee1098f97935c2"
+  },
   "https://github.com/wazuh/wazuh": {
    "title": "GitHub - wazuh/wazuh: Wazuh - The Open Source Security Platform. Unified XDR and SIEM protection for endpoints and cloud workloads.",
    "site": "GitHub",
@@ -5893,6 +6334,20 @@
     "docs/research/linux-av-landscape-and-papers.md"
    ],
    "file": "docs/references/pages/github.com/wazuh-wazuh-b17268a3.md"
+  },
+  "https://github.com/wazuh/wazuh/blob/main/LICENSE": {
+   "file": "docs/references/pages/github.com/wazuh-wazuh-blob-main-license-8e6ce095.md",
+   "cited_in": [
+    "docs/research/open-source-projects.md"
+   ],
+   "wayback": "https://web.archive.org/web/20261209121936/https://github.com/wazuh/wazuh/blob/main/LICENSE",
+   "title": "wazuh/LICENSE at main · wazuh/wazuh",
+   "site": "GitHub",
+   "captured": "2026-12-22T08:01:08Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "ab0a41b28491819ab4a3947f9000c7bf2e2094c9ccf297dc3dd8c5bf72235741"
   },
   "https://github.com/wazuh/wazuh/tree/main/ruleset/sca": {
    "title": "wazuh/ruleset/sca at main · wazuh/wazuh",
@@ -5925,6 +6380,7 @@
    "sha256": "df7671f035a34dc599f3c9dddaceaf1e84cdef5791ab457406e0e79139145904",
    "wayback": "https://web.archive.org/web/20261014080515/https://github.com/zizmorcore/zizmor",
    "cited_in": [
+    "docs/research/open-source-projects.md",
     "docs/threats/02-supply-chain-packages.md"
    ],
    "file": "docs/references/pages/github.com/zizmorcore-zizmor-7899fa2c.md"
@@ -6087,6 +6543,7 @@
    "sha256": "9cffdecfbcc36d7430c537ad9d9a24a374007c64f503ab9380f3c38f0094a852",
    "wayback": "https://web.archive.org/web/20261023005202/https://google.github.io/osv.dev/data/",
    "cited_in": [
+    "docs/research/open-source-projects.md",
     "docs/research/vulnerability-intelligence-and-feeds.md"
    ],
    "file": "docs/references/pages/google.github.io/osv-dev-data-043b0948.md"
@@ -7633,6 +8090,19 @@
    ],
    "file": "docs/references/pages/phabricator.kde.org/r120-637cd0bf62e419b8038cb9b1565089fbd341ee7a-c4e98c7d.md"
   },
+  "https://pip.pypa.io/en/stable/news/": {
+   "file": "docs/references/pages/pip.pypa.io/en-stable-news-786ac7cb.md",
+   "cited_in": [
+    "docs/research/open-source-projects.md"
+   ],
+   "wayback": "https://web.archive.org/web/20261220020428/https://pip.pypa.io/en/stable/news/",
+   "title": "Changelog - pip documentation v26.3.1ContentsMenuExpandLight modeDark modeAuto light/dark, in light modeAuto light/dark, in dark mode",
+   "captured": "2026-12-22T07:59:16Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "19dd5415ec72abc701ca8223ad58f9ff9b64a0c3e9e1cc763ecaa9c513ddc63c"
+  },
   "https://pnpm.io/cli/approve-builds": {
    "title": "pnpm approve-builds | pnpm",
    "site": "pnpm",
@@ -7679,6 +8149,7 @@
    "sha256": "e345ce133b58f139b08da40a5f4ded111c5574c8b5b2a8154abd7cb55ed61524",
    "wayback": "https://web.archive.org/web/20261022233946/https://pnpm.io/supply-chain-security",
    "cited_in": [
+    "docs/research/open-source-projects.md",
     "docs/threats/02-supply-chain-packages.md"
    ],
    "file": "docs/references/pages/pnpm.io/supply-chain-security-2b0e061e.md"
@@ -7800,6 +8271,18 @@
    "http_status": 200,
    "content_type": "text/plain",
    "sha256": "8b4d160e17d6fbd7d1a887e9c083d2efcefbd27ac6c4bfa0736a32c13bc7d005"
+  },
+  "https://raw.githubusercontent.com/toborrm9/malicious_extension_sentry/HEAD/Malicious-Extensions.md": {
+   "file": "docs/references/pages/raw.githubusercontent.com/toborrm9-malicious-extension-sentry-head-malicious-extensions-md-1a41ac9a.md",
+   "cited_in": [
+    "docs/research/open-source-projects.md"
+   ],
+   "title": "",
+   "captured": "2026-12-22T07:59:15Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/plain",
+   "sha256": "6b9fc22b0c69d1809a88009b88e1d3e623ca86ce3cf2ce22639bd299d366493f"
   },
   "https://redis.io/docs/latest/operate/oss_and_stack/management/security/": {
    "title": "Redis security",
@@ -12513,6 +12996,20 @@
    ],
    "file": "docs/references/pages/yaraify.abuse.ch/yarahub-01debe93.md"
   },
+  "https://yarnpkg.com/configuration/yarnrc": {
+   "file": "docs/references/pages/yarnpkg.com/configuration-yarnrc-46db0fc3.md",
+   "cited_in": [
+    "docs/research/open-source-projects.md"
+   ],
+   "wayback": "https://web.archive.org/web/20261217193238/https://yarnpkg.com/configuration/yarnrc",
+   "title": "Settings (.yarnrc.yml)",
+   "site": "Yarn",
+   "captured": "2026-12-22T07:59:16Z",
+   "via": "live",
+   "http_status": 200,
+   "content_type": "text/html",
+   "sha256": "be4cf1d30d8b8a58f30a3e4a0407cdff312be3dfa2bd7360b968d3073fcaa5c9"
+  },
   "https://yarnpkg.com/configuration/yarnrc#npmMinimalAgeGate": {
    "title": "Settings (.yarnrc.yml) | Yarn",
    "captured": "2026-11-02T19:03:44Z",
@@ -12536,6 +13033,7 @@
   }
  },
  "skipped": {
+  "http://localhost:3000": "placeholder host",
   "https://access.redhat.com/hydra/rest/securitydata/cve.json?after=YYYY-MM-DD": "bulk data file",
   "https://api.first.org/data/v1/epss?cve=CVE-1,CVE-2": "API or data endpoint",
   "https://epss.empiricalsecurity.com/epss_scores-current.csv.gz": "bulk data file",

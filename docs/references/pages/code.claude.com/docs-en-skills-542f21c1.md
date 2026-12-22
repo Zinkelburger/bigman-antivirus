@@ -5,6 +5,7 @@ site: "Claude Code Docs"
 captured: "2026-11-04T17:36:32Z"
 via: "live"
 sha256: "c8e00435b90169d8389337db01d36042c606a541dea8623f6cf2d6719b872eaa"
+wayback: "https://web.archive.org/web/20261222080144/https://code.claude.com/docs/en/skills"
 cited_in:
   - "docs/research/agent-skill-security.md"
   - "docs/threats/02-supply-chain-packages.md"
@@ -15,6 +16,7 @@ cited_in:
 > Archived copy of a third-party page, kept so Bigman's findings survive if the original goes away. Copyright stays with the original publisher; cite the original URL.
 >
 > Original: <https://code.claude.com/docs/en/skills>
+> Snapshot: <https://web.archive.org/web/20261222080144/https://code.claude.com/docs/en/skills>
 
 Skills
 

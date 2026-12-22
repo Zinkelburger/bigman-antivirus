@@ -5,6 +5,7 @@ captured: "2026-11-03T02:58:26Z"
 via: "live"
 source_url: "https://docs.npmjs.com/cli/v12/commands/npm-install-scripts/"
 sha256: "87de2064d76c8916d1509008f5cb84ccb5ab23535877aa094575cb6c035c54c4"
+wayback: "https://web.archive.org/web/20261222080548/https://docs.npmjs.com/cli/v12/commands/npm-install-scripts/"
 cited_in:
   - "docs/research/hardening.md"
   - "docs/threats/02-supply-chain-packages.md"
@@ -15,6 +16,7 @@ cited_in:
 > Archived copy of a third-party page, kept so Bigman's findings survive if the original goes away. Copyright stays with the original publisher; cite the original URL.
 >
 > Original: <https://docs.npmjs.com/cli/v12/commands/npm-install-scripts>
+> Snapshot: <https://web.archive.org/web/20261222080548/https://docs.npmjs.com/cli/v12/commands/npm-install-scripts/>
 
 [Skip to search](https://docs.npmjs.com/cli/v12/commands/npm-install-scripts/#search-box-input)[Skip to content](https://docs.npmjs.com/cli/v12/commands/npm-install-scripts/#skip-to-content)
 
