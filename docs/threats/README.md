@@ -1,8 +1,10 @@
 # Bigman threat map
 
-> Defensive catalogue of threats to Linux desktop users, developers and open-source maintainers, with how Bigman covers each one today and what it should add. Last researched: 2026-10-29.
+> Defensive catalogue of threats to Linux desktop users, developers and open-source maintainers, with how Bigman covers each one today and what it should add. Last researched: 2026-10-29; coverage checked against the code on 2026-12-22.
 
 Each file lists threats with a stable ID, a plain-language description, what a defender inspects, Bigman's current coverage, a proposed deterministic check, a benign test-fixture idea, and references. The files describe what to audit and how to detect or mitigate. They intentionally contain no attack procedures.
+
+These files are written for people building Bigman. To protect your own computer, read the [guide](../guide/README.md); its [table of all entries](../guide/mitigations.md) says for each one what you can do and what Bigman does. `python3 -I scripts/check_guide.py --check` keeps that table and the counts below complete.
 
 The prioritised plan built from these files is in [research/roadmap.md](../research/roadmap.md).
 
@@ -10,17 +12,17 @@ The prioritised plan built from these files is in [research/roadmap.md](../resea
 
 | File | Prefix | Entries | Covered | Partial | Gap |
 |---|---|---|---|---|---|
-| [01 Phishing and social engineering](./01-phishing-social-engineering.md) | PH- | 21 | 1 | 12 | 8 |
-| [02 Package registry supply chain](./02-supply-chain-packages.md) | SC- | 25 | 1 | 17 | 7 |
-| [03 Distro packaging and install channels](./03-distro-packaging-and-install-channels.md) | DP- | 23 | 3 | 11 | 9 |
-| [04 Host integrity and hardening audit](./04-host-integrity-and-hardening-audit.md) | HI- | 25 | 0 | 21 | 4 |
-| [05 Malware families and detection](./05-malware-families-and-detection.md) | MW- | 24 | 0 | 19 | 5 |
-| [06 Credential and secret protection](./06-credential-and-secret-protection.md) | CR- | 22 | 0 | 7 | 15 |
-| [07 Network exposure and remote access](./07-network-exposure-and-remote-access.md) | NE- | 22 | 0 | 15 | 7 |
-| [08 Desktop and sandboxing](./08-desktop-and-sandboxing.md) | DS- | 22 | 0 | 9 | 13 |
-| **Total** | | **184** | **5** | **111** | **68** |
+| [01 Phishing and social engineering](./01-phishing-social-engineering.md) | PH- | 21 | 1 | 15 | 5 |
+| [02 Package registry supply chain](./02-supply-chain-packages.md) | SC- | 25 | 1 | 19 | 5 |
+| [03 Distro packaging and install channels](./03-distro-packaging-and-install-channels.md) | DP- | 23 | 3 | 16 | 4 |
+| [04 Host integrity and hardening audit](./04-host-integrity-and-hardening-audit.md) | HI- | 25 | 0 | 23 | 2 |
+| [05 Malware families and detection](./05-malware-families-and-detection.md) | MW- | 24 | 0 | 23 | 1 |
+| [06 Credential and secret protection](./06-credential-and-secret-protection.md) | CR- | 22 | 0 | 9 | 13 |
+| [07 Network exposure and remote access](./07-network-exposure-and-remote-access.md) | NE- | 22 | 0 | 19 | 3 |
+| [08 Desktop and sandboxing](./08-desktop-and-sandboxing.md) | DS- | 22 | 0 | 13 | 9 |
+| **Total** | | **184** | **5** | **137** | **42** |
 
-"Partial" usually means an existing workflow (ClamAV scans, `bigman inspect`, the startup baseline, the canary or the browser extension) catches some indicators but not the threat as a whole.
+"Partial" usually means an existing workflow (ClamAV scans, `bigman check`, the startup baseline, the inventory's known-bad check, the canary or the browser extension) catches some indicators but not the threat as a whole.
 
 ## Supporting research
 

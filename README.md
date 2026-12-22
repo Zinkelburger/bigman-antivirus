@@ -101,6 +101,7 @@ An organization can also **lock settings** with a root-owned file, `/etc/bigman/
 
 ## More
 
+- [docs/guide](docs/guide/README.md): what goes wrong on Linux computers and what to do about it, in plain words: ten things to do first, [what to do when something ran](docs/guide/something-ran.md), and [every threat with its remedy](docs/guide/mitigations.md)
 - [docs/features.md](docs/features.md): every workflow, what it does and the boundary it promises
 - [docs/cli.md](docs/cli.md): command reference, quarantine, the rehearsal sandbox, limits and optional tools
 - [docs/servers.md](docs/servers.md): `bigman brief` on a server over SSH: new keys, logins, ports, startup files, containers and updates on one page, for you or an AI agent, with an optional hourly timer and alerts
