@@ -9,13 +9,13 @@
 | DS-01 | X11 lets any client keylog, screen-grab and inject input | Medium | Gap | `bigman desktop session` report: session type, X11 fallback, XWayland clients |
 | DS-02 | Residual Wayland exposure: XWayland, portal consent fatigue, compositor plugins | Low | Gap | List XWayland clients and screencast/remote-desktop portal grants |
 | DS-03 | Over-permissioned or malicious Flatpak apps | Medium | Gap | Flatpak permission audit with risk explanations per permission |
-| DS-04 | Sandbox-runtime escape bugs (Flatpak, Bubblewrap, snap-confine) left unpatched | High | Gap | Version check of flatpak/bwrap/snapd/xdg-desktop-portal against a pinned advisory table |
+| DS-04 | Sandbox-runtime escape bugs (Flatpak, Bubblewrap, snap-confine) left unpatched | High | Partial | Version check of flatpak/bwrap/snapd/xdg-desktop-portal against a pinned advisory table |
 | DS-05 | Snap classic/devmode/unasserted snaps and Snap Store scam apps | Medium | Gap | Snap confinement and interface audit |
-| DS-06 | Hijacked or sold browser extensions pushing malicious updates | High | Gap | Browser-extension inventory with change diffing (version, permissions, owner signals) |
+| DS-06 | Hijacked or sold browser extensions pushing malicious updates | High | Partial | Browser-extension inventory with change diffing (version, permissions, owner signals) |
 | DS-07 | Extensions force-installed via enterprise policy or sideloaded/unpacked | High | Gap | Policy-file and install-location audit for Chromium-family and Firefox |
-| DS-08 | Impersonation extensions in official stores (fake wallets, fake tools) | Medium | Gap | Name/ID mismatch and high-risk-permission flags in the inventory |
+| DS-08 | Impersonation extensions in official stores (fake wallets, fake tools) | Medium | Partial | Name/ID mismatch and high-risk-permission flags in the inventory |
 | DS-09 | `.desktop` launchers disguised as documents | High | Partial | `desktop.launcher-untrusted` rule in Downloads/scan/inspect, masquerade detection |
-| DS-10 | MIME and URL-scheme handler hijacking | Medium | Gap | Baseline `mimeapps.list` and user `.desktop` handlers |
+| DS-10 | MIME and URL-scheme handler hijacking | Medium | Partial | Baseline `mimeapps.list` and user `.desktop` handlers |
 | DS-11 | Thumbnailer and indexer auto-parsing of downloads | High | Partial | Thumbnailer/indexer inventory plus parser-version advisories |
 | DS-12 | Malicious documents and PDFs (viewer bugs, macros, Ghostscript) | High | Partial | Office macro/event detection, comic-archive and PostScript flags, safe-open workflow |
 | DS-13 | Archive extraction: path traversal, symlinks, absolute paths | Medium | Partial | `bigman archive check`: list-only analysis, then optional sandboxed extract |
@@ -115,7 +115,7 @@
   - **CVE-2026-3888 (March 2026):** snap-confine combined with systemd-tmpfiles gives local root on default Ubuntu Desktop 24.04+. Fixed in snapd 2.73+ubuntu24.04.2, 2.73+ubuntu25.10.1, 2.74.1+ubuntu26.04.1, and upstream 2.75 (Qualys). https://blog.qualys.com/vulnerabilities-threat-research/2026/03/17/cve-2026-3888-important-snap-flaw-enables-local-privilege-escalation-to-root
   - **CVE-2026-8933 (July 2026):** local privilege escalation in the set-capabilities variant of snap-confine (Qualys). Fixed versions were not verified here; consult the USN. https://blog.qualys.com/vulnerabilities-threat-research/2026/07/21/cve-2026-8933-snap-confine-local-privilege-escalation
 - **What a defender inspects (indicators):** `flatpak --version`, `bwrap --version`, `snap version`, and the installed xdg-desktop-portal package version (`rpm -q xdg-desktop-portal` / `dpkg-query -W xdg-desktop-portal`). Also `flatpak list --runtime` for end-of-life runtimes, which `flatpak update` warns about, and pending updates via `flatpak remote-ls --updates`.
-- **Bigman today:** Gap. OSV-Scanner integration covers project lockfiles, not host packages.
+- **Bigman today:** Partial. `bigman advisories` reports pending security updates for flatpak, bubblewrap, xdg-desktop-portal and snapd where the distribution's data covers them (Fedora, Debian, Arch). Ubuntu, where the snap-confine bugs matter most, is not supported yet.
 - **Proposed mitigation / detection:**
   - A small, curated advisory table shipped with Bigman, pinned per release and refreshable from the feed pipeline in [vulnerability intelligence](../research/vulnerability-intelligence-and-feeds.md). Each row holds a component, a version-comparison rule per distro, the CVE and the fixed version.
   - `bigman doctor` emits `sandbox.runtime-outdated` (High) with the CVE ID and the exact package to update.
@@ -153,7 +153,7 @@
   - **Chromium family:** `~/.config/google-chrome/<Profile>/Extensions/<id>/<version>/manifest.json`, `~/.config/chromium/...`, `~/.config/BraveSoftware/Brave-Browser/...`, `~/.config/microsoft-edge/...`, plus Flatpak/Snap variants under `~/.var/app/<id>/config/...` and `~/snap/<name>/common/...`. Each profile's `Preferences` and `Secure Preferences` JSON (`extensions.settings.<id>`) records the install location, the granted permissions, `from_webstore`, and the install time.
   - **Firefox:** `<profile>/extensions.json` (per add-on `id`, `version`, `location`, `userPermissions`, `optionalPermissions`, `signedState`, `sourceURI`, `installDate`, `updateDate`) and `<profile>/extensions/*.xpi`. Field names are from current Firefox builds; verify per version.
   - **Red flags:** a version or permission set that changed recently; host permissions `<all_urls>`, `*://*/*`, `cookies`, `webRequest`, `declarativeNetRequest` with header modification, `scripting`, `debugger`, `nativeMessaging`, `management` or `proxy`; and CSP or header stripping.
-- **Bigman today:** Gap. Bigman's own browser extension warns on deceptive links and scans downloads, but it does not inventory other extensions.
+- **Bigman today:** Partial. `bigman inventory` lists the extensions of Chrome, Chromium, Brave, Edge, Vivaldi, Opera, Firefox and LibreWolf with their versions, and `--check` compares the Chromium-family ones with Malicious Extension Sentry (`extension.known-malicious`). It runs when you ask. An update that asks for more permissions, or a change of owner, is not noticed.
 - **Proposed mitigation / detection:**
   - `bigman browser extensions` (CLI and GUI): a rootless filesystem inventory across Chromium-family and Firefox profiles.
     - Records ID, name (resolving `__MSG_` locale keys), version, permissions and host permissions, `update_url`, install source and dates.
@@ -196,7 +196,7 @@
   - "FoxyWallet", July 2025 (Koi Security): over 40 fake Firefox wallet add-ons impersonating MetaMask, Coinbase, Phantom and others. https://thehackernews.com/2025/07/over-40-malicious-firefox-extensions.html
   - GreedyBear, August 2025: a follow-up reported as about 150 Firefox extensions using "extension hollowing" (secondary reporting).
 - **What a defender inspects (indicators):** The inventory from DS-06. Check whether the extension's name matches a well-known brand while its ID differs from the brand's official store ID, whether it was installed recently, and whether it has `<all_urls>` together with clipboard or storage permissions.
-- **Bigman today:** Gap.
+- **Bigman today:** Partial. `bigman inventory --check`, when you run it, compares Chrome and Edge extensions with a public list of bad ones (`extension.known-malicious`). Firefox add-ons are listed but not compared, and a name that imitates a brand is not flagged.
 - **Proposed mitigation / detection:** Ship a small, curated, user-updatable allowlist of official IDs for high-value brands (MetaMask, Bitwarden, 1Password, and so on). A name that matches a brand with a non-matching ID produces `browser.extension-brand-mismatch` (Review). The allowlist must be versioned and cited; the finding text says "name resembles X but is not X's published ID".
 - **Test case idea:** Fixture manifest named "MetaMask" with a random ID. Assert the finding. The official ID from the fixture allowlist produces no finding.
 - **References:** https://attack.mitre.org/techniques/T1176/001/ , https://attack.mitre.org/techniques/T1036/
@@ -232,7 +232,7 @@
   - `~/.config/mimeapps.list`, `~/.local/share/applications/mimeapps.list`, `/etc/xdg/mimeapps.list` and `[Default Applications]` entries pointing to `.desktop` files under `~/.local/share/applications/`.
   - Read-only queries: `xdg-mime query default x-scheme-handler/https` and `gio mime x-scheme-handler/https`.
   - `.desktop` files whose `Exec=` points into the home directory, `/tmp` or a hidden directory.
-- **Bigman today:** Gap. Not in the `bigman changes` snapshot set.
+- **Bigman today:** Partial. `~/.config/mimeapps.list` and `~/.local/share/applications` are in the startup baseline, so a new handler shows as a changed or new file (`persistence.change`). Which program now opens what is not explained.
 - **Proposed mitigation / detection:**
   - Add `mimeapps.list` files and `~/.local/share/applications/` to the `bigman changes` baseline.
   - Rule `desktop.handler-changed` (Review) when the default for http/https/pdf/ssh/mailto/office types changes.
@@ -335,7 +335,7 @@
   - GNOME: `gsettings get org.gnome.desktop.media-handling automount`, `automount-open` and `autorun-never`. KDE: `kded` device automounter settings in `~/.config/kded_device_automounterrc` (filename per current Plasma; verify).
   - Custom udev rules in `/etc/udev/rules.d/` and `/run/udev/rules.d/` (baseline, see [host integrity](./04-host-integrity-and-hardening-audit.md)).
   - Device inventory with `lsusb`. Watch for an unexpected second keyboard interface on a storage device.
-- **Bigman today:** Gap. udev is explicitly listed as not yet in `bigman changes`.
+- **Bigman today:** Gap. `/etc/udev/rules.d` is in the startup baseline, but USBGuard, automount settings and devices are not looked at.
 - **Proposed mitigation / detection:**
   - `bigman doctor` USB section:
     - `usb.no-policy` (Info/Review): USBGuard is not installed or not active.
@@ -490,7 +490,7 @@
   - Shell rc files defining `sudo` as a function or alias (see [host integrity](./04-host-integrity-and-hardening-audit.md) for rc baselining).
   - Installer scripts that prompt for a password themselves instead of calling `sudo`/`pkexec`.
   - The real agent: `pgrep -a polkit` and the desktop's agent (gnome-shell, polkit-kde-authentication-agent-1).
-- **Bigman today:** Partial. `bigman inspect` flags `shell.privilege` (sudo/pkexec) and `shell.persistence` (rc-file edits), but has no rule for password-dialog tooling. `bigman changes` snapshots `~/.bashrc`/`~/.zshrc`.
+- **Bigman today:** Partial. `bigman inspect` flags `shell.privilege` (sudo/pkexec) and `shell.persistence` (rc-file edits), but has no rule for password-dialog tooling. `bigman changes` snapshots `~/.bashrc`/`~/.zshrc`. `bus.name-owner` reports an unexpected program that answers for your password store or portal. A fake dialog itself is not recognised.
 - **Proposed mitigation / detection:**
   - New static rule `shell.credential-prompt` (High) in `bigman inspect`/`bigman packages`. It matches `zenity --password`, `kdialog --password`, `yad ... --hide-text`, `read -s` combined with "password" text, and piping that into `sudo -S`.
   - Extend the rc-file diff to flag `sudo`/`su`/`pkexec` being redefined as an alias or function (`shell.sudo-shadowed`).

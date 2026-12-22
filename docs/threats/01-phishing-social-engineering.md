@@ -4,50 +4,42 @@
 
 ## How the current extension behaves (baseline for this file)
 
-These observations come from reading `browser-extension/link-detector.js`, `content.js`, `background.js`, `warning.js` and `config/brand-domains.json` (v0.2.0). I also ran the detector against synthetic URLs from the incidents below.
+Checked on 2026-12-22 by reading `browser-extension/link-detector.js` and `content.js` and running the detector against addresses from the incidents below. [browser-extension.md](../browser-extension.md) describes the behaviour in full.
 
-- **Scan scope.** The content script runs at `document_end` in all frames of `http(s)` pages. It analyzes up to 3,000 `a[href]` elements per scan, re-runs through a `MutationObserver`, and re-checks a link at click time (`click` and `auxclick`, capture phase, `isTrusted` only).
+- **Scan scope.** Links (`<a>`, image-map `<area>` and SVG links, up to 3,000 per page) are checked when a page loads or changes, and again at the click. Clicking an ad, or a link whose text names a site it does not visibly go to, also has the page it opens checked.
 - **Rules.**
 
   | Rule | What it checks |
   |---|---|
-  | `domain.mismatch` | The visible domain in the link text resolves to a different registrable domain (PSL via `tldts`) than the href. |
+  | `domain.mismatch` | The text names one site and the link goes to another. |
+  | `url.redirect` | The text shows the site the link goes to, and that address passes you on to another one. |
   | `email.mismatch`, `phone.mismatch` | The visible address or number differs from the `mailto:`, `tel:` or `sms:` target. |
   | `url.userinfo` | The URL contains `user@`. |
-  | `url.active` | The scheme is `javascript:`, `data:` or `file:`. |
+  | `url.active` | The scheme is `javascript:` (other than a no-op), `data:` or `file:`. |
   | `list.match` | The domain or exact URL is in a blocklist the user imported. |
-  | `domain.confusable` | A 13-character Cyrillic/Greek skeleton matches one of about 60 brands. |
-  | `domain.typo` | Levenshtein distance of 1 from a brand, applied only when both strings are at least 5 characters. |
-  | `domain.brand` | A brand name appears as a label, subdomain or `brand-` prefix outside the brand's domains. |
-  | `domain.idn` | Any other punycode hostname (`info` only). |
-  | `url.http` | Plain HTTP (`info` only). |
-  | `page.clickfix` | Page text combines verification wording, a terminal or Run reference, and a paste instruction. |
+  | `domain.confusable` | Accented or other-alphabet letters that read as one of about 60 brands. |
+  | `domain.mixed-script` | One label mixes alphabets. |
+  | `domain.typo` | One character away from a brand name of at least 5 letters, or `rn`, `vv`, `0`, `1` for `m`, `w`, `o`, `l`. |
+  | `domain.brand` | A brand's whole domain written into a longer one, or its name joined to other words with hyphens. |
+  | `domain.idn`, `url.http` | Any other punycode hostname, and plain HTTP (`info` only). |
+  | `page.clickfix` | Verification or repair wording with an instruction to open a Run box, terminal or File Explorer and a paste key chord near it, on a page that shows no command. |
 
-- **Warning page.** Shows the reason and the URL, offers "continue", and offers a 1-hour per-hostname exception, which is withheld for `list.match`.
-- **Probe results against real incident domains:**
+- **Warning page.** Shows the reason and the URL, offers "continue", and offers a 1-hour per-hostname exception, which does not apply to `list.match`.
+- **Results for addresses from real incidents:**
 
   | Domain or input | Result |
   |---|---|
   | `npnjs.com` | `domain.typo` |
-  | `npmjs.help` | `domain.brand` |
-  | `pypi-mirror.org` | `domain.brand` |
-  | `github-scanner.com` | `domain.brand` |
-  | `github.rustfoundation.dev` | `domain.brand` |
-  | `github.com.evil.example` | `domain.brand` |
-  | `xn--80ak6aa92e.com` (Cyrillic "аррӏе.com") | `domain.confusable` |
-  | `pypj.org` (the July 2025 PyPI phishing domain) | **no finding**. The brand key `pypi` has only 4 characters, so the typo rule skips it. |
+  | `pypi-mirror.org`, `github.com.evil.example` | `domain.brand` |
+  | `gíthub.com`, `gıthub.com`, `pypı.com`, Cyrillic `аррӏе.com` | `domain.confusable` |
+  | `pypj.org` (the July 2025 PyPI phishing domain) | **no finding**. `pypi` has only 4 letters, so the typo rule skips it. |
+  | `npmjs.help`, `github-scanner.com`, `github.rustfoundation.dev` | **no finding**. A brand's name alone on another domain is not flagged, and `github` is also a common project prefix. |
   | `rustfoundation.dev`, `brewe.sh`, `crates-io.dev`, `marketplace-visualstudio.com` | **no finding**. There are no brand entries for Rust, crates.io, Homebrew, VS Code Marketplace, Open VSX, Docker Hub or Flathub. |
-  | `gíthub.com`, `gıthub.com` (dotless i), `pypı.com` | `info` only. Latin diacritics and dotless i are not in the confusable map. |
-  | `bit.ly/...`, `google.com/url?q=<other site>` | **no finding**. Shorteners and redirect parameters are not inspected. |
+  | `bit.ly/...`, `google.com/url?q=<other site>` with no site in the link's text | **no finding** |
   | `github.com/login/oauth/authorize?...`, `github.com/login/device` | **no finding**, because they are canonical. Consent and device-code phishing happens on the real site. |
   | `blob:` URLs | `unavailable`. They are not blocked at click time. |
-  | Page text "press Alt+F2, paste the command (Ctrl+V)" | **no finding**. The terminal regex lacks Alt+F2 and "run dialog". |
-  | Page text "camera driver error ... open Terminal and paste this command" | **no finding**. There is no verification keyword. |
 
-- **Structural limits.**
-  - Only `<a>` clicks are intercepted. `window.open`, form submissions, `location` assignments, meta refresh, typed URLs and navigations started from outside a page (desktop chat apps, mail clients, terminals) are not checked.
-  - The manifest has no `host_permissions` and no `declarativeNetRequest`, so imported blocklists cannot stop a navigation that does not come from a clicked anchor.
-  - Closed shadow roots are not scanned.
+- **Structural limits.** Only link clicks are intercepted. `window.open`, form submissions, `location` assignments, typed URLs and navigations started from outside a page (desktop chat apps, mail clients, terminals) are not checked, so imported blocklists cannot stop them either. Links inside shadow roots are not marked.
 
 ## Summary table
 
@@ -56,7 +48,7 @@ These observations come from reading `browser-extension/link-detector.js`, `cont
 | PH-01 | Link text vs destination mismatch | Medium | Partial | Cover buttons, `onclick` and `window.open` navigations, `title`/`aria-label`, and link previews; compare at the full-hostname level. |
 | PH-02 | Lookalike and typosquat domains of developer services | High | Partial | Developer-ecosystem brand pack plus a canonical-origin allowlist; fix the short-brand gap (`pypj.org`); add dnstwist-style permutations. |
 | PH-03 | IDN homoglyph and mixed-script domains | Medium | Partial | Full UTS #39 `confusables.txt` skeletons, mixed-script and whole-script checks matching Chromium's IDN policy. |
-| PH-04 | Open redirects and trusted-host chaining | Medium | Gap | Unwrap known redirector parameters and evaluate the inner URL. |
+| PH-04 | Open redirects and trusted-host chaining | Medium | Partial | Unwrap known redirector parameters and evaluate the inner URL. |
 | PH-05 | Registry and forge credential phishing with AitM proxies (npm, PyPI, crates.io, GitHub) | High | Partial | Credential-entry guard: warn before a password or OTP is typed on a non-canonical origin that presents a protected brand. |
 | PH-06 | Fake security-alert notifications through real platform channels | High | Partial | Flag links in GitHub notification pages and issues that lead to non-GitHub "scanner" or "security" hosts; add guidance on the warning page. |
 | PH-07 | OAuth consent phishing (malicious OAuth or GitHub apps) | High | Gap | Consent-page explainer that surfaces scopes, app name, publisher and referrer; warn on write or admin scopes reached from an external link. |
@@ -70,8 +62,8 @@ These observations come from reading `browser-extension/link-detector.js`, `cont
 | PH-15 | Fake update prompts (browser, conferencing, driver, "missing component") | High | Partial | Page rule for update wording plus a download or paste instruction; flag downloads that the page claims are browser updates. |
 | PH-16 | Chat-platform link spam and invite hijacking aimed at OSS communities | Medium | Partial | Extend rules to web chat clients; warn on "verify" bots that lead to off-platform pages; guidance for permanent invites. |
 | PH-17 | Search-ad and SEO poisoning of Linux software download pages | High | Partial | "Official download origin" list for popular Linux tools; flag install-command pages on non-official origins. |
-| PH-18 | Fake IDE-extension, container-image and package pages | Medium | Gap | Brand entries for Marketplace, Open VSX, Docker Hub, Flathub and Snapcraft; publisher/namespace lookalike checks. |
-| PH-19 | URL shorteners and multi-hop redirect chains | Medium | Gap | Shortener list; warning page offers a bounded, non-rendering redirect walk through the native host (`inspect-url`). |
+| PH-18 | Fake IDE-extension, container-image and package pages | Medium | Partial | Brand entries for Marketplace, Open VSX, Docker Hub, Flathub and Snapcraft; publisher/namespace lookalike checks. |
+| PH-19 | URL shorteners and multi-hop redirect chains | Medium | Partial | Shortener list; warning page offers a bounded, non-rendering redirect walk through the native host (`inspect-url`). |
 | PH-20 | `data:`, `javascript:`, `blob:` and `file:` URLs and HTML attachments | Medium | Partial | Add `blob:` and `filesystem:`; flag local HTML files that contain credential forms. |
 | PH-21 | Userinfo and target-embedding URLs (`github.com@...`, `github.com.evil.tld`) | Medium | Covered | Keep the rules; extend to brands added in PH-02 and PH-18. |
 
@@ -90,7 +82,7 @@ These observations come from reading `browser-extension/link-detector.js`, `cont
   - Anchors or buttons with an `onclick` attribute and an `href` of `#`, or of `javascript:void(0)`.
   - Elements styled as links (`role="link"`, `cursor:pointer`) without an `href`.
   - Markdown-rendered links on forge pages, where `a` text is a URL that differs from `href`.
-- **Bigman today:** **Partial.** `domain.mismatch`, `email.mismatch` and `phone.mismatch` compare the registrable domain in visible anchor text against `href`, and the check is repeated at click time. Not covered: buttons and non-anchor click handlers, `window.open`, hover/click href swaps, `title`/`aria-label` text, and same-registrable-domain mismatches on multi-tenant hosts such as `user.github.io`. `tldts` is called with `allowPrivateDomains: true`, so `github.io` users count as separate registrable domains, which is good.
+- **Bigman today:** **Partial.** `domain.mismatch`, `email.mismatch` and `phone.mismatch` compare the site a link's text, image description or label names with where the link goes, on `<a>`, `<area>` and SVG links, and again at the click, so an address swapped in later is the one checked. When the text names a site that is not a protected brand, the click goes ahead and the page it opens is checked instead: arriving anywhere else is replaced by a warning. Not covered: buttons and other script navigation, `window.open`, and frames. `tldts` is called with `allowPrivateDomains: true`, so `github.io` users count as separate registrable domains, which is good.
 - **Proposed mitigation / detection:**
   - Extension: record `href` at `pointerdown` and re-check at `click`.
   - Add a MAIN-world shim (MV3 `world: "MAIN"`) that wraps `window.open` and reports the URL to the isolated content script for the same `analyzeLink`.
@@ -129,8 +121,9 @@ These observations come from reading `browser-extension/link-detector.js`, `cont
   - The page `<title>`, favicon `alt`, form `action`, or logo `img[alt]` names the brand while the origin is non-canonical (CANTINA-style identity check).
   - Newly seen domain. Bigman can keep a local first-seen timestamp per registrable domain, with no network call.
 - **Bigman today:** **Partial.**
-  - `domain.typo` and `domain.brand` catch `npnjs.com`, `npmjs.help`, `pypi-mirror.org`, `github-scanner.com` and `github.rustfoundation.dev`.
-  - They **miss `pypj.org`**, because the typo rule requires the brand key to be at least 5 characters and `pypi` has 4.
+  - `domain.typo` and `domain.brand` catch `npnjs.com` and `pypi-mirror.org` (run against the detector on 2026-12-22).
+  - They miss `npmjs.help` and `github.rustfoundation.dev`: a brand's name alone on another domain is no longer flagged, because many honest sites have one.
+  - They miss `pypj.org`: one-letter differences are looked for only in names of five letters or more, and `pypi` has 4.
   - They miss `rustfoundation.dev`, `brewe.sh` and `crates-io.dev`, which have no brand entries.
   - The brand list is consumer and finance heavy. Developer brands present: `github`, `gitlab`, `npmjs`, `pypi`, `python`, `stackoverflow`, `slack`, `discord`.
 - **Proposed mitigation / detection:**
@@ -178,7 +171,7 @@ These observations come from reading `browser-extension/link-detector.js`, `cont
   - A whole-script confusable: all-Cyrillic letters that map to Latin under a TLD that is not Cyrillic.
   - The UTS #39 `skeleton()` of the registrable label equals the skeleton of a protected brand's label.
   - The label contains invisible or combining characters, or mixes digit systems.
-- **Bigman today:** **Partial.** `domain.confusable` uses a 13-entry Cyrillic/Greek map against the brand list. Everything else with `xn--` is `domain.idn` at `info` level. Probes showed `gíthub.com`, `gıthub.com` and `pypı.com` only reach `info`.
+- **Bigman today:** **Partial.** `domain.confusable` (Review) reduces accents and look-alike Cyrillic, Greek, Armenian and Latin letters to the Latin ones they resemble and compares with the brand list: it catches `gíthub.com`, `gıthub.com`, `pypı.com` and the Cyrillic `аррӏе.com`. `domain.mixed-script` (Review) reports a name that mixes alphabets whatever it imitates. Any other `xn--` name is `domain.idn` at `info`. The full `confusables.txt` table is not used.
 - **Proposed mitigation / detection:**
   - Extension build step: generate a skeleton map from Unicode `confusables.txt` (UTS #39, current version 18.0.0, revision 34, 2026-08-27).
   - Port Chromium's `IDNSpoofChecker` rules, documented in `docs/idn.md`: script-mixing limits, Latin/Cyrillic/Greek mixing ban, whole-script confusables by TLD, digit-lookalike labels, and top-domain skeleton match.
@@ -202,7 +195,7 @@ These observations come from reading `browser-extension/link-detector.js`, `cont
   - A query parameter value that parses as an absolute `http(s)` URL, possibly percent- or base64-encoded, whose registrable domain differs from the outer host.
   - The outer host is in a curated list of known redirectors, each with its parameter name.
   - Repeated nesting depth greater than 1.
-- **Bigman today:** **Gap.** The probe `google.com/url?q=<other site>` returned `none`.
+- **Bigman today:** **Partial.** `url.redirect` flags a link whose text shows the site it goes to while its address passes you on to another one, and a page's own redirect to a lookalike is reported. An address inside a link whose text names no site (`google.com/url?q=<other site>`) is still not reported.
 - **Proposed mitigation / detection:**
   - Extension: a "redirector unwrap" table mapping host and path to a parameter name, maintained as data. Evaluate the inner URL with `analyzeLink`.
   - Generic rule: any absolute URL inside a query parameter whose domain differs from the outer one gets an `info` finding, shown on the warning page as "this link forwards to X".
@@ -238,7 +231,7 @@ These observations come from reading `browser-extension/link-detector.js`, `cont
   - A form `action` pointing to a different registrable domain than the page.
   - The page loads the real brand's static assets (CSS or images from `github.githubassets.com` or `pypi.org/static`) from a non-canonical origin. This is a classic proxy or clone tell: check `performance.getEntriesByType('resource')` hostnames.
   - A WebAuthn/passkey prompt is absent where the canonical site would offer one. This is not deterministic; use it only as guidance.
-- **Bigman today:** **Partial.** Lookalike rules catch several of the real domains (see PH-02) but miss `pypj.org` and `rustfoundation.dev`. There is no credential-field awareness, so a proxied login on an unknown domain produces no finding.
+- **Bigman today:** **Partial.** Lookalike rules catch `npnjs.com` and `pypi-mirror.org` but miss `npmjs.help`, `pypj.org` and `rustfoundation.dev` (see PH-02). There is no credential-field awareness, so a proxied login on an unknown domain produces no finding.
 - **Proposed mitigation / detection:**
   - Extension "credential-entry guard": on `focus` of a password or OTP field, run a deterministic identity check (brand tokens in title, labels and logo `alt`, plus canonical-origin list). If the origin is non-canonical, show an in-page banner and block form submission until the user confirms on the warning page.
   - CLI `bigman doctor`, read-only advisories:
@@ -266,7 +259,7 @@ These observations come from reading `browser-extension/link-detector.js`, `cont
   - Links to `/login/oauth/authorize` from an issue body (see PH-07).
   - Issue title matches alert wording ("security alert", "unusual access", "vulnerability detected").
   - The author is not a member of the repository. The `Author` / `Contributor` / `Member` association badge is in the DOM, so this is deterministic but fragile.
-- **Bigman today:** **Partial.** `domain.brand` flags `github-scanner.com`. A link to the real `github.com/login/oauth/authorize` produces no finding.
+- **Bigman today:** **Partial.** The page behind such a link gets a note when it is a ClickFix page (`page.clickfix`), and a link whose text shows `github.com` but goes elsewhere is stopped (`domain.mismatch`). `github-scanner.com` itself is not flagged. A link to the real `github.com/login/oauth/authorize` produces no finding.
 - **Proposed mitigation / detection:** Extension "forge context" module for github.com, gitlab.com and codeberg.org: when an issue or comment contains alert wording plus an external or OAuth link, add a `forge.fake-alert` review finding. The warning page states: "GitHub does not send security alerts as issues; check Settings > Security log directly."
 - **Test case idea:** Saved static HTML of a synthetic GitHub-like issue page (no real content) with alert wording and a link to `https://example.invalid/scanner`. Assert the finding. A benign issue with the same link and no alert wording gives only the normal link result.
 - **References:**
@@ -330,7 +323,7 @@ These observations come from reading `browser-extension/link-detector.js`, `cont
   - Archive names like `fix.zip` or `patch.zip`.
   - The comment author is a "first-time contributor" or new account (DOM badge).
   - A completed download from such a link is an encrypted archive. The native host can report "encrypted archive; not scanned" as incomplete, not clean.
-- **Bigman today:** **Partial.** Link rules do not flag MediaFire or bit.ly. If the user enabled download scanning, the native host runs ClamAV on the completed file, but the encrypted-archive case should be explicit.
+- **Bigman today:** **Partial.** Link rules do not flag MediaFire or bit.ly. Bigman's Downloads watch checks what was downloaded on its own, with the inspector that fits it or ClamAV. In a password-protected zip it can read the names but not the files.
 - **Proposed mitigation / detection:**
   - Extension: forge-aware `forge.comment-download` finding.
   - Native host: return `INCOMPLETE: encrypted archive` for password-protected archives.
@@ -365,9 +358,9 @@ These observations come from reading `browser-extension/link-detector.js`, `cont
   - It also reads the project's own source: `repo.code-loader` (text run with the Function constructor and `require`, or `eval` next to a fetch or decode), `repo.encoded-url`, `repo.payload-host` and `repo.disguised-asset` (a font or image that is text). See SC-24.
   - AI-tool settings shipped with the project that redirect its API traffic or approve commands for you: `repo.ai-settings`; instruction files that tell the assistant to pipe a download into a shell: `repo.instructions-run-download`.
   - A setup step that swaps a familiar command in `~/.local/bin` or `~/bin`: `persistence.shadowed-command`.
-  - `bigman packages DIR` flags `package.lifecycle` and `package.script` in take-home repositories. This is npm/pnpm only; a Python take-home is not covered, see [supply-chain](./02-supply-chain-packages.md).
+  - `bigman packages DIR` flags `package.lifecycle` and `package.script` in take-home repositories. Rust and Python projects get the build-script rules (`rust.*`, `py.*`).
   - `bigman changes` would surface a new `.desktop` autostart entry.
-  - `page.clickfix` does not match the "camera driver" wording (probe showed no finding).
+  - `page.clickfix` matches a "camera driver error" page only when it also names a terminal and a paste key chord.
 - **Proposed mitigation / detection:**
   - Extension rule `page.fake-interview`: interview, meeting or camera vocabulary plus a paste or terminal instruction.
   - Desktop: a "new project opened" helper (`bigman packages --watch ~/src` or a GUI drop target) that inspects a cloned repo before `npm install`.
@@ -402,7 +395,7 @@ These observations come from reading `browser-extension/link-detector.js`, `cont
   - The clipboard payload matches installer-inspector capability rules (`shell.download`, `shell.execute-download`, `shell.dynamic`).
   - A fake CAPTCHA widget is in a frame of a non-Cloudflare or non-Google origin. Real Turnstile and reCAPTCHA are served from `challenges.cloudflare.com` and `www.google.com/recaptcha`; a "Verify you are human" checkbox in first-party DOM is suspicious.
 - **Bigman today:** **Partial.**
-  - `page.clickfix` matches Win+R and "terminal" phrasing but **not Alt+F2**, as the probe showed.
+  - `page.clickfix` matches Win+R, Win+X, Alt+F2, Ctrl+Alt+T and "terminal" next to a paste key chord, on a page with verification or repair wording that shows no command itself.
   - Clipboard writes are not observed.
   - The installer inspector (`curl ... | bigman`, `bigman inspect FILE`) would classify the copied text if the user saved it, but nothing routes clipboard content there.
 - **Proposed mitigation / detection:**
@@ -492,10 +485,10 @@ These observations come from reading `browser-extension/link-detector.js`, `cont
   - A download triggered from such a page.
   - Linux reality check: Chrome/Chromium and Firefox on Linux update through the package manager or Flatpak, never through a web download. That makes "download this browser update" on Linux a near-certain red flag the warning page can state plainly.
 - **Bigman today:** **Partial.**
-  - Completed-download scanning (ClamAV via native host, opt-in).
-  - `bigman inspect` for scripts.
-  - `bigman sandbox` rehearsal.
-  - No page-level fake-update rule.
+  - Every file that lands in Downloads is checked on its own (inspector or ClamAV).
+  - `bigman check` for the file or its HTTPS address, before you run it.
+  - `bigman sandbox` rehearsal, and `bigman try` in a disposable container.
+  - A fake repair page that asks for a paste gets the `page.clickfix` note. No page-level fake-update rule.
 - **Proposed mitigation / detection:**
   - Extension `page.fake-update` rule.
   - Tag downloads started from pages with `page.*` findings, so the native-host scan result and notification include "this file was offered as an update by a page Bigman flagged".
@@ -544,7 +537,7 @@ These observations come from reading `browser-extension/link-detector.js`, `cont
   - A `.deb`, `.rpm`, `.AppImage` or `.run` download from an origin that is not the project's documented download host.
 - **Bigman today:** **Partial** in the browser. The extension marks or hides sponsored results on Google, Bing and DuckDuckGo, and an ad click that lands on a site other than the one the ad named is replaced by a warning (the `brewe.sh` case: the ad named `brew.sh`). See [browser-extension.md](../browser-extension.md#sponsored-search-results). An organic result on a lookalike site is still unflagged: `brewe.sh` itself returns `none`. **Partial** on the desktop:
   - `bigman inspect URL` statically classifies an install script (`shell.download`, `shell.privilege`, `shell.persistence`);
-  - download scanning can scan `.deb` files with ClamAV;
+  - a downloaded `.deb`, `.rpm` or AppImage is inspected on its own (`pkg.*`, `appimage.*`);
   - `bigman changes` detects `/etc/cron.d` additions.
 - **Proposed mitigation / detection:**
   - Extension: bundled "official origins" data for the top Linux tools that users install via one-liners or direct downloads (Homebrew, rustup, nvm, Docker, VS Code, Chrome, Zoom, Slack, Discord, Signal, Brave, Tailscale, Ollama, k3s, Node, Deno, Bun, uv, Poetry, etc.). Each entry is a tool name with its canonical install hostnames, curated by hand and reviewed.
@@ -568,7 +561,7 @@ These observations come from reading `browser-extension/link-detector.js`, `cont
   - On marketplace pages, publisher ID vs display name: the display name matches a top extension, but the publisher is not that extension's known publisher (needs a small curated table).
   - Docker Hub page with no tags or images but external links in the description.
   - README download links to non-forge hosts.
-- **Bigman today:** **Gap.** There are no marketplace or registry brand entries and no namespace awareness. `bigman packages` covers npm and pnpm only.
+- **Bigman today:** **Partial.** `bigman inventory --check`, when you run it, compares installed editor extensions with those Microsoft removed from the VS Code Marketplace, impostors included, and those Open VSX lists as malicious (`extension.known-malicious`). There are no marketplace or registry brand entries in the browser extension, no check of a publisher's name against a better-known one, and nothing for container images.
 - **Proposed mitigation / detection:**
   - Extension "namespace lookalike" rules for `marketplace.visualstudio.com/items?itemName=`, `open-vsx.org/extension/`, `hub.docker.com/r/` and `pypi.org/project/`. Compare against a curated top-N list with Levenshtein and confusable skeleton checks, in the same engine as domains.
   - Desktop: a read-only `bigman doctor` inventory of VS Code / VSCodium extensions with publisher IDs.
@@ -585,7 +578,7 @@ These observations come from reading `browser-extension/link-detector.js`, `cont
   - Oest et al. (PhishTime, USENIX Security 2020) show that blacklists are slow against evasive, cloaked phishing.
 - **What a defender inspects:** The resolved destination, obtained from a non-rendering, bounded, read-only HEAD/GET redirect walk. Bigman's installer fetcher already does DNS pinning and redirect checks.
 - **Deterministic signals:** Registrable domain in a curated shortener list. Redirect count and cross-domain hops when resolved by the native host. A final-hop domain that fails `analyzeLink`.
-- **Bigman today:** **Gap.** `bit.ly` returned `none`. The background script exposes a native `inspect-url` op only to extension pages, which could be reused.
+- **Bigman today:** **Partial.** When a link's text names a site and goes through a shortener or tracker, the click goes ahead and the page it opens is checked: arriving anywhere but the named site is replaced by a warning. A bare `bit.ly` link names nothing and is not reported.
 - **Proposed mitigation / detection:**
   - Extension: rule `url.shortener` at `info` level, raised to `review` inside forge comments or chat pages.
   - The warning page has a "Resolve destination" button that calls native `inspect-url` with a redirect-only mode: no body rendering, at most N hops, the existing size and time bounds. It shows each hop and runs `analyzeLink` on every hop.
@@ -627,7 +620,7 @@ These observations come from reading `browser-extension/link-detector.js`, `cont
   - Reynolds et al. (CHI 2020) measured how users misread URL structure.
 - **What a defender inspects:** The full hostname in history; for userinfo URLs, the part after the last `@`.
 - **Deterministic signals:** `URL.username` or `URL.password` is non-empty. A hostname whose non-registrable labels contain a protected brand or a full canonical domain string.
-- **Bigman today:** **Covered** for brands in the list. `url.userinfo` and `domain.brand` (subdomain match) fire, as the probe showed for `github.com.evil.example`, `npmjs.com.co` and `github.rustfoundation.dev`.
+- **Bigman today:** **Covered** for brands in the list. `url.userinfo` fires on any `name@host` address, and `domain.brand` on a brand's whole domain written into a longer one (`github.com.evil.example`, `paypal.com-login.example`). A brand's name without its domain (`github.rustfoundation.dev`) is not flagged; see PH-02.
 - **Proposed mitigation / detection:** Keep the rules. Extend them to the PH-02 and PH-18 brand packs. Also match full canonical domain strings embedded with hyphens (`github-com-login`).
 - **Test case idea:** Existing Jest style: `https://github.com@example.invalid/` gives `url.userinfo`; `https://pypi.org.example.invalid/` gives `domain.brand` once the brand pack is added.
 - **References:**

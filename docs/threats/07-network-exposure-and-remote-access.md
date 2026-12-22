@@ -7,25 +7,25 @@
 | ID | Attack | Severity for a Linux desktop/dev user | Bigman today | Proposed |
 |---|---|---|---|---|
 | NE-01 | Unexpected listening services and wildcard (0.0.0.0 / [::]) binds | High | Partial | Parse `ss`/`/proc/net/*` into findings with owner UID, unit, binary path and owning package; flag wildcard binds |
-| NE-02 | Weak SSH server configuration (password auth, root login, forwarding) | High | Gap | `ssh.config.*` audit of effective `sshd -T` output via an explicit, one-shot polkit read |
+| NE-02 | Weak SSH server configuration (password auth, root login, forwarding) | High | Partial | `ssh.config.*` audit of effective `sshd -T` output via an explicit, one-shot polkit read |
 | NE-03 | SSH brute force, password spraying and credential stuffing | Medium (High if password auth on) | Partial (network logins) | Rootless journald summary of failed and accepted logins, grouped by source and user |
 | NE-04 | Vulnerable SSH daemons (regreSSHion, 2025 OpenSSH CVEs, Terrapin, Erlang/OTP SSH) | High | Partial | Feed-driven advisory keyed on the installed package version and the distro's fixed version |
 | NE-05 | Unrecognised SSH keys and risky forwarding and agent settings | High | Partial (live key watch) | Already baselines `~/.ssh/authorized_keys`; add `AuthorizedKeysFile` and `sshd_config.d` drift and a forwarding audit |
 | NE-06 | Docker Engine API exposed on TCP (2375/2376) | Critical | Partial | `docker.api.tcp` from listeners, daemon flags, `daemon.json` and unit drop-ins |
-| NE-07 | Docker/Podman published ports bypassing ufw/firewalld | High | Gap | `docker.publish.wildcard` from `docker-proxy` or `rootlessport` command lines plus a firewall-backend explanation |
-| NE-08 | Unauthenticated data stores (Redis, Elasticsearch, MongoDB, PostgreSQL trust, MySQL) | High | Gap | Port and owner-package match plus a read-only config lint (`bind`, `protected-mode`, `requirepass`, `xpack.security`) |
+| NE-07 | Docker/Podman published ports bypassing ufw/firewalld | High | Partial | `docker.publish.wildcard` from `docker-proxy` or `rootlessport` command lines plus a firewall-backend explanation |
+| NE-08 | Unauthenticated data stores (Redis, Elasticsearch, MongoDB, PostgreSQL trust, MySQL) | High | Partial | Port and owner-package match plus a read-only config lint (`bind`, `protected-mode`, `requirepass`, `xpack.security`) |
 | NE-09 | Exposed notebooks and ML frameworks (Jupyter, Ray dashboard) | High | Partial | Flag the known ports when bound beyond loopback; read Jupyter config for empty token and password |
 | NE-10 | Local AI model servers bound publicly (Ollama, LM Studio, vLLM, ComfyUI) | High | Partial | Flag 11434 and similar ports on non-loopback; check the `OLLAMA_HOST` unit environment |
 | NE-11 | Debug ports and dev servers reachable from the LAN (Node inspector, Chrome DevTools, Vite/webpack, Flask debug) | High | Partial | Port and process-argument rules for `--inspect=0.0.0.0`, `--remote-debugging-port`, `--host 0.0.0.0` |
 | NE-12 | Host firewall off, permissive or tampered with | High | Partial | Turn the raw `systemctl is-active` dump into `firewall.*` findings: backend, default zone, open ranges, and changes since baseline |
 | NE-13 | Outbound connections to unexpected hosts (C2, mining pools, blocklisted ranges) | High | Partial | Rootless established-connection snapshot matched against user-imported DROP or FireHOL level 1 lists and a mining-pool port list |
 | NE-14 | Reverse-shell-like process behaviour (a shell whose stdio is a socket) | Critical | Partial (`shell.network-listener` static rule, `trace.network` in the sandbox) | `net.shell-socket-stdio` for processes the user can inspect, with an optional root or auditd mode |
-| NE-15 | DNS tampering (`/etc/hosts`, `resolv.conf`, NetworkManager and resolved DNS) | High | Gap | Add these files to the `bigman changes` baseline; diff the effective DNS servers from `resolvectl` |
+| NE-15 | DNS tampering (`/etc/hosts`, `resolv.conf`, NetworkManager and resolved DNS) | High | Partial | Add these files to the `bigman changes` baseline; diff the effective DNS servers from `resolvectl` |
 | NE-16 | LLMNR, mDNS and NetBIOS name poisoning on untrusted LANs | Medium | Partial (LLMNR) | Report LLMNR and mDNS state from resolved and NetworkManager; flag UDP 5355 and 5353 listeners |
 | NE-17 | cups-browsed IPP chain (CVE-2024-47176 and related) and CUPS DDoS reflection | High (if active) | Partial | `cups.browsed-active` plus `BrowseRemoteProtocols` lint, cross-checked with UDP 631 |
 | NE-18 | Router UPnP/NAT-PMP port mappings and router-level exposure | Medium | Gap | Guidance view, plus an optional read-only UPnP IGD port-mapping listing behind an explicit user action |
 | NE-19 | VPN/WireGuard configuration hygiene (keys, hooks, AllowedIPs, leaks) | Medium | Gap | Metadata-only audit: file modes, presence of `PostUp`/`PreUp` hooks, `SaveConfig`, full-tunnel and DNS settings |
-| NE-20 | Unexpected tunnels and remote-access agents (ngrok, cloudflared, Tailscale Funnel, VNC/RDP) | High | Known tools by name | Known-binary and known-unit inventory plus outbound tunnel endpoints, as "review" findings |
+| NE-20 | Unexpected tunnels and remote-access agents (ngrok, cloudflared, Tailscale Funnel, VNC/RDP) | High | Partial (tools known by name) | Known-binary and known-unit inventory plus outbound tunnel endpoints, as "review" findings |
 | NE-21 | Default, reused or unchanged service credentials (CCDC's top lesson) | High | Gap | Guidance-first checklist; detect the presence of known default-credential configs without reading secrets |
 | NE-22 | Legacy RPC, file-sharing and remote-desktop daemons (rpcbind, NFS, Samba, Telnet, VNC) on a desktop | Medium | Partial | Named-service rules in the listener review: "not normally needed on a workstation" |
 
@@ -64,7 +64,7 @@
   - Effective configuration from `sshd -T` (needs root, because host keys and `/etc/ssh/sshd_config` are mode 0600 on Fedora) for these keys: `passwordauthentication`, `kbdinteractiveauthentication`, `permitrootlogin`, `permitemptypasswords`, `pubkeyauthentication`, `authorizedkeysfile`, `allowusers`, `allowgroups`, `x11forwarding`, `allowtcpforwarding`, `gatewayports`, `permittunnel`, `allowagentforwarding`, `maxauthtries`, `logingracetime`, `persourcepenalties`, `listenaddress`, `port`, `usepam`.
   - The drop-in directory `/etc/ssh/sshd_config.d/*.conf`. The first value wins, so a drop-in can silently override the main file.
   - `systemctl is-enabled sshd` (Fedora) or `ssh` (Debian/Ubuntu); `systemctl is-active sshd.socket`.
-- **Bigman today:** Gap.
+- **Bigman today:** Partial. `harden.sshd` reports that the SSH server is on and offers to turn it off. On a server, `bigman brief` as root reports a changed SSH server configuration (`server.login-settings`) and a login by a method not seen before, such as a password where only keys were used (`server.login-new`). The effective settings (`sshd -T`) are not judged.
 - **Proposed mitigation / detection:**
   - A CLI check, `bigman ssh audit`. If sshd isn't installed or enabled, report "no SSH server enabled" as an info finding and stop.
   - Otherwise, after the user clicks "Read SSH server settings (admin)", run a fixed `pkexec sshd -T` argument list once and parse it.
@@ -145,7 +145,7 @@
   - Effective `authorizedkeysfile`, `authorizedkeyscommand` and `trustedusercakeys` (via `sshd -T`).
   - Key options (`command=`, `from=`, `restrict`).
   - `~/.ssh/config` entries with `ForwardAgent yes` on `Host *`.
-- **Bigman today:** Partial. bigmand rereads `~/.ssh/authorized_keys` and `authorized_keys2` every two seconds and reports each new key as `ssh.key.added` (High) with its fingerprint, comment and options, naming fingerprints published as indicators. `bigman changes` also baselines the file. Neither covers other users, root or a non-default `AuthorizedKeysFile`. Account-wide coverage belongs to [host integrity](./04-host-integrity-and-hardening-audit.md), and key protection to [credentials](./06-credential-and-secret-protection.md).
+- **Bigman today:** Partial. bigmand rereads `~/.ssh/authorized_keys` and `authorized_keys2` every two seconds and reports each new key as `ssh.key.added` (High) with its fingerprint, comment and options, naming fingerprints published as indicators. `bigman changes` also baselines the file and `~/.ssh/config`. On a server, `bigman brief` as root compares the keys of every account, wherever `AuthorizedKeysFile` points (`server.key-added`). On a desktop other users and root are not covered. Key protection belongs to [credentials](./06-credential-and-secret-protection.md).
 - **Proposed mitigation / detection:**
   - Extend the baseline to `~/.ssh/config` and `/etc/ssh/sshd_config.d/` (names and hashes only, readable via the admin read in NE-02).
   - Add `ssh.client.forwardagent-wildcard` for `ForwardAgent yes` under `Host *`.
@@ -197,7 +197,7 @@
   - The `DOCKER-USER` chain contents (root).
   - `daemon.json` `"ip"` (default bind address) and `"iptables"`/`"firewall-backend"`.
   - Whether `ufw` is the active firewall.
-- **Bigman today:** Gap.
+- **Bigman today:** Partial. A port a container publishes on every address usually appears like any other listener (`net.listener.wildcard`, and `server.listener-new` on a server), whose program may read as a system one. Bigman does not name the container or say that ufw is being bypassed.
 - **Proposed mitigation / detection:**
   - `docker.publish.wildcard`: one finding per published port bound to a wildcard, naming the container (via the docker CLI when allowed) or the `docker-proxy` arguments.
   - `docker.firewall-bypass`: raise severity when ufw is the active firewall and Docker publishes wildcard ports, with the explanation and links to the docs.
@@ -224,7 +224,7 @@
   - `mongod.conf`: `security.authorization` and `net.bindIp`.
   - `pg_hba.conf` lines with `trust` for non-local hosts, and `postgresql.conf` `listen_addresses = '*'`.
   - Container equivalents via `docker inspect` env (for example `ALLOW_EMPTY_PASSWORD=yes`).
-- **Bigman today:** Gap.
+- **Bigman today:** Partial. A data store that listens on every address is `net.listener.wildcard` (Review), like any other program; on a server a new one is `server.listener-new`. Bigman does not know it is a data store, and does not read whether it asks for a password.
 - **Proposed mitigation / detection:**
   - `service.datastore.exposed` (port and owning-package match, or a container image name match). `service.redis.protected-mode-off` and `service.elasticsearch.security-off` are config lints that read only non-secret keys and never print secret values.
   - Guidance: bind to 127.0.0.1, enable auth, and firewall the port.
@@ -418,7 +418,7 @@
   - `nmcli -t -f NAME,IP4.DNS,IP6.DNS dev show`.
   - `/etc/nsswitch.conf` `hosts:` line order.
   - `/etc/NetworkManager/conf.d/` `dns=` settings.
-- **Bigman today:** Gap. `bigman changes` does not watch these files.
+- **Bigman today:** Partial. `/etc/hosts`, `/etc/resolv.conf` and `/etc/nsswitch.conf` are in the startup baseline, so a change to one is `persistence.change`. The servers systemd-resolved and NetworkManager use, and entries for particular domains, are not looked at.
 - **Proposed mitigation / detection:**
   - Add `/etc/hosts`, `/etc/resolv.conf` (target and content), `/etc/nsswitch.conf` and `/etc/systemd/resolved.conf{,.d}` to the startup-changes baseline (they are world-readable).
   - New rules: `dns.hosts.changed`, `dns.hosts.sensitive-domain` (an entry for a domain on a shipped list of package registries and security vendors), `dns.resolv.symlink-replaced`, and `dns.servers.changed` (diff of `resolvectl` servers against the accepted baseline per connection name).
@@ -529,7 +529,7 @@
   - Processes and units named `ngrok`, `cloudflared`, `tailscaled` with Funnel enabled (`tailscale funnel status`), `frpc`, `ssh` with `-R`, `x11vnc`, `xrdp`, `gnome-remote-desktop`, `rustdesk`, `anydesk` or `teamviewerd`.
   - Their autostart entries (`~/.config/autostart`, user and system units).
   - Long-lived outbound connections to tunnel providers.
-- **Bigman today:** Covered for the tools Bigman knows by name. `remote.tunnel` (every ten minutes) lists each address a tunnel publishes and where it leads: cloudflared is asked on its own local status address, which also holds the routes set in Cloudflare's dashboard; ngrok on its local agent address; Tailscale Serve and Funnel through `tailscale serve status --json`; frp and older cloudflared from their settings file; bore, chisel, localtunnel and dev tunnels from their command line. `remote.control` lists editor tunnels, tmate, RustDesk, AnyDesk, TeamViewer, Tailscale's SSH server and others. On a server, `server.published` reports an address that is new or leads elsewhere. `ssh.tunnel.reverse` reports your own ssh and autossh processes using `-R` or `RemoteForward` within ten seconds: Review by default, High when forwarding to local port 22, with host-key checks off, or started from a code editor. `ssh.key.stray` finds private keys left directly in temp and config folders. Not covered: a renamed program, a tunnel open for less than ten minutes, forwards configured only in `~/.ssh/config`, and whether the provider asks visitors for a login. Autostart and systemd directories are baselined by `bigman changes`.
+- **Bigman today:** Partial: the tools Bigman knows by name are covered. `remote.tunnel` (every ten minutes) lists each address a tunnel publishes and where it leads: cloudflared is asked on its own local status address, which also holds the routes set in Cloudflare's dashboard; ngrok on its local agent address; Tailscale Serve and Funnel through `tailscale serve status --json`; frp and older cloudflared from their settings file; bore, chisel, localtunnel and dev tunnels from their command line. `remote.control` lists editor tunnels, tmate, RustDesk, AnyDesk, TeamViewer, Tailscale's SSH server and others. On a server, `server.published` reports an address that is new or leads elsewhere. `ssh.tunnel.reverse` reports your own ssh and autossh processes using `-R` or `RemoteForward` within ten seconds: Review by default, High when forwarding to local port 22, with host-key checks off, or started from a code editor. `ssh.key.stray` finds private keys left directly in temp and config folders. Not covered: a renamed program, a tunnel open for less than ten minutes, forwards configured only in `~/.ssh/config`, and whether the provider asks visitors for a login. Autostart and systemd directories are baselined by `bigman changes`.
 - **Proposed mitigation / detection:** Recognise a renamed tunnel program by its build information, and long-lived connections to tunnel providers.
 - **Test case idea:** Fixture process list with argv `cloudflared tunnel --url http://localhost:3000` and `ssh -N -R 8080:localhost:80 host.example`. Assert both findings. A plain `ssh host.example` should produce none.
 - **References:**

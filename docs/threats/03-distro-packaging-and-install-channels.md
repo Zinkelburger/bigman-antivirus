@@ -6,10 +6,10 @@
 
 | ID | Attack | Severity for a Linux desktop/dev user | Bigman today | Proposed |
 |---|---|---|---|---|
-| DP-01 | Upstream maintainer takeover and backdoored release (xz-utils, CVE-2024-3094) | High | Gap | Feed-driven "known-bad package version" advisory, plus a tarball-vs-tag diff helper for maintainers |
+| DP-01 | Upstream maintainer takeover and backdoored release (xz-utils, CVE-2024-3094) | High | Partial | Feed-driven "known-bad package version" advisory, plus a tarball-vs-tag diff helper for maintainers |
 | DP-02 | Unsigned, HTTP or signature-disabled repositories (`[trusted=yes]`, `gpgcheck=0`, `SigLevel = Never`) | High | Covered | `bigman repos` audit over apt/dnf/zypper/pacman/flatpak config |
 | DP-03 | Third-party repo key in the global keyring (no `signed-by` scoping) | Medium | Covered | Flag keys in `trusted.gpg`/`trusted.gpg.d` and sources without `signed-by` |
-| DP-04 | Package-manager verification and parser bugs (apt, rpm, pacman, dpkg CVEs) | Medium (historic, patched) | Gap | Version check of apt/dpkg/rpm/pacman against advisories |
+| DP-04 | Package-manager verification and parser bugs (apt, rpm, pacman, dpkg CVEs) | Medium (historic, patched) | Partial | Version check of apt/dpkg/rpm/pacman against advisories |
 | DP-05 | Freeze, rollback, replay and malicious-mirror attacks | Medium | Partial | Flag disabled `Valid-Until` checks, stale metadata, plain-HTTP mirrors |
 | DP-06 | Distribution infrastructure or signing-host compromise | High (rare) | Gap | Feed-driven advisories; key fingerprint inventory with change alerts |
 | DP-07 | Tampered ISO or installer on an official download site | High | Partial (ClamAV scan of the file) | Checksum plus signature verification helper for ISOs and downloads |
@@ -21,12 +21,12 @@
 | DP-13 | Scam and impersonation apps in app stores (Snap Store wallets, miners) | High for crypto users | Gap | Snap/Flatpak inventory with publisher and verification status |
 | DP-14 | Store publisher account takeover via expired publisher domain | Medium | Gap | Highlight long-dormant snaps that suddenly update; feed-driven removal notices |
 | DP-15 | Flatpak permission over-breadth and unverified Flathub apps | Medium | Gap | Permission inventory (`filesystem=host`, `home`, session/system bus, `devices=all`) |
-| DP-16 | Snap classic/devmode confinement and snapd/Flatpak sandbox-escape CVEs | Medium | Gap | List classic/devmode snaps; version check snapd/flatpak against advisories |
+| DP-16 | Snap classic/devmode confinement and snapd/Flatpak sandbox-escape CVEs | Medium | Partial | List classic/devmode snaps; version check snapd/flatpak against advisories |
 | DP-17 | AppImage: unsigned, unsandboxed, self-updating executables | Medium | Partial | AppImage header and embedded-signature inspection, desktop-integration audit |
 | DP-18 | `curl \| bash` and other pipe-to-shell installers | High | Partial (`bigman inspect`, shell.* rules, sandbox rehearsal) | Detect repo/key additions inside installers (`installer.adds-repo`) |
-| DP-19 | Homebrew on Linux and Nix: user-writable prefixes, executable formulae, store bugs | Medium | Gap | Inventory brew/nix installs; version check against advisories |
+| DP-19 | Homebrew on Linux and Nix: user-writable prefixes, executable formulae, store bugs | Medium | Partial | Inventory brew/nix installs; version check against advisories |
 | DP-20 | Stale systems: missing security updates or broken unattended upgrades | High | Partial | Pending-security-update report and auto-update health check |
-| DP-21 | Installed files altered after install (package DB mismatch) | High | Gap | Wrap `dpkg --verify`/`debsums`, `rpm -Va`, `pacman -Qkk` with noise filtering |
+| DP-21 | Installed files altered after install (package DB mismatch) | High | Partial | Wrap `dpkg --verify`/`debsums`, `rpm -Va`, `pacman -Qkk` with noise filtering |
 | DP-22 | Third-party repo overriding distro packages (pinning, priority, epoch) | Medium | Partial | Flag high `Pin-Priority`, dnf `priority`, and installed packages whose origin is not the distro |
 | DP-23 | Boot chain and kernel modules: Secure Boot off, MOK enrollment, unsigned modules | Medium | Partial (Secure Boot state) | Read-only Secure Boot/MOK/taint report |
 
@@ -50,7 +50,7 @@
   - Whether long-running network daemons link unexpected libraries (`ldd`, `/proc/<pid>/maps` for one's own processes).
   - For maintainers of their own projects: release tarballs that contain files absent from the tagged git tree, especially build scripts (`m4/`, `configure`), and binary test fixtures with no provenance.
   - Unexpected CPU or latency changes in sshd after an update.
-- **Bigman today:** Gap. `bigman audit osv DIR` scans project lockfiles, not installed OS packages.
+- **Bigman today:** Partial. `bigman advisories` matches installed packages against the distribution's own security data, so a backdoored release shows once the distribution has published the fixed package. Nothing detects the backdoor before that. Install receipts note a change to packages such as xz and openssh (`receipt.sensitive_package`, Info).
 - **Proposed mitigation / detection:**
   - Feed-driven advisory (CLI check plus monitor): ingest distro security trackers and OSV ecosystems for Debian, Ubuntu, Fedora/Red Hat, Arch, Alpine and openSUSE. Match against the installed package list and emit `pkg.known-bad-version` (backdoor, critical) or `pkg.security-update` (ordinary CVE). This is deterministic version comparison using distro version semantics (dpkg `--compare-versions` rules, rpmvercmp, vercmp). Rootless.
   - Maintainer helper `bigman release-diff TARBALL GIT_TAG`: list files present in the tarball but not in the tag, and flag generated build files and binary blobs under `tests/`. Read-only.
@@ -134,7 +134,7 @@
   - Installed versions of `apt`, `dpkg`, `rpm`, `dnf`/`libdnf`, `pacman`, `zypper`/`libzypp`, `snapd`, `flatpak` compared with distro advisories.
   - Whether the distro release is still supported: `/etc/os-release` `VERSION_ID` checked against EOL dates.
   - Non-default risky options such as pacman `XferCommand`.
-- **Bigman today:** Gap.
+- **Bigman today:** Partial. `bigman advisories` reports a pending security update for the package manager like any other package (`advisory.update-available`), and a release past its end of life (`advisory.unsupported-release`), on Fedora, Debian and Arch. The package manager gets no extra weight.
 - **Proposed mitigation / detection:**
   - The DP-01 feed-driven advisory should give extra weight to "package manager itself vulnerable" (`pkg.manager-vulnerable`, High).
   - Add `os.eol` (High) when `/etc/os-release` names a release past end of life. This needs a small curated table or the endoflife.date API, cached.
@@ -349,7 +349,7 @@
   - **CVE-2021-21261** (flatpak-portal sandbox escape, January 2021).
   - **CVE-2024-32462** (Flatpak sandbox escape via RequestBackground portal `--command` argument handling, fixed in 1.14.6/1.15.8 and backports; GHSA-phv6-cpc2-2fgj): https://security-tracker.debian.org/tracker/CVE-2024-32462
 - **What a defender inspects (indicators):** `snap list` notes column (`classic`, `devmode`, `jailmode`), `snap connections <snap>` for interfaces like `system-files`, `home`, `removable-media` and `ssh-keys`, and versions of `snapd`, `flatpak`, `bubblewrap` and `xdg-desktop-portal` compared with advisories.
-- **Bigman today:** Gap.
+- **Bigman today:** Partial. `bigman advisories` reports pending security updates for the snapd and flatpak packages where the distribution's data covers them; Ubuntu is not supported yet. Classic and devmode snaps and connected interfaces are not listed.
 - **Proposed mitigation / detection:** `snap.classic` (Info, or Review for non-dev-tool categories), `snap.devmode` (Review: rarely legitimate on a user desktop), `snap.sensitive-interface` (Review when `ssh-keys`, `password-manager-service`, `system-files` or `kernel-module-control` is connected), and sandbox-runtime versions fed into DP-01's advisory matcher.
 - **Test case idea:** Fixture `snap list` output with `notes` = `classic` and `devmode` rows, and fixture `snap connections` output with `ssh-keys` connected. Assert findings.
 - **References:** links above, https://snapcraft.io/docs/snap-confinement, https://github.com/flatpak/flatpak/security/advisories, MITRE T1611 (Escape to Host), T1068 (Exploitation for Privilege Escalation).
@@ -396,7 +396,7 @@
   - `brew tap` (third-party taps), `brew config`, and ownership and permissions of the brew prefix.
   - `PATH` order: does a brew bin directory precede `/usr/bin` for `sudo`, `ssh` or `git` names?
   - Nix: `/etc/nix/nix.conf` and `~/.config/nix/nix.conf` for `substituters`, `trusted-substituters`, `trusted-public-keys`, `require-sigs = false`, and `trusted-users` (a user in `trusted-users` is effectively root), plus `nix --version`.
-- **Bigman today:** Gap.
+- **Bigman today:** Partial. `bigman package-sources` reads `nix.conf` and `~/.nix-channels` and reports caches whose signatures are not required (`channel.signature-disabled`). Homebrew taps, Homebrew programs that hide system ones, and Nix's trusted users are not checked.
 - **Proposed mitigation / detection:** `brew.third-party-tap` (Info), `brew.shadows-system-binary` (Review: brew provides `sudo`, `ssh`, `gpg` or `git` earlier on PATH), `nix.require-sigs-disabled` (High), `nix.extra-substituter` (Review), and `nix.trusted-users-broad` (Review: `@wheel`, `*`, or the desktop user). Versions go to the advisory matcher.
 - **Test case idea:** Fixture `nix.conf` with `require-sigs = false` and `trusted-users = *`. Fixture PATH ordering with a temp dir containing a fake `ssh` script that only echoes. Assert findings.
 - **References:** links above, https://nix.dev/manual/nix/latest/command-ref/conf-file, https://docs.brew.sh/Homebrew-on-Linux, MITRE T1574.007 (Path Interception by PATH Environment Variable).
@@ -415,7 +415,7 @@
   - `apt-mark showhold` / `dnf versionlock list`.
   - `needrestart -b` or `dnf needs-restarting -r` (or `/run/reboot-required` on Debian/Ubuntu).
   - Running kernel (`uname -r`) compared with the newest installed kernel.
-- **Bigman today:** Partial. `bigman advisories` (Protect > Updates) matches installed packages against the distribution's own data (dnf updateinfo on Fedora, the Debian security tracker, the Arch security tracker), raises updates that fix a CISA KEV entry to High, and flags a pending reboot. Ubuntu, SUSE and Alpine data and broken unattended upgrades are not covered yet.
+- **Bigman today:** Partial. `bigman advisories` (Protect > Updates) matches installed packages against the distribution's own data (dnf updateinfo on Fedora, the Debian security tracker, the Arch security tracker), raises updates that fix a CISA KEV entry to High, and flags a pending reboot and a release that no longer gets updates (`advisory.unsupported-release`). On Debian and Ubuntu servers `bigman brief` lists waiting security updates (`server.updates-pending`). Ubuntu desktops, SUSE and Alpine, and broken unattended upgrades, are not covered yet.
 - **Proposed mitigation / detection:** `bigman doctor` adds:
   - `updates.auto-disabled` (Medium)
   - `updates.last-success-old` (Medium, more than 14 days since the last successful run)
@@ -437,7 +437,7 @@
   - `pacman -Qkk` (checks mtime, size, sha256 via mtree), or `paccheck --sha256sum` from pacutils.
   - Missing md5sums files in `/var/lib/dpkg/info/` for some packages (debsums `-l`).
   - Files in `/usr/bin`, `/usr/sbin` and `/usr/lib*` owned by no package.
-- **Bigman today:** Gap.
+- **Bigman today:** Partial. For the startup, login, PAM, loader and SSH files `bigman changes` covers, a package's file that no longer matches its package is `persistence.owned_modified` (Review) or `persistence.sensitive_modified` (High). Programs and libraries such as `/usr/sbin/sshd` are not verified.
 - **Proposed mitigation / detection:**
   - `bigman audit packages-verify` runs the distro's verifier and parses its output.
   - It suppresses config-file changes by default, with a separate list.
@@ -482,7 +482,7 @@
   - Lockdown mode in `/sys/kernel/security/lockdown`.
   - DKMS MOK private key location (`/var/lib/dkms/mok.key`; check existence and mode only, never read it).
   - fwupd/LVFS DBX update state: `fwupdmgr get-devices`, `fwupdmgr get-updates` (read-only).
-- **Bigman today:** Partial. `harden.secure_boot` (Info) reads the `SecureBoot` EFI variable without root and gives the firmware steps, including enrolling the key of out-of-tree modules first ([hardening research](../research/hardening.md)). MOK enrollment and module taint are not read yet.
+- **Bigman today:** Partial. `harden.secure_boot` (Info) reads the `SecureBoot` EFI variable without root and gives the firmware steps, including enrolling the key of out-of-tree modules first ([hardening research](../research/hardening.md)). `bigman running` explains the kernel's taint marks and names the modules behind them (`module.taint`, `module.no-file`). MOK enrollment is not read yet.
 - **Proposed mitigation / detection:**
   - `bigman doctor` adds `boot.secureboot-off` (Info/Medium: informative, not alarming, since many users need it off), `kernel.unsigned-module-loaded` (Review, listing modules with `E` taint), `kernel.sig-enforce-off` (Info) and `boot.mok-key-readable` (High if the DKMS MOK private key is group- or world-readable).
   - Feed-driven DBX/shim advisories.
