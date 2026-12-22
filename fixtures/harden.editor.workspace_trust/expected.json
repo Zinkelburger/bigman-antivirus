@@ -1,0 +1,8 @@
+{
+  "driver": "hardening",
+  "fires": [
+    "harden.editor.workspace_trust"
+  ],
+  "about": "Cursor in use with no value for workspace trust.",
+  "input": "input.json"
+}

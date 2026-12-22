@@ -334,6 +334,7 @@ mod tests {
         ("crates/core/src/checks/doctor.rs", 2, "git config --get-all; getenforce, ss -lntup, systemctl is-active"),
         ("crates/core/src/checks/gitremote.rs", 1, "git, reads"),
         ("crates/core/src/checks/hardening/gather.rs", 13, "systemctl show, systemctl --user show-environment, busctl without interactive authorization, firewall-cmd runtime reads, journalctl, last, gsettings get and writable, resolvectl status, npm config get, lsblk"),
+        ("crates/core/src/checks/hardening/packages.rs", 1, "ask(): npm config get, and --version of pnpm, Yarn, Bun, uv and pip, never through Corepack, which would download one"),
         ("crates/core/src/checks/inspect.rs", 2, "shellcheck; the bwrap rehearsal of a saved artifact, isolated"),
         ("crates/core/src/checks/integrations.rs", 4, "lynis, osv-scanner, osqueryi, yr: read-only scanners"),
         ("crates/core/src/checks/isolated.rs", 1, "this program again, as the isolated parser"),

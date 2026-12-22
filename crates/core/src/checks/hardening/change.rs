@@ -3,6 +3,7 @@
 //! runs. Changes made as root are operations of Bigman's administrator entry
 //! point instead ([`crate::privileged`]); this shape with `admin: true` is only
 //! read from records older Bigman wrote, and never run.
+use super::edit::{Edit, PutBack};
 use crate::runner::{self, Cancel};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -17,6 +18,10 @@ pub enum Step {
     Write { path: PathBuf, content: String },
     /// Delete a file Bigman wrote earlier; nothing happens when it is already gone.
     Remove { path: PathBuf },
+    /// Add or turn off lines in one of your settings files.
+    Edit(Edit),
+    /// Take those lines out again, or put the old ones back.
+    PutBack(PutBack),
 }
 
 /// What one fix (or its undo) does as you. `admin` is true only in records
@@ -48,6 +53,8 @@ fn sh_line(step: &Step) -> String {
             quote(&path.to_string_lossy())
         ),
         Step::Remove { path } => format!("rm -f -- {}", quote(&path.to_string_lossy())),
+        Step::Edit(e) => e.describe(),
+        Step::PutBack(p) => p.describe(),
     }
 }
 
@@ -61,7 +68,11 @@ impl Change {
 
     /// Who runs the steps, in one sentence for the preview's prose.
     pub fn who(&self) -> &'static str {
-        "These commands run as you; no password is needed."
+        if self.steps.iter().any(|s| matches!(s, Step::Run { .. })) {
+            "These commands run as you; no password is needed."
+        } else {
+            "Bigman changes this file as you; no password is needed."
+        }
     }
 
     /// The steps as a reader sees them: one command per line, file contents indented.
@@ -75,6 +86,8 @@ impl Change {
                         out.push_str(&format!("    {line}\n"));
                     }
                 }
+                Step::Edit(e) => out.push_str(&e.describe()),
+                Step::PutBack(p) => out.push_str(&p.describe()),
                 other => {
                     out.push_str(&sh_line(other));
                     out.push('\n');
@@ -118,6 +131,8 @@ impl Change {
                     }
                     _ => {}
                 },
+                Step::Edit(e) => e.apply()?,
+                Step::PutBack(p) => p.apply()?,
             }
         }
         Ok(())

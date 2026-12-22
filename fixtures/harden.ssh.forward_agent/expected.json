@@ -1,0 +1,8 @@
+{
+  "driver": "hardening",
+  "fires": [
+    "harden.ssh.forward_agent"
+  ],
+  "about": "ForwardAgent yes under Host * in ~/.ssh/config.",
+  "input": "input.json"
+}

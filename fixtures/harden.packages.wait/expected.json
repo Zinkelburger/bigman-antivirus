@@ -1,0 +1,8 @@
+{
+  "driver": "hardening",
+  "fires": [
+    "harden.packages.wait"
+  ],
+  "about": "npm 11.12 with no waiting period and no ~/.npmrc yet; pnpm 11 waits a day by itself.",
+  "input": "input.json"
+}

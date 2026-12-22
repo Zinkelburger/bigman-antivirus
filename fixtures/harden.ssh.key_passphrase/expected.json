@@ -1,0 +1,8 @@
+{
+  "driver": "hardening",
+  "fires": [
+    "harden.ssh.key_passphrase"
+  ],
+  "about": "One private key without a passphrase.",
+  "input": "input.json"
+}

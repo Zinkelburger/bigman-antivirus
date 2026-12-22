@@ -1,0 +1,7 @@
+{
+  "ssh_open_keys": [
+    {
+      "path": "/home/alice/.ssh/id_ed25519"
+    }
+  ]
+}

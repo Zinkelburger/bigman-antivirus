@@ -1,9 +1,10 @@
 //! Reads what the hardening rules need, without administrator rights. Every
 //! command has fixed arguments; parsers are public so tests feed them real output.
 use super::{
+    editor, files,
     firewall::{self, FirewallState, Zone},
-    Autologin, Desktop, HomeState, Inputs, LoginHistory, MountEncryption, NpmState, RemoteLogin,
-    ScreenLock, SysctlSetting, SysctlState, UnitState, KNOBS,
+    packages, ssh, Autologin, Desktop, HomeState, Inputs, LoginHistory, MountEncryption, NpmState,
+    RemoteLogin, ScreenLock, SysctlSetting, SysctlState, UnitState, KNOBS,
 };
 use crate::{
     checks::network::system_default,
@@ -866,6 +867,16 @@ pub fn gather(stop: &Cancel) -> Inputs {
     } else {
         None
     };
+    let waits = packages::gather(
+        &home_path,
+        npm.as_ref().map(|n| n.version.as_str()),
+        &mut unread,
+        stop,
+    );
+    let ssh_client = ssh::gather_client(&home_path, &mut unread);
+    let ssh_open_keys = ssh::gather_keys(&home_path, &mut unread);
+    let exposed_files = files::gather(&home_path, &mut unread);
+    let cursor = editor::gather(&home_path, &mut unread);
     let encryption = output(
         Command::new("lsblk").args(["-J", "-o", "NAME,TYPE,MOUNTPOINTS"]),
         10,
@@ -888,6 +899,11 @@ pub fn gather(stop: &Cancel) -> Inputs {
         home,
         npm,
         encryption,
+        waits,
+        ssh_client,
+        ssh_open_keys,
+        exposed_files,
+        cursor,
         secure_boot: if Path::new("/sys/firmware/efi").exists() {
             secure_boot()
         } else {

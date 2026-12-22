@@ -1,0 +1,16 @@
+{
+  "home": {
+    "path": "/home/alice",
+    "mode": 448,
+    "other_accounts": [
+      "bob"
+    ]
+  },
+  "exposed_files": [
+    {
+      "file": ".aws/credentials",
+      "mode": 420,
+      "holds": "AWS keys"
+    }
+  ]
+}

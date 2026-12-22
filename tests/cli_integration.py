@@ -282,6 +282,58 @@ if sys.argv[1] == 'start': sys.exit(7)
     assert 'Autolock=false' in (hhome / '.config' / 'kscreenlockerrc').read_text()
     assert len(hardening_fakes.pkexec_calls(htools)) == 3, 'changes made as you never ask for a password'
 
+    # A waiting period for new packages: npm 10 is too old, so it gets steps; a
+    # newer npm gets one line in ~/.npmrc, and the undo gives back every byte.
+    # Nothing else in the file is ever shown.
+    waits = next(s for s in json.loads(harden(codes=(1, 2)))['suggestions'] if s['id'] == 'harden.packages.wait:npm')
+    assert waits['fix']['kind'] == 'manual' and '11.10' in waits['fix']['steps'] and waits['severity'] == 'info', waits
+    assert 'does not make this change itself' in refused('harden.packages.wait:npm', '--apply')
+    (htools / 'npm-version').write_text('11.12.0')
+    npmrc = hhome / '.npmrc'
+    mine = b'; mine\r\n//registry.example.org/:_authToken=not-a-real-token\nfund=false'
+    npmrc.write_bytes(mine)
+    npmrc.chmod(0o640)
+    preview = harden('harden.packages.wait:npm')
+    assert 'min-release-age=3' in preview and 'not-a-real-token' not in preview, preview
+    assert npmrc.read_bytes() == mine
+    assert 'new setting is in place' in harden('harden.packages.wait:npm', '--apply')
+    assert npmrc.read_bytes() == b'min-release-age=3\n' + mine and npmrc.stat().st_mode & 0o777 == 0o640
+    after = harden(codes=(1, 2))
+    assert 'harden.packages.wait:npm' not in {s['id'] for s in json.loads(after)['suggestions']} and 'not-a-real-token' not in after
+    assert 'not-a-real-token' not in harden('harden.packages.wait:npm', '--undo') and npmrc.read_bytes() == mine
+    npmrc.unlink()
+    harden('harden.packages.wait:npm', '--apply')
+    assert npmrc.read_text() == 'min-release-age=3\n'
+    harden('harden.packages.wait:npm', '--undo')
+    assert not npmrc.exists()
+
+    # SSH settings for every server: the line is turned off where it is, and put back.
+    (hhome / '.ssh').mkdir(mode=0o700)
+    ssh_config = hhome / '.ssh' / 'config'
+    was = 'Host bastion\n  ForwardAgent yes\nHost *\n  ForwardAgent yes\n  StrictHostKeyChecking no\n'
+    ssh_config.write_text(was)
+    harden('harden.ssh.forward_agent', '--apply')
+    harden('harden.ssh.host_keys', '--apply')
+    now = ssh_config.read_text()
+    assert now.startswith('Host bastion\n  ForwardAgent yes\nHost *\n# Turned off by Bigman:   ForwardAgent yes\n'), now
+    left = {s['id'] for s in json.loads(harden(codes=(1, 2)))['suggestions']}
+    assert not left & {'harden.ssh.forward_agent', 'harden.ssh.host_keys'}, left
+    harden('harden.ssh.forward_agent', '--undo')
+    harden('harden.ssh.host_keys', '--undo')
+    assert ssh_config.read_text() == was
+
+    # Cursor: the setting goes into its settings file, comments and all.
+    cursor = hhome / '.config' / 'Cursor' / 'User'
+    (cursor / 'globalStorage').mkdir(parents=True)
+    (cursor / 'globalStorage' / 'state.vscdb').touch()
+    settings = '// mine\n{\n    "editor.fontSize": 13, // small\n}\n'
+    (cursor / 'settings.json').write_text(settings)
+    harden('harden.editor.workspace_trust', '--apply')
+    assert '"security.workspace.trust.enabled": true,\n    "editor.fontSize": 13, // small' in (cursor / 'settings.json').read_text()
+    harden('harden.editor.workspace_trust', '--undo')
+    assert (cursor / 'settings.json').read_text() == settings
+    assert len(hardening_fakes.pkexec_calls(htools)) == 3, 'changes made as you never ask for a password'
+
     # Leave as it is: still listed, no longer counted; then suggested again.
     harden('harden.screen_lock', '--keep')
     left = json.loads(harden(codes=(1, 2)))

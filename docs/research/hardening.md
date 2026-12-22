@@ -1,6 +1,6 @@
 # Hardening suggestions: research and reasoning
 
-> Why each `harden.*` rule exists, when it fires, what its change does and costs, and where the facts come from. Researched on 2026-11-02 from primary sources (kernel documentation, upstream repositories, distribution packaging sources, man pages) and rootless probes on a Fedora 44 Workstation (kernel 7.2.9, systemd 259, firewalld 2.4.4, OpenSSH 10.2p1). The rule texts are in [rules.md](../rules.md); the threats they address are in [docs/threats](../threats/README.md).
+> Why each `harden.*` rule exists, when it fires, what its change does and costs, and where the facts come from. Researched on 2026-11-02 from primary sources (kernel documentation, upstream repositories, distribution packaging sources, man pages) and rootless probes on a Fedora 44 Workstation (kernel 7.2.9, systemd 259, firewalld 2.4.4, OpenSSH 10.2p1). The waiting period and the rules for SSH, private files and Cursor were added on 2026-12-22, from vendor documentation, release notes and source. The rule texts are in [rules.md](../rules.md); the threats they address are in [docs/threats](../threats/README.md).
 
 ## What a suggestion is
 
@@ -24,13 +24,13 @@ Severity follows exposure on this computer, not the setting in the abstract:
 - **Network services** are Review when another computer can reach the port through the firewall (or no firewall runs), Info when the firewall blocks it. Reach comes from the active firewalld zones, read over D-Bus without root: interfaces and sources, allowed services and ports.
 - **The SSH server** is also Info when someone logged in over the network in the logs Bigman can read. That is evidence you use it.
 - **Autologin** is Review when the disk is also unencrypted, because then switching the computer on is enough.
-- **The home folder** is Review when other people's accounts exist (UID 1000 to 59999 with a login shell), Info otherwise.
+- **The home folder**, and **files with secrets** in it, are Review when other people's accounts exist (UID 1000 to 59999 with a login shell), Info otherwise.
 
 Nothing is High. These are settings, not detections.
 
 ### Reading without root
 
-Every input is read as you: `systemctl show` for unit state, firewalld's D-Bus interface (its read methods are `allow_any` in Fedora's polkit policy, while `/etc/firewalld` is not readable), `/proc/sys` and the `sysctl.d` directories, `resolvectl status`, gsettings and `kscreenlockerrc`, display-manager config files (mode 0644), `lsblk -J`, the `SecureBoot` EFI variable (mode 0644), `/etc/group` and `/etc/passwd`, `npm config get`, and the journal and `last` for network logins. Anything Bigman could not read is listed under "Not checked", with the reason, and makes the result **incomplete**. It is never reported as fine.
+Every input is read as you: `systemctl show` for unit state, firewalld's D-Bus interface (its read methods are `allow_any` in Fedora's polkit policy, while `/etc/firewalld` is not readable), `/proc/sys` and the `sysctl.d` directories, `resolvectl status`, gsettings and `kscreenlockerrc`, display-manager config files (mode 0644), `lsblk -J`, the `SecureBoot` EFI variable (mode 0644), `/etc/group` and `/etc/passwd`, `npm config get`, the version and your settings file of each package manager you use, `~/.ssh/config`, the headers of the private keys in `~/.ssh`, Cursor's `settings.json`, and the journal and `last` for network logins. Anything Bigman could not read is listed under "Not checked", with the reason, and makes the result **incomplete**. It is never reported as fine.
 
 ## The rules
 
@@ -52,6 +52,14 @@ Every input is read as you: `systemctl show` for unit state, firewalld's D-Bus i
 | `harden.group.docker` | Review | `gpasswd -d USER docker` (admin; applies at next login) | `usermod -aG docker USER` | HI-16 |
 | `harden.home.readable` | Review / Info | `chmod` that removes access for others, keeping the group bits (as you) | `chmod` back to the previous mode | CR-10 |
 | `harden.npm.ignore_scripts` | Info | `npm config set ignore-scripts true --location=user` (as you) | `npm config delete ignore-scripts --location=user` | SC-01 |
+| `harden.packages.wait` | Info | One line in your own settings file for npm, pnpm, Yarn, Bun, uv or pip (as you); steps when the installed version is too old | Take that line out again | SC-05, SC-06, SC-03, SC-11 |
+| `harden.ssh.forward_agent` | Info | Comment out `ForwardAgent yes` where it applies to every server (as you) | Put the line back | CR-09, NE-05 |
+| `harden.ssh.host_keys` | Info | Comment out `StrictHostKeyChecking no` where it applies to every server (as you) | Put the line back | NE-05 |
+| `harden.ssh.key_passphrase` | Info | Steps: `ssh-keygen -p` | — | CR-08 |
+| `harden.files.private` | Review / Info | `chmod` that leaves only your own access (as you) | `chmod` back to each file's previous mode | CR-10 |
+| `harden.editor.workspace_trust` | Info | One line in Cursor's user `settings.json` (as you) | Take that line out again | SC-20, SC-24 |
+
+A change to a settings file adds or comments out only the lines the preview shows, and keeps every other byte and the file's permissions. The preview, the record and any error show those lines and nothing else of the file, because `.npmrc` and `pip.conf` can hold passwords. Bigman makes the change only if the file is still the one it read, reads the result back before it offers it, and gives steps instead when the file is written in a way it does not edit (a YAML document marker, an inline TOML table) or cannot be written by you. The undo removes exactly the text it added; if that text is no longer there as written, it changes nothing and says so. A file Bigman made is deleted by the undo when nothing else is in it.
 
 Admin changes run as one `pkexec` call per change, so polkit asks once. Changes as you run directly. After a change, Bigman reads the setting again and says whether it took. A change that only applies from the next login, like leaving a group, says so.
 
@@ -187,13 +195,82 @@ Read from `/etc/gdm/custom.conf` (Fedora), `/etc/gdm3/custom.conf` (Ubuntu) and 
 
 Upgrades keep the old mode, so home folders created before 2021 on Ubuntu, or before bookworm on Debian, are often 0755. The rule fires when "others" have any access. The change clears only those bits, keeping the group bits, so 0755 becomes 0750 and 0710 stays as it is. The cost: a `~/public_html` site or another account's access to shared folders stops working.
 
+### Files with secrets (`harden.files.private`)
+
+git's own documentation says its password store is protected only by file permissions (CR-01), and most tools do not check them ([CR-10](../threats/06-credential-and-secret-protection.md#cr-10-weak-permissions-and-ownership-on-credential-paths)). Bigman looks at a fixed list: private keys in `~/.ssh`, cloud, cluster, registry and forge sign-ins, `~/.netrc`, `~/.pgpass`, and shell and REPL history. A file is reported only when all of these hold, so an ordinary Fedora, Debian or Ubuntu home folder (0700 or 0750) reports nothing:
+
+- its mode lets other accounts read it;
+- every folder on the way to it lets them through;
+- it is an ordinary file of yours, not a link;
+- it holds a secret. A file such as `.npmrc` or `.docker/config.json`, which often holds none, counts only when the name of a secret setting (`_authToken`, `"auth"`) is in it. The value is not reported.
+
+Group access alone is not reported: on Fedora, Debian and Ubuntu each account has a group of its own. The change removes both, since OpenSSH refuses a key that a group can read.
+
 ### npm install scripts (`harden.npm.ignore_scripts`)
 
 `ignore-scripts=true` stops npm from running dependency `preinstall`, `install` and `postinstall` scripts. Scripts you run explicitly with `npm run` still run, without their pre- and post-scripts. https://docs.npmjs.com/cli/v11/using-npm/config#ignore-scripts . The self-spreading npm worms of 2025 ran from these scripts (SC-01).
 
 npm 12.0.0 (2026-07-08) blocks dependency lifecycle scripts by default unless the root package's `allowScripts` allows them; approvals are recorded with `npm install-scripts approve`, followed by `npm rebuild`. https://github.com/npm/cli/releases/tag/v12.0.0 , https://docs.npmjs.com/cli/v12/commands/npm-install-scripts . pnpm 10 made the same change (https://github.com/pnpm/pnpm/releases/tag/v10.0.0), and pnpm 11 replaced its settings with `allowBuilds` (https://pnpm.io/settings/build). So the rule fires only for npm older than 12 and is Info. The cost: packages that build or download something at install time (native add-ons, sharp, Prisma, Puppeteer's browser download, git hooks set up by `prepare`) need `npm rebuild <package>` after you review them.
 
+### A waiting period for new packages (`harden.packages.wait`)
+
+Most hijacked releases are found quickly: the ones listed under [SC-05](../threats/02-supply-chain-packages.md#sc-05-maintainer-account-takeover-and-publish-token-theft) were mostly caught within 1 to 12 hours, and pnpm's documentation says most are removed within an hour. https://pnpm.io/settings/dependency-resolution . Each large package manager can now ignore releases younger than a set age. Bigman suggests three days: long enough for a release published before a weekend, short enough to live with. It is Info, one suggestion per manager you use, because it is a choice.
+
+| Manager | Setting | Unit | From version | Your settings file | Without a setting |
+|---|---|---|---|---|---|
+| npm | `min-release-age` | days | 11.10.0 | `~/.npmrc` | no wait |
+| pnpm | `minimum-release-age` | minutes | 10.16.0 | `~/.config/pnpm/rc` | one day from 11.0.0 |
+| Yarn | `npmMinimalAgeGate` | minutes | 4.10.0 | `~/.yarnrc.yml` | one day from 4.15.0 |
+| Bun | `install.minimumReleaseAge` | seconds | 1.3 | `~/.bunfig.toml` | no wait |
+| uv | `exclude-newer` | a duration such as `3 days` | 0.9.17 | `~/.config/uv/uv.toml` | no wait |
+| pip | `uploaded-prior-to` | days, as `P3D` | 26.1 | `~/.config/pip/pip.conf` | no wait |
+
+Sources: npm https://docs.npmjs.com/cli/v11/using-npm/config and https://github.com/npm/cli/releases/tag/v11.10.0 ; pnpm https://pnpm.io/10.x/settings , https://pnpm.io/10.x/cli/config , https://github.com/pnpm/pnpm/releases/tag/v10.16.0 and https://github.com/pnpm/pnpm/releases/tag/v11.0.0 ; Yarn https://yarnpkg.com/configuration/yarnrc , https://github.com/yarnpkg/berry/releases/tag/%40yarnpkg%2Fcli%2F4.10.0 and https://github.com/yarnpkg/berry/releases/tag/%40yarnpkg%2Fcli%2F4.15.0 ; Bun https://bun.com/docs/runtime/bunfig and https://bun.com/blog/bun-v1.3 ; uv https://docs.astral.sh/uv/concepts/resolution/ , https://docs.astral.sh/uv/concepts/configuration-files/ and https://github.com/astral-sh/uv/releases/tag/0.9.17 ; pip https://pip.pypa.io/en/stable/cli/pip_install/ , https://pip.pypa.io/en/stable/user_guide/ and https://pip.pypa.io/en/stable/topics/configuration/ .
+
+Notes from checking them:
+
+- **npm:** the change adds the line itself instead of running `npm config set`, which writes the whole file again from what it parsed and drops comments (`save` in npm's `@npmcli/config`). npm's answer to `npm config get min-release-age` is still used, so a value in its global file or the environment counts as set. An npm older than 11.10 gets steps.
+- **pnpm 11** and **Yarn 4.15** wait one day by themselves. Bigman counts that as in place and does not ask for three. pnpm 11 moved its settings to `~/.config/pnpm/config.yaml`, which can also hold sign-in tokens; Bigman reads it and does not change it. https://pnpm.io/configuring
+- **Yarn** takes a plain number of minutes in every version from 4.10, and words such as `3d` only in later ones, so Bigman writes minutes. An older Yarn does not stop at a setting it does not know in the home folder's file (`isHomeRcFile` in Yarn's `Configuration.ts`). Yarn 1 has no such setting and is not reported.
+- **Corepack** stands in for pnpm and Yarn and downloads one when it is run. Bigman never runs it; it lists the versions Corepack already has.
+- **pip:** 26.0 has the option but accepts only dates, and stops with an error at `P3D`; older versions ignore it. Virtual environments each have their own pip, so the suggestion says this. A pip older than 26.1 is not reported, because the distribution chooses it.
+- **uv** writes the cut-off time into `uv.lock`, which people you share a project with will see.
+- `~/.bunfig.toml` is read from `$XDG_CONFIG_HOME` instead when that is set.
+
+What it costs: urgent security fixes wait too. npm documents that `npm audit fix` can be held back, and says so when it happens. Each suggestion shows how to take one release at once. A value you set yourself is never changed, and 0 counts as your answer.
+
+Bigman does not look at the setting inside projects, which can override yours.
+
+## SSH from this computer
+
+Bigman reads `~/.ssh/config` and reports a line only when it applies to every server: before the first `Host`, under `Host *`, or under `Match all`. ssh uses the first value it finds (https://man.openbsd.org/ssh_config), so nothing is reported when an earlier line already says otherwise. Files named by `Include` and `/etc/ssh/ssh_config` are not read. `ssh -G` would follow them, but it also runs the commands of `Match exec`. The change comments the line out rather than setting the opposite: a `no` near the top would also win over a later `Host` entry that turns it on for one server.
+
+### Agent forwarding (`harden.ssh.forward_agent`)
+
+The manual says forwarding "should be enabled with caution": anyone who can bypass file permissions on the server can use the keys in your agent while you are connected. https://man.openbsd.org/ssh_config . That is how an intruder went from one server to the next at Matrix.org in 2019. https://matrix.org/blog/2019/05/08/post-mortem-and-remediations-for-apr-11-security-incident/ . `ssh -J` reaches a server through another without lending it the agent.
+
+### Server identity (`harden.ssh.host_keys`)
+
+With `StrictHostKeyChecking no`, ssh adds new keys without asking and lets connections to servers whose key changed go ahead, "subject to some restrictions". The default, `ask`, refuses a changed key. `accept-new` is the setting for scripts: it takes new servers and still refuses changed ones. https://man.openbsd.org/ssh_config
+
+### Keys without a passphrase (`harden.ssh.key_passphrase`)
+
+The programs in [CR-18](../threats/06-credential-and-secret-protection.md#cr-18-supply-chain-payloads-that-harvest-developer-credentials) copy `~/.ssh`. Bigman reads the first 150 bytes of each file directly in `~/.ssh`. The OpenSSH format names the cipher there, `none` when there is no passphrase, before the public key and the private part. https://github.com/openssh/openssh-portable/blob/master/PROTOCOL.key . Older PEM files say `ENCRYPTED` in their header. Keys whose type starts with `sk-` are left out: the file is of no use without the security key. A key in a form Bigman does not know is not reported.
+
+It is Info, with steps: `ssh-keygen -p` changes the passphrase and keeps the key (https://man.openbsd.org/ssh-keygen). Bigman does not run it, because it would have to handle the passphrase. The cost is real for a key that a job uses with nobody there, and the suggestion says to leave such a key.
+
+## The editor: Cursor's workspace trust (`harden.editor.workspace_trust`)
+
+A project can hold a task that runs when its folder is opened; fake job interviews use this ([SC-20](../threats/02-supply-chain-packages.md#sc-20-repo-open-triggers-ide-tasks-git-hooks-envrc-devcontainers)). VS Code opens a new folder in Restricted Mode and runs no task there. https://code.visualstudio.com/docs/editor/workspace-trust . Cursor supports workspace trust but turns it off by default, and its documentation gives the line that turns it on. https://cursor.com/docs/agent/security (in December 2026 that page calls the product Grok Build). Researchers reported the default in September 2025. https://thehackernews.com/2025/09/cursor-ai-code-editor-flaw-enables.html . The program itself agrees: in Cursor 3.30.14, `security.workspace.trust.enabled` defaults to false and `task.allowAutomaticTasks` to on, so such a task starts without a question. A later version under another name may keep its settings in another folder; Bigman reads only `~/.config/Cursor`.
+
+Bigman turns on workspace trust and leaves `task.allowAutomaticTasks` alone: a project's own settings can override the second, and the first is read only from your settings. The cost, from the same page: Restricted Mode turns off Cursor's AI features in a folder you do not trust. The rule applies when Cursor wrote its state file in the last 90 days and you have no value for the setting; `false` counts as your answer. VS Code, VSCodium and other relatives are not reported, because no different default is documented for them.
+
 ## Researched and left out
+
+- **Git's plain-text password store:** the checkup already reports it (`git.plaintext-credentials`).
+- **Tokens in `.npmrc`, `.docker/config.json`, `gh` and cloud tools:** most developers have some, and moving them to a keyring helps little against a program that runs as you ([credentials](../threats/06-credential-and-secret-protection.md)). Bigman reports them only when other accounts can read them.
+- **Flatpak apps that can read the whole home folder:** many common apps ask for it, and taking it away breaks opening and saving files in ways that are hard to connect to the change.
+- **Firmware updates:** GNOME Software and Discover offer them, and asking `fwupdmgr` starts a system service each time.
 
 - **ptrace_scope 2 or 3, kptr_restrict 2:** they break ordinary debugging or profiling, for little extra protection on a single-user desktop.
 - **Avahi and mDNS:** discovery of printers, scanners, shares and `.local` names depends on them.

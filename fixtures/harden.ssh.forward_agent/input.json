@@ -1,0 +1,18 @@
+{
+  "ssh_client": {
+    "path": "/home/alice/.ssh/config",
+    "can_change": true,
+    "forward_agent": {
+      "path": "/home/alice/.ssh/config",
+      "seen": "0000000000000000000000000000000000000000000000000000000000000000",
+      "cuts": [
+        {
+          "at": 7,
+          "old": "  ForwardAgent yes",
+          "new": "# Turned off by Bigman:   ForwardAgent yes",
+          "line": 2
+        }
+      ]
+    }
+  }
+}

@@ -145,7 +145,7 @@
   - Effective `authorizedkeysfile`, `authorizedkeyscommand` and `trustedusercakeys` (via `sshd -T`).
   - Key options (`command=`, `from=`, `restrict`).
   - `~/.ssh/config` entries with `ForwardAgent yes` on `Host *`.
-- **Bigman today:** Partial. bigmand rereads `~/.ssh/authorized_keys` and `authorized_keys2` every two seconds and reports each new key as `ssh.key.added` (High) with its fingerprint, comment and options, naming fingerprints published as indicators. `bigman changes` also baselines the file. Neither covers other users, root or a non-default `AuthorizedKeysFile`. Account-wide coverage belongs to [host integrity](./04-host-integrity-and-hardening-audit.md), and key protection to [credentials](./06-credential-and-secret-protection.md).
+- **Bigman today:** Partial. bigmand rereads `~/.ssh/authorized_keys` and `authorized_keys2` every two seconds and reports each new key as `ssh.key.added` (High) with its fingerprint, comment and options, naming fingerprints published as indicators. `bigman changes` also baselines the file. `harden.ssh.forward_agent` and `harden.ssh.host_keys` (Info) report `ForwardAgent yes` and `StrictHostKeyChecking no` in `~/.ssh/config` when they apply to every server, each with an undoable change. Neither key check covers other users, root or a non-default `AuthorizedKeysFile`. Account-wide coverage belongs to [host integrity](./04-host-integrity-and-hardening-audit.md), and key protection to [credentials](./06-credential-and-secret-protection.md).
 - **Proposed mitigation / detection:**
   - Extend the baseline to `~/.ssh/config` and `/etc/ssh/sshd_config.d/` (names and hashes only, readable via the admin read in NE-02).
   - Add `ssh.client.forwardagent-wildcard` for `ForwardAgent yes` under `Host *`.
