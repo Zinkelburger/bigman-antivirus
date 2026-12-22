@@ -2,7 +2,7 @@
 
 > Prioritised build plan derived from the eight files in [docs/threats](../threats/README.md) and the two research surveys. Last updated: 2026-10-29.
 
-The threat map has 181 entries. Bigman fully covers 1, partially covers 59 and has gaps on 121. Many gaps share one missing building block, so the plan is ordered by building block rather than by threat. Each phase lists the entries it closes or improves.
+When this plan was written the threat map had 181 entries, of which Bigman fully covered 1 and partially 59. As of 2026-12-22 it has 184: 5 covered, 137 partial and 42 gaps, and much of phases 1 to 4 is built ([current counts](../threats/README.md), [features](../features.md)). Many gaps share one missing building block, so the plan is ordered by building block rather than by threat. Each phase lists the entries it closes or improves.
 
 ## Guiding constraints
 

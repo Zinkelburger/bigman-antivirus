@@ -2,14 +2,11 @@
 
 > Scope: compromise of a Linux developer workstation or an open-source maintainer's publishing pipeline through language package registries (npm, PyPI, crates.io, RubyGems, Go module proxy), container registries, GitHub Actions, VS Code / Open VSX extensions, AI coding tool configuration (MCP servers, rules files, agent hooks), and files that execute when a repository is opened or built. It covers install-time and build-time code execution, name-confusion attacks, maintainer account takeover, self-propagating registry worms, CI/CD poisoning, and the credentials and exfiltration channels these campaigns use. Distro packaging (apt/dnf/AUR/Flatpak, `curl | bash`, xz-utils as a distro event) belongs to [distro packaging](./03-distro-packaging-and-install-channels.md); maintainer phishing lures are covered in depth in [phishing](./01-phishing-social-engineering.md); credential storage hardening in [credentials](./06-credential-and-secret-protection.md). Last researched: 2026-10-29.
 
-**Current Bigman coverage, read from the source (`src/inspect.rs`, `src/analyzer.rs`):**
+**Current Bigman coverage** (checked on 2026-12-22; the workflows are described in [features.md](../features.md)):
 
-- `bigman packages DIR|.tgz` walks up to 50,000 entries, skipping `.git`, `target` and `.venv`. It reads up to 2,000 `package.json` files and raises `package.lifecycle` (Review) for `preinstall`, `install`, `postinstall`, `prepare`, `prepublish` and `prepack`, and `package.script` (Info) for every other script. Each script command, plus any `.js/.cjs/.mjs/.sh` file the script names inside the package directory, is passed through the shell capability rules (`shell.*`).
-- For a directory, the only lockfile it reads is `package-lock.json`, and only the `hasInstallScript` flag (`package.unresolved-hook` when the package is not on disk). `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `Cargo.lock`, `uv.lock`, `poetry.lock`, `Gemfile.lock` and `go.sum` are not read.
-- For `.tgz` input it streams the tarball without extracting: up to 10,000 entries, and only `package.json` and `.js/.cjs/.mjs/.sh` members are analysed.
-- The capability rules are line-oriented regexes written for shell (`curl|wget`, `eval`, `base64`, `node -e`, credential paths, persistence paths). They do not model JavaScript, Python or Rust APIs such as `child_process`, `https.request`, `subprocess`, `std::process::Command`, `Function(...)` or `Buffer.from(...,'base64')`.
-- Not detected: the implicit `node-gyp rebuild` that npm runs when `binding.gyp` exists, `preprepare`/`postprepare` hooks, `dependencies`/`optionalDependencies` that point at URLs or git commits, and any non-npm ecosystem.
-- `bigman audit osv DIR` runs OSV-Scanner and raises one generic `osv.advisory` finding per result. OSV also carries `MAL-` malicious-package records, but Bigman reports them with the same "a vulnerability is not evidence of installed malware" wording, which undersells them.
+- Before an install: `bigman check` or `bigman packages` on a project folder, npm `.tgz`, wheel, sdist, `.crate` or `.vsix`, read without unpacking or running it; `bigman lockfile` for npm, Yarn, pnpm, Bun and Cargo lockfiles; `bigman repo-check` for a project folder or a repository address.
+- After one: `bigman inventory` lists extensions, AI skills, MCP servers and packages, `--find NAME@VERSION` looks for one, and `--check` compares them with public lists of malicious ones.
+- The capability rules are line-oriented patterns written for shell. JavaScript that starts programs or connects out in an install script mostly passes them. Go, Ruby, uv and Poetry lockfiles are not read.
 
 ## Summary table
 
@@ -19,12 +16,12 @@
 | SC-02 | Phantom, URL and git-commit dependencies | High | Partial | Flag non-registry specifiers and "added dependency never imported" in manifest and lockfile diffs |
 | SC-03 | Python install-time and interpreter-startup code (`setup.py`, build backends, `.pth`) | High | Partial | `bigman packages` for sdist/wheel/site-packages: flag `.pth` with code, setup-time network/exec |
 | SC-04 | Rust `build.rs` and proc-macro execution at build time | High | Partial | `.crate`/`Cargo.lock` inspector: build scripts, proc-macros, new transitive crates |
-| SC-05 | Maintainer account takeover and publish-token theft | High | Partial (OSV only) | Provenance-drift check ("release published without trusted-publisher provenance") |
+| SC-05 | Maintainer account takeover and publish-token theft | High | Partial | Provenance-drift check ("release published without trusted-publisher provenance") |
 | SC-06 | Self-propagating registry worms (Shai-Hulud family) | High | Partial | Worm IOC sweep; repo-injected AI/IDE hooks; credential canaries |
-| SC-07 | Typosquatting and combosquatting | Medium | Gap | Offline edit-distance and confusable check against popular-name lists |
+| SC-07 | Typosquatting and combosquatting | Medium | Partial | Offline edit-distance and confusable check against popular-name lists |
 | SC-08 | Dependency confusion (public package shadows a private name) | Medium | Gap | Registry-scope audit of `.npmrc`/`pip.conf`/`uv.toml`/`GOPRIVATE` |
 | SC-09 | Slopsquatting (AI-hallucinated package names) | Medium | Partial | "Young or near-zero-download package" warning; manifest-diff review |
-| SC-10 | Abandoned-package revival and expired maintainer domain takeover | Medium | Gap | Maintainer-ownership change flag in lockfile diffs; feed advisory |
+| SC-10 | Abandoned-package revival and expired maintainer domain takeover | Medium | Partial | Maintainer-ownership change flag in lockfile diffs; feed advisory |
 | SC-11 | Protestware and maintainer sabotage | Medium | Partial (OSV) | Same pipeline as SC-05; locale/geo-conditional code rule |
 | SC-12 | Compromised hosted script or CDN dependency (polyfill.io, connect-kit) | Medium | Gap | Static scan of project HTML/JS for third-party `<script src>` without SRI |
 | SC-13 | Lockfile tampering and integrity drift | Medium | Partial | Lockfile linter: resolved host, integrity presence, non-registry tarballs |
@@ -64,12 +61,11 @@
   - Detached child processes that outlive `npm install`.
   - Read-only commands: `npm query ':attr(scripts, [postinstall])'`, `npm query ':attr(scripts, [preinstall])'`, `npm ls --all`, `npm config get ignore-scripts`, `npm config get allow-scripts`, `pnpm ignored-builds` (pnpm 10+), `find node_modules -name binding.gyp -not -path '*/node_modules/*/node_modules/*/node_modules/*'`.
 - **Bigman today:** Partial. Lockfiles add `lockfile.install-hook` and, in diff mode, `lockfile.new-install-hook`; npm packages with a `binding.gyp` and no install script get `package.gyp-build`, since npm builds them at install.
-  - Covered: `package.lifecycle`, `package.script` and the `shell.*` rules on script text and referenced files, `.tgz` inspection without extraction, and `bigman package-policy` (writes `ignore-scripts=true`).
+  - Covered: `package.lifecycle`, `package.script` and the `shell.*` rules on script text and referenced files, `.tgz` inspection without extraction, and `bigman package-policy` (writes `ignore-scripts=true`). `bigman inventory --check` finds listed malicious versions (`package.known-malicious`).
   - Covered: `harden.npm.ignore_scripts` (Info) suggests `ignore-scripts=true` in the user `.npmrc` on npm older than 12; npm 12 already blocks dependency scripts by default ([hardening research](../research/hardening.md)).
   - Gaps:
-    - `preprepare`/`postprepare` and implicit `binding.gyp` builds are not flagged.
     - The rules are shell regexes, so JavaScript droppers (`child_process`, `https.get`, `Function`, `vm.runInNewContext`, large single-line obfuscated files) mostly go unflagged.
-    - Only `package-lock.json` is read, not `pnpm-lock.yaml` (`requiresBuild`), `yarn.lock` or `bun.lock`.
+    - Yarn and Bun lockfiles do not record install scripts, so none can be reported from them.
     - There is no check of the package manager's own script policy, so Bigman cannot tell the user "npm 11 with scripts enabled" versus "npm 12 with an allowlist".
 - **Proposed mitigation / detection:**
   1. CLI (`bigman packages`):
@@ -131,7 +127,7 @@
   - Wheel `RECORD` files listing `.pth` files outside the package's own directory.
   - `entry_points.txt` console scripts that shadow common commands (`pip`, `python`, `git`).
   - Read-only commands: `python3 -c 'import site,sys; print(site.getsitepackages(), site.getusersitepackages())'`, `find ~/.local/lib /usr/lib/python3*/site-packages /usr/local/lib -name '*.pth' -exec grep -l '^import' {} +`, `pip inspect` (JSON inventory, no network), `pip-audit` (vulnerabilities), `unzip -l pkg.whl`, `tar -tzf pkg.tar.gz`.
-- **Bigman today:** Partial. Wheels and sdists given to Inspect get `py.startup-code` (.pth import lines and sitecustomize, High when they decode, execute or connect), `py.entrypoint-shadow` and `py.setup-exec`; Python project folders get the same rules. Installed `site-packages` are not enumerated yet.
+- **Bigman today:** Partial. Wheels and sdists given to Inspect get `py.startup-code` (.pth import lines and sitecustomize, High when they decode, execute or connect), `py.entrypoint-shadow` and `py.setup-exec`; Python project folders get the same rules. `bigman inventory` lists what pip, pipx and uv installed for you, and `--check` compares it with the public list of malicious packages. `.pth` files already in `site-packages` are not read.
 - **Proposed mitigation / detection:**
   1. Extend `bigman packages` to accept `.whl` (zip) and `.tar.gz` sdists, without extracting to disk:
      - `py.pth-exec` (High): a `.pth` with an executable line.
@@ -207,7 +203,8 @@
   - Publish time within the last few hours, which is the case for most compromised versions caught within 1-12 hours.
   - On the maintainer side: write-capable tokens in `~/.npmrc` (`_authToken=`), `~/.pypirc`, `~/.cargo/credentials.toml`, `~/.gem/credentials` and `~/.config/gh/hosts.yml`.
 - **Bigman today:** Partial.
-  - `bigman audit osv` surfaces known `MAL-`/GHSA records once published, but with generic wording.
+  - `bigman inventory --check`, when you run it, compares the packages installed here and named in your projects' lockfiles with the OpenSSF malicious-packages list (`package.known-malicious`, High for a listed version). `bigman audit osv` reports such records as the same finding, apart from ordinary vulnerabilities.
+  - `bigman inventory --find NAME@VERSION` answers whether a release named in the news is here, and where.
   - `shell.credentials` flags scripts referencing `.npmrc`/`NPM_TOKEN`.
   - `bigman doctor` detects Git's plaintext `store` helper, but not plaintext registry tokens.
 - **Proposed mitigation / detection:**
@@ -256,8 +253,10 @@
   - Read-only commands: `gh repo list --limit 500 --json name,createdAt,visibility`, `gh api user/repos --paginate -q '.[] | [.name,.created_at] | @tsv'`, `gh api repos/OWNER/REPO/actions/runners`, `npm view <your-pkg> time --json`, `git log --all --format='%H %an %ae %s' -- .claude .vscode .github/workflows`, `ls -la ~/.bun`, `ps -eo pid,ppid,lstart,cmd | grep -E 'bun|node'`.
 - **Bigman today:** Partial.
   - The npm lifecycle findings would show the hook if the user inspects before installing.
+  - `bigman inventory --check` finds listed versions of the packages (`package.known-malicious`).
+  - A project cloned or pulled into the usual code folders is checked for the hooks these worms commit: `repo.ai-hooks` and `repo.autorun-task`.
   - `bigman canary arm` places a decoy credential file, and a home-wide secret sweep that reads it produces a verified read receipt. This is one of the few signals that works after the fact.
-  - `bigman changes` watches `~/.bashrc`/`~/.zshrc`, which caught Nx's rc modification, but not repo-level hooks.
+  - `bigman changes` and `bigmand` watch `~/.bashrc`/`~/.zshrc`, which caught Nx's rc modification, and user systemd units.
 - **Proposed mitigation / detection:**
   1. Feed-driven IOC sweep `bigman sweep supply-chain`: match file names, SHA-256 hashes and package@version lists from a signed, user-updatable JSON bundle (generated from OSV `MAL-` records and vendor IOC tables) against `node_modules`, `~/.npm/_cacache` index entries, `~/.bun/install/cache`, lockfiles and running process command lines. Read-only, offline once the bundle is downloaded.
   2. Repo-check rules from SC-20/SC-21 applied to every git checkout under a user-chosen root, such as `~/src`.
@@ -285,7 +284,7 @@
   - Packages created within days, with a single maintainer, near-zero downloads, and a repository URL that points at the *popular* project's GitHub (metadata spoofing).
   - Version numbers far above any plausible history.
   - Read-only: `npm view <name> time maintainers repository --json`, `pip index versions <name>`, `pip download --no-deps --no-binary :all: <name> -d /tmp/x` (downloads, does not install; inspect offline).
-- **Bigman today:** Gap.
+- **Bigman today:** Partial. `bigman inventory --check`, when you run it, compares installed packages and lockfiles with the OpenSSF malicious-packages list, which holds reported typosquats (`package.known-malicious`). A name that merely resembles a popular one is not flagged.
 - **Proposed mitigation / detection:**
   - Ship an offline, periodically refreshed list of the top ~5,000 names per ecosystem (derived from public download-count datasets), and flag `package.lookalike` (Review) for any dependency within edit distance 1 (2 for long names) or a separator/scope variant of a top name that is not itself in the list.
   - Apply the check in `bigman packages`, `--diff` mode and the browser extension's download scanning when a `.tgz`/`.whl`/`.gem` is downloaded.
@@ -345,7 +344,7 @@
   - 2025-08-18: PyPI now checks domain expiry daily and unverifies addresses on lapsed domains (1,800+ since June 2025). https://blog.pypi.org/posts/2025-08-18-preventing-domain-resurrections/
   - Research: Zahan et al. 2022 measured npm maintainers with expired email domains. https://arxiv.org/abs/2112.10165
 - **What a defender inspects (indicators):** Dependencies whose latest release is years old but which suddenly publish a new version; a change of maintainer set; packages that disappeared and reappeared; for maintainers, whether their own account email is on a personal domain with an approaching expiry.
-- **Bigman today:** Gap.
+- **Bigman today:** Partial. A taken-over release that has been reported is found by `bigman inventory --check` (`package.known-malicious`). A change of maintainer, or a new release after years of silence, is not noticed.
 - **Proposed mitigation / detection:**
   - In `--diff` mode with optional registry metadata: `package.maintainer-change` and `package.dormant-revival` (new release after more than 2 years with no versions).
   - Feed-driven advisories from OSV/OpenSSF malicious-packages.
@@ -538,7 +537,7 @@
   - Bundled native binaries.
   - Publisher IDs one character off from well-known publishers.
   - Read-only: `code --list-extensions --show-versions`, `codium --list-extensions --show-versions`, `ls ~/.vscode/extensions`, `jq '.activationEvents, .extensionDependencies, .extensionPack' ~/.vscode/extensions/*/package.json`, `grep -rlP '[\x{FE00}-\x{FE0F}\x{200B}-\x{200D}\x{E0100}-\x{E01EF}]' ~/.vscode/extensions/*/out ~/.vscode/extensions/*/dist`.
-- **Bigman today:** Partial. `.vsix` files given to Inspect get `vsix.startup-activation`, `vsix.dependency-chain`, `vsix.invisible-code` (High) and `vsix.native-binary`. Installed extensions in VS Code (including Insiders and the Flatpak), VSCodium, Cursor and Windsurf are in the startup baseline, one entry per extension ID with its version and the code the editor loads: a new one is `persistence.extension-new` (Review), an update `persistence.extension-updated` (Info), and code that changed without an update `persistence.extension-modified` (High). Files other than the main one are not compared.
+- **Bigman today:** Partial. `.vsix` files given to Inspect get `vsix.startup-activation`, `vsix.dependency-chain`, `vsix.invisible-code` (High) and `vsix.native-binary`. Installed extensions in VS Code (including Insiders and the Flatpak), VSCodium, Cursor and Windsurf are in the startup baseline, one entry per extension ID with its version and the code the editor loads: a new one is `persistence.extension-new` (Review), an update `persistence.extension-updated` (Info), and code that changed without an update `persistence.extension-modified` (High). Files other than the main one are not compared. `bigman inventory --check` reports installed extensions Microsoft removed from its Marketplace or Open VSX lists as malicious (`extension.known-malicious`).
 - **Proposed mitigation / detection:**
   1. `bigman packages FILE.vsix` (zip): parse `extension/package.json` and `extension.vsixmanifest`, then raise:
      - `vsix.startup-activation` (Review).
@@ -580,7 +579,7 @@
   - `Makefile`/`justfile` targets invoked by IDE tasks.
   - In the user's git config: `core.hooksPath` and `core.fsmonitor`.
   - Read-only: `git config --show-origin --get-regexp '^(core\.hookspath|core\.fsmonitor|filter\.|diff\..*\.textconv)'`, `find . -path ./node_modules -prune -o \( -name tasks.json -o -name .envrc -o -name devcontainer.json \) -print`, `jq '.tasks[] | select(.runOptions.runOn=="folderOpen")' .vscode/tasks.json`.
-- **Bigman today:** Covered for the files these tools read on open. The daemon's project watch runs these checks on every project cloned or unpacked into the usual code folders (`~/Projects`, `~/src`, `~/code` and similar, and Downloads) as soon as git finishes. `repo.autorun-task` is High when the task hides its output or downloads and runs code. `bigman repo-check` (on a folder, or on a GitHub, GitLab, Codeberg or Bitbucket URL before cloning) and project inspection report `repo.autorun-task`, `repo.envrc`, `repo.devcontainer-command` (High for initializeCommand), `repo.git-filter`, `repo.git-hooks` and `repo.git-config-command`. Nothing in the project is run, so what those commands then call is not followed.
+- **Bigman today:** Covered for the files these tools read on open. The daemon's project watch runs these checks on every project cloned or unpacked into the usual code folders (`~/Projects`, `~/src`, `~/code` and similar, and Downloads) as soon as git finishes, and again after a pull, merge, checkout, reset or rebase, when only what the update added is said. `repo.autorun-task` is High when the task hides its output or downloads and runs code. `bigman repo-check` (on a folder, or on a GitHub, GitLab, Codeberg or Bitbucket URL before cloning) and project inspection report `repo.autorun-task`, `repo.envrc`, `repo.devcontainer-command` (High for initializeCommand), `repo.git-filter`, `repo.git-hooks` and `repo.git-config-command`. Nothing in the project is run, so what those commands then call is not followed.
 - **Proposed mitigation / detection:** New `bigman repo-check DIR`, read-only and intended to run *before* opening a repo in an IDE. It can also be offered by the browser extension after a `git clone` URL is copied.
   - Rules:
     - `repo.ide-autorun` (High): `folderOpen` tasks.
@@ -675,7 +674,7 @@
 - **What a defender inspects (indicators):**
   - The MCP server list in each client config (SC-21 paths): package names not published by the service vendor, `npx -y`/`uvx` without `@version`, servers whose `env` holds long-lived tokens, and recent version changes.
   - Read-only: `jq '.mcpServers | to_entries[] | [.key, .value.command, (.value.args|join(" "))]' ~/.claude.json ~/.cursor/mcp.json 2>/dev/null`, `npm view <server-pkg> maintainers repository time --json`.
-- **Bigman today:** Partial. `repo.mcp-server` reports project MCP configurations and the program each starts; `skill.mcp-server` reports the MCP servers installed plugins declare (High when a plugin downloads an MCP bundle at load), and `skill.npm-plugin` and `skill.code-plugin` the npm packages and code OpenCode loads into itself. The packages they name are not checked against advisories, and user-level MCP lists (`~/.claude.json`, `~/.cursor/mcp.json`) are not read yet.
+- **Bigman today:** Partial. `bigman inventory` lists the MCP servers in your own settings (Claude, Cursor, VS Code, Codex, Gemini, Windsurf, Zed, OpenCode and others) with the npm or PyPI package each one downloads, and `--check` compares those packages with the public list of malicious ones (`package.known-malicious`). `repo.mcp-server` reports project MCP configurations and the program each starts; `skill.mcp-server` reports the MCP servers installed plugins declare (High when a plugin downloads an MCP bundle at load), and `skill.npm-plugin` and `skill.code-plugin` the npm packages and code OpenCode loads into itself. A new or changed server in your own settings is not reported as a change, and a remote server is not checked.
 - **Proposed mitigation / detection:**
   - `bigman ai-inventory` (read-only): list MCP servers across known client configs and raise `ai.mcp-unpinned` (Review), `ai.mcp-plaintext-secret` (Review; key names only, never values) and `ai.mcp-lookalike` (Review, using SC-07 lookalike lists including the official MCP registry names).
   - Run each server's package through `bigman packages` when it is present in the npx/uv caches.

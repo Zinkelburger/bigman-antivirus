@@ -21,9 +21,9 @@
 | HI-09 | Dynamic linker configuration (preload, ld.so.conf.d, LD_* env) | High | Partial | Add `ld.so.conf(.d)`, `/etc/environment`; check own processes for LD_PRELOAD; static helper for cross-view reads |
 | HI-10 | SSH authorized keys, sshd configuration, per-user SSH hooks | High | Partial | Key-fingerprint diff, `~/.ssh/rc`, `authorized_keys2`, `~/.ssh/config`; privileged `sshd -T` |
 | HI-11 | Module autoload, modprobe directives, package-manager and kernel-install hooks | Medium | Partial | Baseline `modules-load.d`, `modprobe.d`, apt/dnf/pacman hook dirs, `kernel/postinst.d`, `install.d` |
-| HI-12 | Extra UID 0, duplicate IDs, new or shell-enabled system accounts | High | Gap | Rootless `/etc/passwd` and `/etc/group` parse plus diff (`host.uid0-extra`, `host.account-new`) |
+| HI-12 | Extra UID 0, duplicate IDs, new or shell-enabled system accounts | High | Partial | Rootless `/etc/passwd` and `/etc/group` parse plus diff (`host.uid0-extra`, `host.account-new`) |
 | HI-13 | Empty or unlocked passwords, `nullok` in PAM | Medium | Gap | Rootless `nullok` scan; privileged read of shadow status only (never hashes) |
-| HI-14 | sudoers and sudoers.d grants (NOPASSWD, !authenticate, broad ALL) | High | Gap | Opt-in privileged `visudo -c` and a parsed summary; baseline hashes |
+| HI-14 | sudoers and sudoers.d grants (NOPASSWD, !authenticate, broad ALL) | High | Partial | Opt-in privileged `visudo -c` and a parsed summary; baseline hashes |
 | HI-15 | polkit rules and implicit authorizations | Medium | Gap | Baseline `/usr/share/polkit-1/rules.d` (rootless) and `/etc/polkit-1/rules.d` (privileged); `pkaction` defaults diff |
 | HI-16 | Root-equivalent group membership (docker, disk, libvirt, lxd, wheel/sudo, input) | High | Partial (docker) | Rootless group audit with plain-language explanation of each group |
 | HI-17 | SUID/SGID files not owned by a package or with changed mode | Medium | Partial | Bounded `find -perm` inventory plus package ownership and mode verification |
@@ -36,9 +36,9 @@
 | HI-24 | Audit, journal and integrity-tool health | Medium | Partial | Report auditd, journald persistence, AIDE DB age, and its own monitor heartbeat in `doctor` |
 | HI-25 | Kernel attack-surface sysctls and rarely used module blocklists | Medium | Partial (three sysctls) | Read-only sysctl report with desktop trade-offs (user namespaces are needed by sandboxes) |
 
-## Bigman's startup baseline today (from `src/system.rs`)
+## Bigman's startup baseline today (from `crates/core/src/checks/changes.rs`)
 
-`bigman changes` calls `snapshot()`, which walks these ten roots without following symlinks (max depth 8). It records SHA-256 and byte length for each regular file. For a symlink, it hashes the **link target text**, not the target's contents. The monitor (`src/canary.rs`) re-runs the comparison every 300 s and sends a desktop notification on change. Findings are `persistence.initial` (Info), `persistence.change` and `persistence.removed` (Review). Removals are reported only when the snapshot had no read errors. Accepting a baseline is refused if the inventory changed since the reviewed report or if any read error occurred. Limits are 10,000 entries and 64 MiB. Canary decoy files are excluded.
+`bigman changes` records content, mode, owner and file capabilities of each file in the locations below, and compares them with the list you said you recognise. `bigmand` runs the comparison within ten minutes of a change, after package changes and every six hours. Each change is attributed to its package: an update the package database explains is Info, a package's file that no longer matches is Review, or High for PAM, loader and SSH files. Files only root can read are compared by metadata. Checked against the code on 2026-12-22.
 
 | Location | Scope | In baseline | Rootless readable (Fedora 44) | ATT&CK |
 |---|---|---|---|---|
@@ -49,31 +49,30 @@
 | `/etc/systemd/system` | system | **Yes** (enablement symlinks hashed as link text) | yes | T1543.002, T1053.006 |
 | `/etc/cron.d`, `/etc/crontab` | system | **Yes** | yes | T1053.003 |
 | `/etc/ld.so.preload` | system | **Yes** (absent is normal; appearance is a "New startup entry") | yes | T1574.006 |
-| `~/.local/share/systemd/user`, `/etc/systemd/user`, `/usr/lib/systemd/{system,user}`, `/usr/local/lib/systemd`, `/run/systemd/*`, generator dirs, `/var/lib/systemd/linger` | both | No | yes | T1543.002 |
-| `/etc/cron.{hourly,daily,weekly,monthly}`, `/etc/anacrontab` | system | No | yes | T1053.003 |
-| `/var/spool/cron/*`, at spool | both | No | **no** (0700) | T1053.003, T1053.002 |
-| `/etc/xdg/autostart`, `~/.xprofile`, `~/.xinitrc`, `/etc/X11/xinit/xinitrc.d`, KDE `plasma-workspace/env` | both | No | yes | T1547.013 |
-| `~/.bash_profile`, `~/.bash_login`, `~/.bash_logout`, `~/.zshenv`, `~/.zprofile`, `~/.zlogin`, `~/.config/fish`, `~/.config/environment.d`, `~/.pam_environment` | user | No | yes | T1546.004 |
-| `/etc/profile`, `/etc/profile.d`, `/etc/bashrc` or `/etc/bash.bashrc`, `/etc/zshrc` or `/etc/zsh/`, `/etc/environment`, `/etc/security/pam_env.conf` | system | No | yes | T1546.004 |
-| `/etc/rc.local`, `/etc/rc.d/rc.local`, `/etc/init.d`, `/etc/update-motd.d`, `/etc/NetworkManager/dispatcher.d` | system | No | yes | T1037.004, T1037 |
-| `/etc/udev/rules.d`, `/usr/lib/udev/rules.d` | system | No | yes | T1546.017 |
-| `/etc/pam.d`, `/etc/security`, PAM module dirs | system | No | yes | T1556.003 |
-| `/etc/ld.so.conf`, `/etc/ld.so.conf.d` | system | No | yes | T1574.006 |
-| `~/.ssh/rc`, `~/.ssh/authorized_keys2`, `~/.ssh/config`, `~/.ssh/environment` | user | No | yes | T1098.004 |
-| `/etc/ssh/sshd_config`, `sshd_config.d`, `/etc/ssh/sshrc` | system | No | **no** (0600/0700) | T1098.004, T1021.004 |
-| `/etc/modules-load.d`, `/etc/modprobe.d`, `/etc/modules` | system | No | yes | T1547.006 |
+| `~/.local/share/systemd/user`, `/etc/systemd/user`, `/usr/lib/systemd/{system,user}`, `/usr/local/lib/systemd`, `/run/systemd/*`, generator dirs, `/var/lib/systemd/linger` | both | **Mostly**: not `/usr/lib/systemd`, `/run` or linger | yes | T1543.002 |
+| `/etc/cron.{hourly,daily,weekly,monthly}`, `/etc/anacrontab` | system | **Yes** | yes | T1053.003 |
+| `/var/spool/cron/*`, at spool | both | Your own crontab, through `crontab -l` | **no** (0700) | T1053.003, T1053.002 |
+| `/etc/xdg/autostart`, `~/.xprofile`, `~/.xinitrc`, `/etc/X11/xinit/xinitrc.d`, KDE `plasma-workspace/env` | both | **Partly**: `/etc/xdg/autostart` and Plasma scripts | yes | T1547.013 |
+| `~/.bash_profile`, `~/.bash_login`, `~/.bash_logout`, `~/.zshenv`, `~/.zprofile`, `~/.zlogin`, `~/.config/fish`, `~/.config/environment.d`, `~/.pam_environment` | user | **Partly**: `~/.bash_profile`, `~/.bash_login`, `~/.zprofile`, `environment.d` | yes | T1546.004 |
+| `/etc/profile`, `/etc/profile.d`, `/etc/bashrc` or `/etc/bash.bashrc`, `/etc/zshrc` or `/etc/zsh/`, `/etc/environment`, `/etc/security/pam_env.conf` | system | **Yes**, except `/etc/zsh/` and `pam_env.conf` | yes | T1546.004 |
+| `/etc/rc.local`, `/etc/rc.d/rc.local`, `/etc/init.d`, `/etc/update-motd.d`, `/etc/NetworkManager/dispatcher.d` | system | **Yes** | yes | T1037.004, T1037 |
+| `/etc/udev/rules.d`, `/usr/lib/udev/rules.d` | system | **Partly**: `/etc/udev/rules.d` | yes | T1546.017 |
+| `/etc/pam.d`, `/etc/security`, PAM module dirs | system | **Partly**: `/etc/pam.d` | yes | T1556.003 |
+| `/etc/ld.so.conf`, `/etc/ld.so.conf.d` | system | **Yes** | yes | T1574.006 |
+| `~/.ssh/rc`, `~/.ssh/authorized_keys2`, `~/.ssh/config`, `~/.ssh/environment` | user | **Partly**: `rc` and `config`; new keys in `authorized_keys2` are reported live | yes | T1098.004 |
+| `/etc/ssh/sshd_config`, `sshd_config.d`, `/etc/ssh/sshrc` | system | **Partly**: by metadata where only root can read them; not `sshrc` | **no** (0600/0700) | T1098.004, T1021.004 |
+| `/etc/modules-load.d`, `/etc/modprobe.d`, `/etc/modules` | system | **Yes** | yes | T1547.006 |
 | `/etc/apt/apt.conf.d`, `/etc/dnf/plugins`, `/etc/pacman.d/hooks`, `/etc/kernel/{postinst.d,install.d}` | system | No | yes | T1546.016 |
-| `/etc/sudoers`, `/etc/sudoers.d` | system | No | **no** | T1548.003 |
+| `/etc/sudoers`, `/etc/sudoers.d` | system | No; on a server, `bigman brief` | **no** | T1548.003 |
 | `/etc/polkit-1/rules.d` / `/usr/share/polkit-1/rules.d` | system | No | **no** / yes | T1548 |
-| `/etc/passwd`, `/etc/group` | system | No | yes | T1136.001 |
+| `/etc/passwd`, `/etc/group` | system | No; on a server, `bigman brief` | yes | T1136.001 |
 
-**Structural gaps in the current design** (from reading the code):
-1. **Content only.** File mode, owner, group, inode, mtime and xattrs (including `security.capability` and SELinux labels) are not recorded. A `chmod`, `chown`, setuid-bit or capability change on a covered file is therefore invisible.
-2. **Enablement symlinks are hashed as link text.** A changed vendor unit under `/usr/lib/systemd/system` that an `/etc/systemd/system/*.wants/` link points to is not noticed.
-3. **No package attribution.** The recommendation text asks the user to "review the owning package", but Bigman does not run `rpm -qf`/`dpkg -S` or verify the file against the package DB. Ordinary package updates and admin edits therefore look the same as unexplained changes.
-4. **No parsing.** A changed `authorized_keys` shows as one hash change, with no list of which key fingerprint was added. A changed `.bashrc` does not show which lines changed. Bigman could keep a private copy of small text files (under 64 KiB) at baseline time so it can show a line diff.
-5. **An unreadable file makes the whole report incomplete.** That is the correct conservative behaviour, but it means adding root-only paths (sudoers, spool) to the rootless snapshot would permanently block baseline acceptance. Those paths need a separate, optional privileged collector.
-6. **Bigman's own units** (`bigman-monitor.service`, `bigman-scan.{service,timer}`, `bigman-update.{service,timer}`) appear as initial inventory in `~/.config/systemd/user`. They should be labelled as Bigman-owned, with their expected hashes.
+Also covered: `/etc/hosts`, `/etc/resolv.conf`, `/etc/nsswitch.conf`, `~/.config/mimeapps.list`, `~/.local/share/applications`, D-Bus service files, programs in `~/.local/bin`, `~/bin` and developer tool folders, and editor extensions.
+
+**Structural gaps in the current design:**
+1. **Links are compared by where they point.** A changed vendor unit under `/usr/lib/systemd/system` that an `/etc/systemd/system/*.wants/` link points to is not noticed.
+2. **No line differences.** A changed `.bashrc` is named, without the lines that changed.
+3. **Root-only files** (sudoers, other accounts' crontabs) are out of reach on a desktop; on a server `bigman brief` as root reads them.
 
 ## Attacks
 
@@ -99,7 +98,7 @@ Each entry adds two fields to the standard template. **Normal state** describes 
   - osquery: `systemd_units`, `startup_items`
   - auditd (Neo23x0): `-w /etc/systemd/ -k systemd`, `-w /usr/lib/systemd -k systemd`
   - CIS/SSG: no control for unknown units; CIS only covers disabling services that are not needed.
-- **Bigman today:** Partial. `bigman changes` baselines `/etc/systemd/system` and `/etc/systemd/user` with content, mode, owner and file capabilities. Each new or changed file is attributed to its package (owned and matching, owned but modified, unowned). Vendor unit dirs, `/run`, generators and target contents are not covered.
+- **Bigman today:** Partial. `bigman changes` baselines `/etc/systemd/system`, `/etc/systemd/user`, `/usr/local/lib/systemd` and the generator folders under `/etc` and `/usr/local`, with content, mode, owner and file capabilities. Each new or changed file is attributed to its package (owned and matching, owned but modified, unowned). On a server, `bigman brief` reports new and changed units (`server.startup`). Vendor unit dirs, `/run` and the programs units start are not covered.
 - **Proposed mitigation / detection:** In the CLI and monitor, extend `snapshot()` to every `systemd-analyze unit-paths` entry plus the `system-generators` and `user-generators` dirs. Resolve enablement symlinks and hash the target's contents. Store `systemd-delta` output in the report. For each new or changed file, run `rpm -qf`/`dpkg -S`, then `rpm -Vf`/`dpkg --verify` on the owner. A file that is package-owned and verifies clean is labelled "changed by package update". A file that is unowned, or package-owned but failing verification, gets a `persistence.unowned` / `persistence.modified-package-file` Review finding. All of this is rootless.
 - **Test case idea:** Point the snapshot at a tempdir prefix (refactor `snapshot()` to take a root prefix). Create `etc/systemd/system/benign-test.service` with `ExecStart=/bin/true`, then assert `persistence.change`. Add a fake package-owner resolver that returns "not owned" and assert `persistence.unowned`.
 - **References:** https://attack.mitre.org/techniques/T1543/002/ · https://attack.mitre.org/techniques/T1053/006/ · https://man7.org/linux/man-pages/man1/systemd-delta.1.html · https://www.freedesktop.org/software/systemd/man/latest/systemd.generator.html · https://www.freedesktop.org/software/systemd/man/latest/systemd-analyze.html
@@ -122,7 +121,7 @@ Each entry adds two fields to the standard template. **Normal state** describes 
   - Lynis: none (system services only)
   - osquery: `systemd_units` (system scope only); `startup_items`
   - auditd: per-user path watches need explicit rules.
-- **Bigman today:** Partial. `~/.config/systemd/user` is baselined with metadata and attribution. `~/.local/share/systemd/user` and linger state are not.
+- **Bigman today:** Partial. `~/.config/systemd/user`, `~/.local/share/systemd/user` and your own generator folders are baselined with metadata and attribution. Linger state is not.
 - **Proposed mitigation / detection:** In the monitor, add the missing user unit paths and the linger file list. Ship a manifest of Bigman's own units with their expected content hashes, so the initial inventory says "Bigman-owned" instead of asking the user to judge them. Add a `persistence.user-timer` finding that shows `OnCalendar`/`OnUnitActiveSec` and `ExecStart` in plain language.
 - **Test case idea:** Use a tempdir HOME containing `.local/share/systemd/user/echo.timer` and `echo.service` with `ExecStart=/bin/echo hi`. Assert a new entry is found. Add a fixture identical to `bigman-monitor.service` and assert it is labelled self-owned.
 - **References:** https://attack.mitre.org/software/S9043/ · https://attack.mitre.org/techniques/T1053/006/ · https://www.freedesktop.org/software/systemd/man/latest/systemd-analyze.html
@@ -171,7 +170,7 @@ Each entry adds two fields to the standard template. **Normal state** describes 
   - Lynis: none
   - CIS: none
   - osquery: `startup_items` (coverage of XDG on Linux varies by version; verify)
-- **Bigman today:** Partial. `~/.config/autostart` and `/etc/xdg/autostart` are baselined. Other `$XDG_CONFIG_DIRS` and X/KDE session scripts are not.
+- **Bigman today:** Partial. `~/.config/autostart`, `/etc/xdg/autostart`, `~/.config/autostart-scripts` and Plasma's `plasma-workspace/env` and `shutdown` scripts are baselined. Other `$XDG_CONFIG_DIRS` and X session scripts are not.
 - **Proposed mitigation / detection:** In the monitor, add these paths. Parse each `.desktop` file and put its `Exec=` and `Hidden=` values in the finding evidence, so the user sees what will run rather than only a hash. Add a rule `autostart.exec-interpreter` (Review) for `Exec=` lines starting `sh -c`, `bash -c`, `python -c` or `node -e`, reusing the `shell.dynamic` patterns from the analyzer.
 - **Test case idea:** Write `~/.config/autostart/test.desktop` in a temp HOME with `Exec=sh -c "echo benign"`. Assert both `persistence.change` and `autostart.exec-interpreter`.
 - **References:** https://attack.mitre.org/techniques/T1547/013/ · https://specifications.freedesktop.org/autostart-spec/latest/
@@ -196,7 +195,7 @@ Each entry adds two fields to the standard template. **Normal state** describes 
   - SSG: `accounts_root_path_dirs_no_write`
   - osquery: none (use `file` and `hash`)
   - auditd (Neo23x0): `-k shell_profiles` on `/etc/profile*`, `/etc/bashrc` and similar
-- **Bigman today:** Partial. User and system shell profiles (`~/.bashrc`, `~/.zshrc`, `~/.profile` and friends, `/etc/profile`, `/etc/profile.d`, `/etc/bashrc`, `/etc/environment`, `environment.d`) are baselined with attribution. fish and per-shell extras are not.
+- **Bigman today:** Partial. User and system shell profiles (`~/.bashrc`, `~/.zshrc`, `~/.profile` and friends, `/etc/profile`, `/etc/profile.d`, `/etc/bashrc`, `/etc/environment`, `environment.d`) are baselined with attribution. fish, `~/.zshenv`, `~/.zlogin` and `~/.bash_logout` are not.
 - **Proposed mitigation / detection:**
   - In the CLI and monitor, cover the full list above.
   - Keep a private copy of each small rc file so changes can be shown as a line diff.
@@ -228,7 +227,7 @@ Each entry adds two fields to the standard template. **Normal state** describes 
   - Lynis: BOOT-5184 / BOOT-5263 (permissions of boot files and scripts)
   - CIS Ubuntu 24.04: 1.6.4 (access to `/etc/motd`), which covers file permissions only, not the scripts.
   - auditd (Neo23x0): `-w /etc/rc.local -k init`
-- **Bigman today:** Partial. `/etc/rc.local`, `/etc/rc.d/rc.local`, `/etc/init.d` and `/etc/update-motd.d` are baselined. NetworkManager dispatcher hooks are not.
+- **Bigman today:** Partial. `/etc/rc.local`, `/etc/rc.d/rc.local`, `/etc/init.d`, `/etc/update-motd.d` and `/etc/NetworkManager/dispatcher.d` are baselined.
 - **Proposed mitigation / detection:** In the monitor, add the paths. Record the executable bit for `rc.local`, since whether it runs depends on that bit. Raise `persistence.unowned` on any of these files that has no package owner.
 - **Test case idea:** Create `etc/rc.local` in a tempdir prefix (mode 0755, contents `#!/bin/sh\nexit 0`). Assert a finding whose evidence says it is executable.
 - **References:** https://attack.mitre.org/techniques/T1037/004/ · https://attack.mitre.org/techniques/T1037/ · https://man7.org/linux/man-pages/man8/pam_motd.8.html
@@ -306,7 +305,7 @@ Each entry adds two fields to the standard template. **Normal state** describes 
   - auditd (Neo23x0): `-w /etc/ld.so.preload -k systemwide_preloads`, `-w /etc/ld.so.conf(.d) -k libpath`
   - Tracee detector: `ld_preload`
   - rkhunter and chkrootkit check for known preload rootkit artifacts.
-- **Bigman today:** Partial. `/etc/ld.so.preload` is hashed, and `bigman running` reports it whenever it names a library, independent of the baseline (`linker.preload-present`). The same check compares what the C library returns for the preload file, the process list, `/proc/modules` and `/proc/net` with direct system calls (`hidden.libc-view`), without a separate static helper, and lists `LD_PRELOAD`/`LD_AUDIT` in your own programs' environments (`process.preload`). `ld.so.conf.d` and environment files are not checked.
+- **Bigman today:** Partial. `/etc/ld.so.preload`, `/etc/ld.so.conf` and `/etc/ld.so.conf.d` are baselined, and `bigman running` reports the preload file whenever it names a library, independent of the baseline (`linker.preload-present`). The same check compares what the C library returns for the preload file, the process list, `/proc/modules` and `/proc/net` with direct system calls (`hidden.libc-view`), without a separate static helper, and lists `LD_PRELOAD`/`LD_AUDIT` in your own programs' environments (`process.preload`). Whether a configured library folder is writable is not checked.
 - **Proposed mitigation / detection:**
   - Add `/etc/ld.so.conf` and `ld.so.conf.d`.
   - Rule `linker.preload-present` (High) when `/etc/ld.so.preload` is non-empty, independent of baseline state, because the normal state is "absent".
@@ -337,7 +336,7 @@ Each entry adds two fields to the standard template. **Normal state** describes 
   - SSG: `sshd_disable_root_login`, `sshd_disable_empty_passwords`, `file_permissions_sshd_config`
   - osquery: `authorized_keys`, `user_ssh_keys`, `sshd_config`, `ssh_configs`, and the `linux-ssh-investigation` pack
   - Falco incubating rule: "Adding ssh keys to authorized_keys"
-- **Bigman today:** Partial. `authorized_keys`, `~/.ssh/config`, `~/.ssh/rc`, `sshd_config`, `sshd_config.d` and `ssh_config.d` are baselined; a modified package-owned SSH file is High. There is no key-fingerprint diff yet.
+- **Bigman today:** Partial. `authorized_keys`, `~/.ssh/config`, `~/.ssh/rc`, `sshd_config`, `sshd_config.d` and `ssh_config.d` are baselined; a modified package-owned SSH file is High. A key added to your own `authorized_keys` is reported within seconds with its fingerprint and comment (`ssh.key.added`), and on a server `bigman brief` compares the keys of every account (`server.key-added`). `/etc/ssh/sshrc` is not covered.
 - **Proposed mitigation / detection:**
   - Parse `authorized_keys` line by line into (type, fingerprint, comment, options) and baseline the fingerprints. Rule `ssh.key-added` shows the new fingerprint, comment and any `command=`/`from=` options. Never show or store the full key blob in history.
   - Add `~/.ssh/rc`, `authorized_keys2` and `environment`.
@@ -389,7 +388,7 @@ Each entry adds two fields to the standard template. **Normal state** describes 
   - SSG: `accounts_no_uid_except_zero`, `accounts_root_gid_zero`
   - osquery: `users` (`SELECT * FROM users WHERE uid = 0`)
   - auditd (Neo23x0): `-k etcpasswd`, `-k etcgroup`
-- **Bigman today:** Gap.
+- **Bigman today:** Partial. On a server, `bigman brief` reports an account that can log in and could not before, and any second account with uid 0 (`server.account-added`). On a desktop the account list is not compared.
 - **Proposed mitigation / detection:** Add a rootless CLI and monitor check that parses `/etc/passwd`/`/etc/group` into a structured baseline (names, UIDs, GIDs, shells, home directories, but never password fields). Rules:
   - `host.uid0-extra` (High)
   - `host.account-new` (Review)
@@ -440,7 +439,7 @@ Each entry adds two fields to the standard template. **Normal state** describes 
   - osquery: `sudoers`
   - auditd (Neo23x0): `-w /etc/sudoers(.d) -k actions`
   - Tracee detector: `sudoers_modification`
-- **Bigman today:** Gap. The `shell.privilege` rule flags sudo use inside installer scripts but does not audit the policy itself. On Fedora, `/etc/sudoers` and `sudoers.d` are unreadable rootless.
+- **Bigman today:** Partial. On a server, `bigman brief` as root reports `/etc/sudoers` and `/etc/sudoers.d` files that are new, changed or removed and that no package accounts for (`server.login-settings`). What the rules allow is not judged. On a desktop the policy is not read; `shell.privilege` flags sudo use inside installer scripts.
 - **Proposed mitigation / detection:** The optional privileged collector runs `visudo -c` and returns the policy files' hashes plus a parsed summary of user specs and Defaults. It does not include comments, aliases or hostnames beyond what is needed. Rules:
   - `sudo.nopasswd-all` (High)
   - `sudo.no-authenticate` (High)
@@ -572,7 +571,7 @@ Each entry adds two fields to the standard template. **Normal state** describes 
   - Lynis: FILE-6362/6363 (sticky bit on `/tmp` and `/var/tmp`), FILE-6374 (mount options), FILE-7524
   - CIS Ubuntu 24.04: 7.1.11 (world-writable secured), 7.1.12 (no unowned files), 5.4.2.5 (root path integrity)
   - SSG: `file_permissions_unauthorized_world_writable`, `dir_perms_world_writable_sticky_bits`, `dir_perms_world_writable_root_owned`, `no_files_unowned_by_user`, `file_permissions_ungroupowned`, `accounts_root_path_dirs_no_write`
-- **Bigman today:** Gap.
+- **Bigman today:** Partial. `persistence.shadowed-command` reports programs in `~/.local/bin` and `~/bin` that hide a system command, and `persistence.metadata` a startup file whose mode or owner changed. There is no search for world-writable or unowned files.
 - **Proposed mitigation / detection:** Rootless checks in the same bounded walk:
   - `perm.world-writable-system` (Review)
   - `perm.world-writable-dir-no-sticky` (Review)
