@@ -13,7 +13,7 @@ const LEVELS: readonly { id: NotificationLevel; label: string; means: string }[]
   {
     id: "important",
     label: "Important only",
-    means: "Pops up for a malware match, an opened decoy file, a new SSH key or an open container control port. The rest waits here.",
+    means: "Pops up for a malware match, an installed package or extension known to be malicious, an opened decoy file, a new SSH key or an open container control port. The rest waits here.",
   },
   { id: "everything", label: "Everything", means: "Pops up for every finding, new connection, package change and denial. This can be a lot." },
 ];

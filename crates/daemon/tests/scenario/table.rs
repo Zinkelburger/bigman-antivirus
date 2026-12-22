@@ -70,6 +70,16 @@ pub const SCENARIOS: &[Scenario] = &[
         says: "The container API is reachable on port 2375",
         limit: "Recognises it by its usual ports, 2375 and 2376. Does not close the port, and cannot say whether anyone has used it.",
     },
+    Scenario {
+        id: "malicious-package",
+        catalogue: &["SC-05", "SC-07"],
+        what: "You install a command-line tool in a version that was taken over to steal keys",
+        told: PopsUp,
+        finds: Some(("package.known-malicious", High)),
+        within: Some(300),
+        says: "chalk 5.6.1 is on a public list of malicious packages",
+        limit: "It has already run by then. Turn on the check before an install to have it stopped. In both cases only once someone has reported it, and an install made less than ten minutes after Bigman's first start waits for that.",
+    },
     // ------------------------------------------------ waits in Overview
     Scenario {
         id: "installer-decodes",

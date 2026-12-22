@@ -51,6 +51,10 @@ receipt_hook: boolean,
  */
 receipt_hook_unavailable: string | null, 
 /**
+ * Your shell asks Bigman before npm and the like install something.
+ */
+package_guard: boolean, 
+/**
  * Bigman's administrator helper (the packaged bigman-admin and its polkit
  * policy) is installed, so changes made as root say in the password
  * dialog what they change and may take several steps.

@@ -20,11 +20,13 @@ pub const MIN_GAP_SECS: u64 = 60;
 /// working computer, and better known now than tonight. Anything that ordinary
 /// work sets off (a new project folder, an updated AI skill, pending updates)
 /// does not belong here, whatever its rating.
-pub const IMPORTANT: [&str; 4] = [
+pub const IMPORTANT: [&str; 6] = [
     "clamav.match",
     "canary.event",
     "ssh.key.added",
     "net.listener.docker_api",
+    "package.known-malicious",
+    "extension.known-malicious",
 ];
 
 /// Whether a finding of this rule is one to look at first.
@@ -102,7 +104,11 @@ impl NotificationSettings {
             // The decoy monitor announces a touched decoy itself, at once.
             return opens
                 && e.source != SourceId::Canary
-                && if important(e.rule.as_deref()) {
+                && if important(e.rule.as_deref())
+                    // Rated Review, a name on a list may be another package.
+                    && (e.severity == Severity::High
+                        || !e.rule.as_deref().is_some_and(|r| r.ends_with(".known-malicious")))
+                {
                     self.findings
                 } else {
                     self.minor_findings

@@ -244,6 +244,12 @@ enum Commands {
     /// Where packages come from: apt, dnf, zypper, pacman, Flatpak and Nix sources,
     /// judged on signatures, HTTPS, key scope and priority over the distribution.
     PackageSources,
+    /// Check packages before npm, pip, cargo and the like install them, by a
+    /// line in your shell's startup file: on, off, status.
+    Guard {
+        #[command(subcommand)]
+        command: Option<GuardCommands>,
+    },
     /// Pending security updates for installed packages, from your distribution's
     /// own security data (Fedora, Debian, Arch). Shows the update command; never runs it.
     Advisories {
@@ -346,6 +352,38 @@ enum Commands {
         command: PolicyCommands,
     },
 }
+#[derive(Subcommand)]
+enum GuardCommands {
+    /// Show (or with --apply, make) the change to your shell's startup files.
+    On {
+        #[arg(long)]
+        apply: bool,
+        /// Days a release has to be out before npm may install it, with an npm
+        /// that cannot wait itself (before 11.10). 0 for no wait [default: 3].
+        #[arg(long, value_name = "DAYS")]
+        wait: Option<u32>,
+    },
+    /// Show (or with --apply, make) the change that takes it out again.
+    Off {
+        #[arg(long)]
+        apply: bool,
+    },
+    /// Whether it is on, where, and how old the list is.
+    Status,
+    /// Download the list of malicious packages again if it is a day old.
+    Refresh,
+    /// A package of yours has the name of a listed one: npm:NAME, pypi:NAME.
+    Allow { package: String },
+    /// Take that back.
+    Disallow { package: String },
+    /// What the shell line runs before an install.
+    #[command(hide = true)]
+    Check {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        words: Vec<String>,
+    },
+}
+
 #[derive(Subcommand)]
 enum PolicyCommands {
     /// Validate a policy file exactly as bigmand would, and print what it
@@ -752,6 +790,14 @@ fn run() -> Result<()> {
     {
         std::process::exit(receipt_hook(stage.as_deref(), *preview, manager.as_deref()));
     }
+    // Runs before every npm command you type: no log, and nothing it meets may
+    // keep the command from running.
+    if let Some(Commands::Guard {
+        command: Some(GuardCommands::Check { words }),
+    }) = &cli.command
+    {
+        std::process::exit(guard_check(cli.state.clone(), words));
+    }
     // Has a state folder of its own as root, and must start before any thread.
     if let Some(Commands::Brief(args)) = &cli.command {
         note_brief(cli.state.clone(), &cli.command, name);
@@ -969,6 +1015,10 @@ fn run() -> Result<()> {
             let r = checks::lockfile::lockfile(&path, against.as_deref())?;
             store.save(&r)?;
             Some(r)
+        }
+        Some(Commands::Guard { command }) => {
+            guard_command(command, &store, &stop, cli.json)?;
+            None
         }
         Some(Commands::PackageSources) => {
             let r = checks::channels::channels();
@@ -2246,6 +2296,110 @@ fn preview_stage(fields: &[String]) -> Result<()> {
         .mode(0o600)
         .open(stage_file())?;
     writeln!(f, "{}", fields.join(" "))?;
+    Ok(())
+}
+
+/// What the shell line asks before an install. Prints what to say on standard
+/// error, and on standard output only the date npm gets. Returns 0 to go on,
+/// `guard::STOP` to leave the command unrun, 130 after Ctrl+C.
+fn guard_check(state: Option<PathBuf>, words: &[String]) -> i32 {
+    use bigman_core::checks::guard;
+    let answer = std::panic::catch_unwind(|| -> Result<guard::Answer> {
+        let stop = runner::cancel();
+        let signal = stop.clone();
+        ctrlc::set_handler(move || signal.store(true, Ordering::Relaxed))?;
+        let terminal = std::io::stderr().is_terminal();
+        let npm = matches!(words.first().map(String::as_str), Some("npm" | "npx"))
+            && !matches!(
+                guard::command::read(&words[0], &words[1..]),
+                guard::command::Ask::Nothing
+            );
+        if terminal && npm {
+            eprint!("Bigman: asking npm what it would install…");
+        }
+        let answer = guard::check(
+            &Store::open(state)?,
+            words,
+            &std::env::current_dir()?,
+            &stop,
+        );
+        if terminal && npm {
+            eprint!("\r\x1b[K");
+        }
+        if stop.load(Ordering::Relaxed) {
+            std::process::exit(130);
+        }
+        Ok(answer)
+    });
+    let Ok(Ok(answer)) = answer else {
+        eprintln!("Bigman could not look this up; the command runs as always.");
+        return 0;
+    };
+    if !answer.says.is_empty() {
+        eprintln!("{}", answer.says);
+    }
+    if answer.stop {
+        return guard::STOP;
+    }
+    if let Some(before) = answer.before {
+        println!("{before}");
+    }
+    0
+}
+
+fn guard_command(
+    command: Option<GuardCommands>,
+    store: &Store,
+    stop: &runner::Cancel,
+    json: bool,
+) -> Result<()> {
+    use bigman_core::{actions, checks::guard};
+    match command.unwrap_or(GuardCommands::Status) {
+        GuardCommands::Status if json => {
+            println!("{}", serde_json::to_string_pretty(&guard::status(store))?)
+        }
+        GuardCommands::Status => print!("{}", guard::status(store).text()),
+        GuardCommands::On { apply: false, .. } => guard_plan(store, false)?,
+        GuardCommands::Off { apply: false } => guard_plan(store, true)?,
+        GuardCommands::On { wait, .. } => {
+            println!("{}", guard::apply(store, false, wait)?);
+            println!("Downloading the list of malicious packages (about 50 MB)…");
+            match checks::known_bad::refresh(store, stop) {
+                Ok(_) => println!("Done."),
+                Err(e) => println!("{e:#}\nUntil there is one nothing is looked up. Try again with: bigman guard refresh"),
+            }
+        }
+        GuardCommands::Off { .. } => {
+            let action = actions::Action::PackageGuard { remove: true };
+            println!("{}", actions::apply(&action, store, stop)?.message);
+        }
+        GuardCommands::Refresh => {
+            checks::known_bad::refresh(store, stop)?;
+            print!("{}", guard::status(store).text());
+        }
+        GuardCommands::Allow { package } => println!("{}", guard::allow(store, &package, true)?),
+        GuardCommands::Disallow { package } => {
+            println!("{}", guard::allow(store, &package, false)?)
+        }
+        GuardCommands::Check { .. } => unreachable!("handled before the store is opened"),
+    }
+    Ok(())
+}
+
+fn guard_plan(store: &Store, remove: bool) -> Result<()> {
+    let p = bigman_core::actions::preview(
+        &bigman_core::actions::Action::PackageGuard { remove },
+        store,
+    )?;
+    println!("{}\n\n{}", p.title, p.summary);
+    if let Some(note) = &p.note {
+        println!("\n{note}");
+    }
+    println!("\nExactly what changes:\n{}", p.details);
+    if let Some(u) = &p.undo {
+        println!("To undo: {u}");
+    }
+    println!("\nNothing has changed. Run again with --apply to make this change.");
     Ok(())
 }
 

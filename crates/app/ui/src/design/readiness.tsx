@@ -76,7 +76,7 @@ export function ScheduleLine({
   );
 }
 
-export type ReadyId = "background" | "clamav" | "signatures" | "baseline" | "sources" | "sending" | "canaries" | "services" | "hook" | "tools";
+export type ReadyId = "background" | "clamav" | "signatures" | "baseline" | "sources" | "sending" | "canaries" | "services" | "hook" | "guard" | "tools";
 
 export interface ReadyItem {
   id: ReadyId;
@@ -147,6 +147,7 @@ export function readinessItems(r: Readiness): ReadyItem[] {
   const installed = r.tools.filter((t) => t.installed).length;
   items.push(
     { id: "services", title: "Bigman starts when you log in", done: r.services, required: false, step: false, todo: "", pending: "" },
+    { id: "guard", title: "npm, pip and cargo packages are checked before an install", done: r.package_guard, required: false, step: false, todo: "", pending: "" },
     { id: "hook", title: "Package changes are shown before they run", done: r.receipt_hook, required: false, step: false, todo: "", pending: "" },
     {
       id: "tools",
@@ -348,6 +349,23 @@ export function ReadyDetail({ item, readiness, brief = false, go }: { item: Read
         </>
       );
     }
+    case "guard":
+      return (
+        <>
+          {p(
+            item.done
+              ? "On, in the terminals you open: Bigman looks up what would be installed in the public list of malicious packages, and stops the command only when something is on it."
+              : "What you install is looked up in public lists of malicious packages afterwards. With one line in your shell's startup file, npm, pip, cargo and the like ask Bigman before they install, so a listed package never runs. If Bigman has no answer, the command runs as always.",
+          )}
+          {row(
+            item.done ? (
+              <ActionDialog key="off" action={{ kind: "package_guard", remove: true }} label="Turn off…" variant="quiet" />
+            ) : (
+              <ActionDialog key="on" action={{ kind: "package_guard", remove: false }} label="Turn on…" />
+            ),
+          )}
+        </>
+      );
     case "hook":
       if (!item.done && readiness.receipt_hook_unavailable) {
         // Offered only where it can be made: say why instead of a button that fails.

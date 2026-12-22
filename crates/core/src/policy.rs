@@ -74,6 +74,11 @@ const SETTINGS: &[(&str, Want, &str)] = &[
         "Update malware signatures",
     ),
     (
+        "checks.check_installs",
+        Want::Bool,
+        "Check packages after an install",
+    ),
+    (
         "notifications.findings",
         Want::Bool,
         "Notifications for findings to look at first",

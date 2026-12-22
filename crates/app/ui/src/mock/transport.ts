@@ -50,7 +50,7 @@ const itemId = (e: { source: string; key: string }) => `${e.source}\0${e.key}`;
 const id = () => crypto.randomUUID();
 const now = () => Math.floor(Date.now() / 1000);
 /** The rules to look at first, as core's notify::IMPORTANT. */
-const IMPORTANT = new Set(["clamav.match", "canary.event", "ssh.key.added", "net.listener.docker_api"]);
+const IMPORTANT = new Set(["clamav.match", "canary.event", "ssh.key.added", "net.listener.docker_api", "package.known-malicious", "extension.known-malicious"]);
 /** Lockfile names core's lockfile::format_of recognises. */
 const LOCKFILES = new Set(["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "Cargo.lock"]);
 
@@ -90,7 +90,8 @@ class MockDaemon {
   usageOn = false;
   subscribers = new Set<(live: Live) => void>();
   hook = false;
-  preferences: Preferences = { check_updates: true, watch_downloads: true, watch_projects: true, update_signatures: true };
+  guard = false;
+  preferences: Preferences = { check_updates: true, watch_downloads: true, watch_projects: true, update_signatures: true, check_installs: true };
   /** Every closing and reopening, oldest first, as the daemon's closings table keeps them. */
   log: { id: number; at: number; source: Event["source"]; key: string; verb: Verb; reopen: boolean; by: string; subject: string; through: number }[] = [];
   /** When the person last said they recognise the startup files, and the time before (for Take back). */
@@ -418,6 +419,7 @@ class MockDaemon {
       monitor_expected: this.canaries.length > 0,
       monitor: this.monitor,
       receipt_hook: this.hook,
+      package_guard: this.guard,
       receipt_hook_unavailable: this.personal && !this.hook ? HOOK_NEEDS_PACKAGE : null,
       admin_helper: !this.personal,
       tools: this.toolGroups(),
@@ -483,6 +485,9 @@ class MockDaemon {
     const plan = (title: string, verb: string, summary: string, details: string, undo: string | null = null, careful = false): ActionPlan => ({ title, verb, summary, details, undo, careful, facts: [], note: null, details_label: null });
     switch (action.kind) {
       case "export": return exportPlan(this.effectiveExport(), action.settings);
+      case "package_guard": return action.remove
+        ? plan("Stop checking packages before an install", "Turn off", "Take Bigman's line out of your shell's startup files. Bigman still looks up what you installed afterwards.", "/home/sam/.bashrc\n- [ -r \"/home/sam/.local/share/bigman/guard.sh\" ] && . \"/home/sam/.local/share/bigman/guard.sh\"", "Turn it on again from Setup.")
+        : plan("Check packages before they are installed", "Turn on", "From the next terminal you open, npm, npx, pnpm, yarn, bun, pip, pipx, uv and cargo ask Bigman before they install something. Bigman looks the packages up in the public list of malicious ones, on this computer, and stops the command only when one is on it. If Bigman is missing or has no answer, the command runs as always. Scripts, editors and other programs are not changed.", "/home/sam/.bashrc\n+ [ -r \"/home/sam/.local/share/bigman/guard.sh\" ] && . \"/home/sam/.local/share/bigman/guard.sh\"", "Undo takes the line out again; so does bigman guard off.");
       case "receipt_hook": return action.remove
         ? plan("Stop previewing package changes", "Remove the hook", "Delete /etc/dnf/libdnf5-plugins/actions.d/bigman-preview.actions. dnf stops asking Bigman before a transaction; receipts afterwards continue.", "pkexec /bin/sh -c \"rm -f '/etc/dnf/libdnf5-plugins/actions.d/bigman-preview.actions'\"", "Turn the preview on again from Setup.")
         : plan("Preview package changes before they happen", "Install the hook", "Add a hook so dnf shows each transaction's receipt in Bigman first, with Continue and Abort. It continues on its own after a minute, so unattended upgrades never wait, and it continues whenever Bigman is not running or cannot read a package. Administrator approval is asked for by polkit.", "/etc/dnf/libdnf5-plugins/actions.d/bigman-preview.actions\n\n# Bigman install-receipt preview (opt-in from Bigman's Setup). Delete this file to turn it off.\npre_transaction:*:in::/usr/bin/bigman receipt --stage ${pkg.full_nevra} ${pkg.repo_id} ${pkg.location} ${pkg.action}\npre_transaction:::raise_error=1:/usr/bin/bigman receipt --preview --manager dnf", "Undo removes the hook file again.");
@@ -700,6 +705,7 @@ class MockDaemon {
       case "services":
         this.services = !action.remove;
         return done(action.remove ? "The per-user services are removed. Background checks start when you open Bigman." : "The per-user services are installed: background checks start when you log in.", null, action.remove ? null : { kind: "services", remove: true });
+      case "package_guard": this.guard = !action.remove; return done(action.remove ? "Removed. Terminals that are open keep it until you close them." : "On, in every terminal you open from now on.", null, action.remove ? null : { kind: "package_guard", remove: true });
       case "receipt_hook": this.hook = !action.remove; return done(action.remove ? "Removed the hook. dnf no longer asks Bigman before a transaction." : "Installed the hook. Before each transaction dnf now shows the receipt in Bigman and waits up to a minute for Continue or Abort.", null, action.remove ? null : { kind: "receipt_hook", remove: true });
       case "journal_access": return done(action.remove ? "You are no longer in systemd-journal." : "You are now in systemd-journal. Log out and back in; denials are collected from then on.", null, action.remove ? null : { kind: "journal_access", remove: true });
       case "open_container": return done("A terminal window is open (konsole). The container starts there; Podman may first download the image. Leaving the shell deletes the container and the copy.");

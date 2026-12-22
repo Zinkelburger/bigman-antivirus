@@ -30,7 +30,7 @@ const SYSTEM_BIN: [&str; 4] = ["/usr/bin", "/usr/sbin", "/bin", "/sbin"];
 /// are identified by size, inode and change time instead (see `fingerprint`).
 const HASHED: u64 = 256 * 1024;
 /// Where editors built on VS Code keep installed extensions, under your home.
-const EDITOR_EXTENSIONS: [&str; 11] = [
+pub(crate) const EDITOR_EXTENSIONS: [&str; 11] = [
     ".vscode/extensions",
     ".vscode-insiders/extensions",
     ".vscode-oss/extensions",
@@ -1118,6 +1118,29 @@ pub fn restore_previous_baseline(store: &Store) -> Result<()> {
     Ok(())
 }
 /// When you last said you recognise the startup files: the baseline's time.
+/// After Bigman edited startup files at your request: the list you recognise
+/// takes in those that were as it had them before the edit. `before` holds each
+/// file and the digest it had, None when it was not there. Anything else that
+/// changed in them stays a change.
+pub fn own_edits(store: &Store, before: &[(PathBuf, Option<String>)]) -> Result<()> {
+    let _lock = store.lock("baseline.lock")?;
+    if !store.root.join("baseline.json").exists() {
+        return Ok(());
+    }
+    let mut kept: Baseline = store.read("baseline.json")?;
+    let mut is = snapshot(store).entries;
+    for (path, had) in before {
+        if kept.entries.get(path).map(|e| e.hash.clone()) != had.clone().map(Some) {
+            continue;
+        }
+        match is.remove(path) {
+            Some(e) => kept.entries.insert(path.clone(), e),
+            None => kept.entries.remove(path),
+        };
+    }
+    store.write("baseline.json", &kept)
+}
+
 pub fn baseline_at(store: &Store) -> Option<u64> {
     std::fs::metadata(store.root.join("baseline.json"))
         .and_then(|m| m.modified())

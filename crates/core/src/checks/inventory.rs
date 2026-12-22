@@ -123,6 +123,20 @@ impl Found {
         }
         e.1.insert(place.display().to_string());
     }
+    fn list(self) -> Vec<Item> {
+        self.items
+            .into_iter()
+            .map(|((kind, ecosystem, name, version), (about, places))| Item {
+                kind,
+                ecosystem,
+                name,
+                version,
+                about,
+                found_in: places.len(),
+                places: places.into_iter().take(MAX_PLACES).collect(),
+            })
+            .collect()
+    }
     fn skip(&mut self, what: impl Into<String>, why: SkipReason, detail: impl Into<String>) {
         self.not_read.push(Skipped {
             what: what.into(),
@@ -744,55 +758,172 @@ fn projects(roots: &[PathBuf], stop: &Cancel, f: &mut Found) {
                 continue;
             }
             let path = e.path();
-            let format = lockfile::format_of(path);
-            let python = ["uv.lock", "poetry.lock"].contains(&name.as_ref());
-            let pinned = name == "requirements.txt";
-            if format.is_none() && !python && !pinned {
+            if !is_lockfile(path) {
                 continue;
             }
             read += 1;
-            let Some(t) = text(path) else {
-                f.skip(
-                    path.display().to_string(),
-                    SkipReason::Unreadable,
-                    "The file could not be read.",
-                );
-                continue;
-            };
-            let mut add = |eco, name: &str, version: &str| {
-                f.add(Kind::ProjectPackage, Some(eco), name, version, "", path)
-            };
-            if let Some(format) = format {
-                let eco = if format == lockfile::Format::Cargo {
-                    CRATES
-                } else {
-                    NPM
-                };
-                match lockfile::parse(format, &t) {
-                    Ok(list) => list
-                        .iter()
-                        .filter(|p| lockfile::from_registry(format, p))
-                        .for_each(|p| add(eco, &p.name, &p.version)),
-                    Err(e) => f.skip(
-                        path.display().to_string(),
-                        SkipReason::Failed,
-                        format!("{e:#}"),
-                    ),
-                }
-            } else if python {
-                match python_lock(&t) {
-                    Some(list) => list.iter().for_each(|(n, v)| add(PYPI, n, v)),
-                    None => f.skip(
-                        path.display().to_string(),
-                        SkipReason::Failed,
-                        "It is not in the form uv and poetry write.",
-                    ),
-                }
-            } else {
-                requirements(&t).iter().for_each(|(n, v)| add(PYPI, n, v));
+            read_lockfile(path, f);
+        }
+    }
+}
+
+fn is_lockfile(path: &Path) -> bool {
+    lockfile::format_of(path).is_some()
+        || path
+            .file_name()
+            .is_some_and(|n| n == "uv.lock" || n == "poetry.lock" || n == "requirements.txt")
+}
+
+/// The lockfiles directly in a folder.
+pub fn lockfiles_in(dir: &Path) -> impl Iterator<Item = PathBuf> {
+    let mut out: Vec<PathBuf> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| is_lockfile(p) && p.is_file())
+        .collect();
+    out.sort();
+    out.into_iter()
+}
+
+/// The registry packages one lockfile or requirements file names.
+pub fn named_in(path: &Path) -> Vec<Item> {
+    let mut f = Found::default();
+    read_lockfile(path, &mut f);
+    f.list()
+}
+
+fn read_lockfile(path: &Path, f: &mut Found) {
+    let Some(t) = text(path) else {
+        return f.skip(
+            path.display().to_string(),
+            SkipReason::Unreadable,
+            "The file could not be read.",
+        );
+    };
+    let mut add = |eco, name: &str, version: &str| {
+        f.add(Kind::ProjectPackage, Some(eco), name, version, "", path)
+    };
+    if let Some(format) = lockfile::format_of(path) {
+        let eco = if format == lockfile::Format::Cargo {
+            CRATES
+        } else {
+            NPM
+        };
+        match lockfile::parse(format, &t) {
+            Ok(list) => list
+                .iter()
+                .filter(|p| lockfile::from_registry(format, p))
+                .for_each(|p| add(eco, &p.name, &p.version)),
+            Err(e) => f.skip(
+                path.display().to_string(),
+                SkipReason::Failed,
+                format!("{e:#}"),
+            ),
+        }
+    } else if path.extension().is_some_and(|e| e == "lock") {
+        match python_lock(&t) {
+            Some(list) => list.iter().for_each(|(n, v)| add(PYPI, n, v)),
+            None => f.skip(
+                path.display().to_string(),
+                SkipReason::Failed,
+                "It is not in the form uv and poetry write.",
+            ),
+        }
+    } else {
+        requirements(&t).iter().for_each(|(n, v)| add(PYPI, n, v));
+    }
+}
+
+/// Notices that something was installed, without reading what: the size and
+/// time of each lockfile, of npm's own note in `node_modules`, and of the
+/// folders the tools install into. The projects are walked for lockfiles once
+/// an hour, and a project that appeared or whose folder changed at once.
+#[derive(Default)]
+pub struct Watch {
+    projects: BTreeMap<PathBuf, (std::time::SystemTime, Vec<PathBuf>)>,
+    walk_after: Option<std::time::Instant>,
+}
+
+impl Watch {
+    pub fn stamp(&mut self, w: &Where, stop: &Cancel) -> String {
+        use std::os::unix::fs::MetadataExt;
+        let again = self
+            .walk_after
+            .is_none_or(|t| t <= std::time::Instant::now());
+        if again {
+            self.projects.clear();
+            self.walk_after =
+                Some(std::time::Instant::now() + std::time::Duration::from_secs(3_600));
+        }
+        let mut is = BTreeMap::new();
+        for p in w.projects.iter().flat_map(|r| folders(r)) {
+            let changed = fs::metadata(&p).and_then(|m| m.modified());
+            let Ok(changed) = changed else { continue };
+            let kept = self.projects.remove(&p).filter(|(at, _)| *at == changed);
+            is.insert(
+                p.clone(),
+                kept.unwrap_or_else(|| (changed, lockfiles_below(&p, stop))),
+            );
+        }
+        self.projects = is;
+        let home = &w.places.home;
+        let tools = NODE
+            .iter()
+            .chain(&PYTHON)
+            .flat_map(|p| expand(home, p))
+            .chain([home.join(".cargo/.crates.toml")])
+            .chain(changes::EDITOR_EXTENSIONS.iter().map(|e| home.join(e)))
+            .chain(expand(&w.system, "usr/local/lib/node_modules"))
+            .chain(expand(&w.system, "usr/local/lib/python*/site-packages"))
+            .chain(expand(&w.system, "usr/local/lib/python*/dist-packages"));
+        let mut seen = String::new();
+        for path in self
+            .projects
+            .values()
+            .flat_map(|(_, l)| l)
+            .cloned()
+            .chain(tools)
+        {
+            if let Ok(m) = fs::metadata(&path) {
+                seen.push_str(&format!(
+                    "{}\0{}:{}.{}\n",
+                    path.display(),
+                    m.size(),
+                    m.mtime(),
+                    m.mtime_nsec()
+                ));
+            }
+        }
+        crate::store::digest(seen.as_bytes())
+    }
+}
+
+/// The lockfiles of one project, and where npm would note what it installed.
+fn lockfiles_below(project: &Path, stop: &Cancel) -> Vec<PathBuf> {
+    let mut out = vec![];
+    let walk = walkdir::WalkDir::new(project)
+        .max_depth(DEPTH)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|e| {
+            let name = e.file_name().to_string_lossy();
+            !(e.file_type().is_dir() && (name.starts_with('.') || PRUNED.contains(&name.as_ref())))
+        });
+    for e in walk.take(MAX_FOLDERS * 10).flatten() {
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        if e.file_type().is_file() {
+            if is_lockfile(e.path()) {
+                out.push(e.path().into());
+            } else if e.file_name() == "package.json" {
+                out.push(e.path().with_file_name("node_modules/.package-lock.json"));
             }
         }
     }
+    out
 }
 
 /// Where to look: the real computer, or folders made to look like one.
@@ -822,21 +953,10 @@ pub fn take(w: &Where, stop: &Cancel) -> Inventory {
     mcp(home, &mut f);
     installed(home, &w.system, &mut f);
     projects(&w.projects, stop, &mut f);
+    let not_read = std::mem::take(&mut f.not_read);
     Inventory {
-        items: f
-            .items
-            .into_iter()
-            .map(|((kind, ecosystem, name, version), (about, places))| Item {
-                kind,
-                ecosystem,
-                name,
-                version,
-                about,
-                found_in: places.len(),
-                places: places.into_iter().take(MAX_PLACES).collect(),
-            })
-            .collect(),
-        not_read: f.not_read,
+        items: f.list(),
+        not_read,
     }
 }
 
@@ -1126,5 +1246,48 @@ mod tests {
             bom.contains("pkg:npm/%40scope/cli@9.0.0") && bom.contains("pkg:pypi/requests@2.32.0"),
             "{bom}"
         );
+    }
+
+    #[test]
+    fn an_install_is_noticed_and_an_ordinary_edit_is_not() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        let app = home.join("Projects/app");
+        fs::create_dir_all(app.join("src")).unwrap();
+        fs::write(app.join("package.json"), "{}").unwrap();
+        fs::write(app.join("package-lock.json"), "{}").unwrap();
+        let w = Where {
+            places: skills::Places {
+                config: home.join(".config"),
+                cache: home.join(".cache"),
+                system: vec![],
+                home: home.clone(),
+            },
+            system: d.path().join("system"),
+            projects: vec![home.join("Projects")],
+        };
+        let stop = crate::runner::cancel();
+        let mut watch = Watch::default();
+        let mut last = watch.stamp(&w, &stop);
+        let mut changed = |watch: &mut Watch| {
+            let now = watch.stamp(&w, &stop);
+            std::mem::replace(&mut last, now.clone()) != now
+        };
+        assert!(!changed(&mut watch));
+        fs::write(app.join("src/index.js"), "1").unwrap();
+        assert!(!changed(&mut watch));
+        // The lockfile, then npm's own note without one.
+        fs::write(app.join("package-lock.json"), "{ }").unwrap();
+        assert!(changed(&mut watch));
+        fs::create_dir(app.join("node_modules")).unwrap();
+        fs::write(app.join("node_modules/.package-lock.json"), "{}").unwrap();
+        assert!(changed(&mut watch));
+        // A tool installed for you, and a project that was not there before.
+        fs::create_dir_all(home.join(".local/lib/python3.14/site-packages/x-1.dist-info")).unwrap();
+        assert!(changed(&mut watch));
+        fs::create_dir_all(home.join("Projects/new")).unwrap();
+        fs::write(home.join("Projects/new/uv.lock"), "").unwrap();
+        assert!(changed(&mut watch));
+        assert!(!changed(&mut watch));
     }
 }

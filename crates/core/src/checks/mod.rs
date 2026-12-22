@@ -11,6 +11,7 @@ pub mod disposable;
 pub mod doctor;
 pub mod exposure;
 pub mod gitremote;
+pub mod guard;
 pub mod hardening;
 pub mod heartbeat;
 pub mod hooks;

@@ -70,6 +70,14 @@ struct Meta {
     last_modified: Option<String>,
 }
 
+/// Seconds since a cached file was last found to be current.
+pub(in crate::checks) fn age(store: &Store, data: &DataFile) -> Option<u64> {
+    let meta: Meta = store
+        .read(&format!("advisories/{}.meta.json", data.name))
+        .ok()?;
+    Some(now().saturating_sub(meta.fetched))
+}
+
 /// A cached public data file, refreshed when older than a day (or on request).
 /// Returns the file and its age; a failed refresh keeps the old copy but says so.
 pub(in crate::checks) fn cached(

@@ -1,6 +1,6 @@
 // What the daemon does without being asked that can be turned off, each with
-// its switch: the Downloads and project watches and the two daily downloads
-// (security data and malware signatures). Setup shows them. A switch the
+// its switch: the Downloads and project watches, the two daily downloads
+// (security data and malware signatures) and the look-up after an install. Setup shows them. A switch the
 // organization's policy sets is shown as its state, with LOCKED_NOTE.
 import { useLocked, usePreferences, useSetPreferences, type Preferences } from "@/ipc";
 import { IncompleteNotice } from "./components/IncompleteNotice";
@@ -22,6 +22,12 @@ export const SWITCHES: readonly { key: keyof Preferences; label: string; descrip
     label: "Check new project folders",
     description:
       "A folder cloned or unpacked into ~/Projects, ~/src, ~/code or Downloads is checked for what it would run when opened. Nothing in it is run. When off, check a folder yourself from Inspect.",
+  },
+  {
+    key: "check_installs",
+    label: "Check packages after an install",
+    description:
+      "When npm, pip, cargo and the like or an editor installed something, it is looked up in public lists of malicious packages and extensions. The lists (about 55 MB) are downloaded then, at most once a day; no name is sent. When off, run bigman inventory --check yourself.",
   },
   {
     key: "check_updates",

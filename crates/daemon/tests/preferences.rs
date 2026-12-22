@@ -89,6 +89,7 @@ fn stored_preferences_from_before_the_watch_switches_keep_their_choice() {
             watch_downloads: true,
             watch_projects: true,
             update_signatures: true,
+            check_installs: true,
         }
     );
 }

@@ -2,7 +2,7 @@
 
 > Part of the [Bigman README](../README.md).
 
-43 ways into a Linux desktop, and what Bigman does about each with the settings it comes with. This is what the tests see it do, not what it is meant to do: every row is played out by `cargo test -p bigman-daemon`, with harmless stand-ins, and a test fails when this page and the result differ. The page is written from `crates/daemon/tests/scenario/table.rs`.
+44 ways into a Linux desktop, and what Bigman does about each with the settings it comes with. This is what the tests see it do, not what it is meant to do: every row is played out by `cargo test -p bigman-daemon`, with harmless stand-ins, and a test fails when this page and the result differ. The page is written from `crates/daemon/tests/scenario/table.rs`.
 
 Bigman observes and explains. It does not stop, remove or undo anything on its own, so "notices" below never means "prevents". The times are the longest an entry takes on a computer that is not overloaded, while Bigman is running. An entry says what was found, not that someone broke in: most of these also happen for ordinary reasons.
 
@@ -18,6 +18,7 @@ These interrupt you with a desktop notification, once each. With **Quiet**, or w
 | A program going through your files opens your decoy file | Pops up: “A canary file was opened”. Rated High by [`canary.event`](rules.md#canaryevent) | Within 2 seconds | Needs a decoy file, which you set up once in Protect. It does not stop the program, and names it only with the optional root helper. |
 | Something adds its own SSH key, so it can log in to your account later | Pops up: “A new SSH key can log in to your account”. Rated High by [`ssh.key.added`](rules.md#sshkeyadded) | Entry within 2 seconds, notification half a minute later | Cannot tell a key you added yourself from one you did not. Removing it is up to you. |
 | The container service starts taking orders from the network | Pops up: “The container API is reachable on port 2375”. Rated High by [`net.listener.docker_api`](rules.md#netlistenerdocker_api) | Entry within 3 seconds, notification half a minute later | Recognises it by its usual ports, 2375 and 2376. Does not close the port, and cannot say whether anyone has used it. |
+| You install a command-line tool in a version that was taken over to steal keys | Pops up: “chalk 5.6.1 is on a public list of malicious packages”. Rated High by [`package.known-malicious`](rules.md#packageknown-malicious) | Entry within 5 minutes, notification half a minute later | It has already run by then. Turn on the check before an install to have it stopped. In both cases only once someone has reported it, and an install made less than ten minutes after Bigman's first start waits for that. |
 
 ## Waits in Overview
 

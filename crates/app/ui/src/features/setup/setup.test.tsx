@@ -176,13 +176,34 @@ describe("Setup checks that run on their own", () => {
 describe("Setup receipt preview", () => {
   it("previews the hook file before installing it, and offers to turn it off after", async () => {
     const { user } = renderWithDaemon(<SetupPage />);
-    await user.click(await screen.findByRole("button", { name: "Turn on…" }));
+    const hook = (await screen.findByText("Package changes are shown before they run")).closest("li");
+    if (!hook) throw new Error("hook item missing");
+    await user.click(await within(hook).findByRole("button", { name: "Turn on…" }));
     const dialog = await screen.findByRole("dialog", { name: "Preview package changes before they happen" });
     expect(await within(dialog).findByText(/pre_transaction:::raise_error=1:\/usr\/bin\/bigman receipt --preview --manager dnf/)).toBeInTheDocument();
     await user.click(within(dialog).getByRole("button", { name: "Install the hook" }));
     expect(await within(dialog).findByText(/Installed the hook/)).toBeInTheDocument();
     await user.click(within(dialog).getByRole("button", { name: "Close" }));
     expect(await screen.findByRole("button", { name: "Turn off…" })).toBeInTheDocument();
+  });
+});
+
+describe("Setup: packages checked before an install", () => {
+  it("shows the one line it adds before adding it, says a missing Bigman never blocks a command, and turns off again", async () => {
+    const { user } = renderWithDaemon(<SetupPage />);
+    const item = async () => {
+      const li = (await screen.findByText("npm, pip and cargo packages are checked before an install")).closest("li");
+      if (!li) throw new Error("guard item missing");
+      return li;
+    };
+    await user.click(await within(await item()).findByRole("button", { name: "Turn on…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Check packages before they are installed" });
+    expect(await within(dialog).findByText(/\+ \[ -r .*guard\.sh/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/has no answer, the command runs as always/)).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Turn on" }));
+    expect(await within(dialog).findByText(/every terminal you open from now on/)).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Close" }));
+    expect(await within(await item()).findByRole("button", { name: "Turn off…" })).toBeInTheDocument();
   });
 });
 

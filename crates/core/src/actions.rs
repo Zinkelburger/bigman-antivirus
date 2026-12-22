@@ -3,8 +3,8 @@
 //! desktop app all go through these, so a preview can never drift from the change.
 use crate::{
     checks::{
-        canary, changes, disposable, hardening, hooks, inspect, packages, respawn, running, scan,
-        setup, skills,
+        canary, changes, disposable, guard, hardening, hooks, inspect, packages, respawn, running,
+        scan, setup, skills,
     },
     model::Report,
     runner::Cancel,
@@ -25,6 +25,11 @@ pub enum Action {
     },
     /// Install (or remove) the package-manager hook that previews receipts.
     ReceiptHook {
+        remove: bool,
+    },
+    /// Put a line in your shell's startup files (or take it out) that asks
+    /// Bigman before npm, pip and the like install something.
+    PackageGuard {
         remove: bool,
     },
     /// Join (or leave) systemd-journal so SELinux and AppArmor denials can be read.
@@ -486,6 +491,24 @@ fn preview_inner(action: &Action, store: &Store) -> Result<ActionPlan> {
                 },
             )?
         },
+        Action::PackageGuard { remove } => ActionPlan {
+            undo: Some(if *remove {
+                "Turn it on again from Setup.".into()
+            } else {
+                "Undo takes the line out again; so does bigman guard off.".into()
+            }),
+            note: (!*remove).then(|| format!("With npm older than 11.10, releases from the last {} days are left out too, because a hijacked release is usually found within days. A security fix waits as well; to take the newest once, and leave Bigman out, write command npm install NAME.", guard::WAIT)),
+            ..plan(
+                if *remove { "Stop checking packages before an install" } else { "Check packages before they are installed" },
+                if *remove { "Turn off" } else { "Turn on" },
+                if *remove {
+                    "Take Bigman's line out of your shell's startup files. Bigman still looks up what you installed afterwards."
+                } else {
+                    "From the next terminal you open, npm, npx, pnpm, yarn, bun, pip, pipx, uv and cargo ask Bigman before they install something. Bigman looks the packages up in the public list of malicious ones, on this computer, and stops the command only when one is on it. If Bigman is missing or has no answer, the command runs as always. Scripts, editors and other programs are not changed."
+                },
+                guard::preview(store, *remove)?,
+            )
+        },
         Action::Harden { id } => {
             let (s, work, _) = hardening::find(store, id, &crate::runner::cancel())?;
             let verb = match &s.fix {
@@ -933,6 +956,14 @@ pub fn apply(action: &Action, store: &Store, stop: &Cancel) -> Result<ActionOutc
                 done
             } else {
                 undoable(done, Action::ReceiptHook { remove: true })
+            }
+        }
+        Action::PackageGuard { remove } => {
+            let done = message(guard::apply(store, *remove, None)?);
+            if *remove {
+                done
+            } else {
+                undoable(done, Action::PackageGuard { remove: true })
             }
         }
         Action::JournalAccess { remove } => {

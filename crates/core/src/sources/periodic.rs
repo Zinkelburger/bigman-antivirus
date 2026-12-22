@@ -8,7 +8,7 @@
 //! dealt with.
 use super::{gap, Collected, Ctx, Gap, Source};
 use crate::{
-    checks::{changes, channels, scan, setup},
+    checks::{changes, channels, inventory, known_bad, scan, setup},
     model::{Report, SkipReason, SourceId},
     runner::{self, Cancel},
     store::{db::EventQuery, Store},
@@ -42,7 +42,9 @@ pub struct Periodic {
     /// Also run once a package transaction has settled.
     after_packages: bool,
     /// Also run soon after this changes: a cheap look at what the check reads.
-    stamp: Option<Box<dyn Fn() -> String + Send>>,
+    stamp: Option<Box<dyn FnMut() -> String + Send>>,
+    /// How soon after one run such a change may bring the next.
+    soonest: u64,
     /// The stamp of the last pass, to see that a change has settled.
     seen: Option<String>,
     /// The report subject, so the reports source leaves the report to this one.
@@ -125,6 +127,7 @@ impl Periodic {
             first: 600,
             after_packages: true,
             stamp: Some(Box::new(changes::stamp)),
+            soonest: SOONEST,
             seen: None,
             subject: "Startup and system configuration",
             run: Box::new(|ctx, stop| {
@@ -146,11 +149,53 @@ impl Periodic {
             first: 900,
             after_packages: true,
             stamp: None,
+            soonest: SOONEST,
             seen: None,
             subject: "This computer",
             run: Box::new(|ctx, _| {
                 let r = channels::channels();
                 Ok(Some(ctx.store.save(&r).map(|_| r)))
+            }),
+            stop,
+        }
+    }
+
+    /// What you install with npm, pip, cargo and the like, and as extensions,
+    /// looked up in public lists of malicious ones within a few minutes of a
+    /// change. The lists are downloaded then, when the copy here is a day old,
+    /// and never on a day nothing was installed. No name is sent anywhere.
+    pub fn installs(stop: Cancel) -> Self {
+        let mut watch = inventory::Watch::default();
+        let halt = stop.clone();
+        let mut failed = 0;
+        Periodic {
+            name: "installs",
+            // Only after a change.
+            every: 100 * 365 * DAY,
+            first: 600,
+            after_packages: false,
+            stamp: Some(Box::new(move || {
+                watch.stamp(&inventory::Where::current(), &halt)
+            })),
+            soonest: 120,
+            seen: None,
+            subject: known_bad::SUBJECT,
+            run: Box::new(move |ctx, stop| {
+                // With no network the lists are asked for again in an hour.
+                if ctx.now < failed + HOUR {
+                    return Ok(None);
+                }
+                if let Err(e) = known_bad::refresh(ctx.store, stop) {
+                    failed = ctx.now;
+                    return Err(gap(SkipReason::Failed, format!("{e:#}")));
+                }
+                let all = inventory::take(&inventory::Where::current(), stop);
+                Ok(Some(known_bad::check(
+                    ctx.store,
+                    &all,
+                    Default::default(),
+                    stop,
+                )))
             }),
             stop,
         }
@@ -168,6 +213,7 @@ impl Periodic {
             first: 600,
             after_packages: false,
             stamp: None,
+            soonest: SOONEST,
             seen: None,
             subject: "Private ClamAV definitions",
             run: Box::new(|ctx, stop| {
@@ -235,16 +281,17 @@ impl Source for Periodic {
                 .and_then(|v| v.parse::<u64>().ok())
         };
         // Taken before the run, so a change during it brings another.
-        let stamp = self.stamp.as_ref().map(|look| look());
+        let stamp = self.stamp.as_mut().map(|look| look());
         let stamp_key = format!("{}.stamp", self.name);
         let settled = std::mem::replace(&mut self.seen, stamp.clone()) == stamp;
         let due = match stored(&key) {
             // Asked for with `run_soon`, or ran before: on its period, or
             // once a package transaction since then has settled.
+            Some(0) => true,
             Some(last) => {
                 ctx.now >= last + self.every
                     || (settled
-                        && ctx.now >= last + SOONEST
+                        && ctx.now >= last + self.soonest
                         && stamp.is_some()
                         && ctx
                             .db
@@ -394,6 +441,7 @@ mod tests {
             first: 600,
             after_packages: true,
             stamp: None,
+            soonest: SOONEST,
             seen: None,
             subject: "Startup and system configuration",
             run: Box::new(move |ctx, _| {
@@ -471,6 +519,7 @@ mod tests {
             first: 600,
             after_packages: false,
             stamp: None,
+            soonest: SOONEST,
             seen: None,
             subject: "Private ClamAV definitions",
             run: Box::new(move |_, _| {
@@ -582,6 +631,39 @@ mod tests {
             pass(&mut p, &w, at + 60 * minute);
         }
         assert_eq!(ran(), 3, "once for each change");
+    }
+
+    #[test]
+    fn an_install_is_looked_up_within_five_minutes_and_a_quiet_year_never() {
+        let w = world();
+        let runs = Arc::new(AtomicUsize::new(0));
+        let mut p = counting(Arc::default(), runs.clone());
+        let real = Periodic::installs(Cancel::default());
+        (p.every, p.first, p.soonest) = (real.every, real.first, real.soonest);
+        let files = Arc::new(std::sync::Mutex::new(0));
+        let look = files.clone();
+        p.stamp = Some(Box::new(move || look.lock().unwrap().to_string()));
+        let ran = || runs.load(Ordering::SeqCst);
+        let t = 5_000_000;
+        pass(&mut p, &w, t);
+        let first = t + p.first;
+        pass(&mut p, &w, first);
+        assert_eq!(ran(), 1, "what is there already, once");
+        for day in 1..365 {
+            pass(&mut p, &w, t + day * DAY);
+        }
+        assert_eq!(ran(), 1);
+        // The next install, and one right after its look.
+        let mut at = t + 366 * DAY;
+        for n in 2..4 {
+            *files.lock().unwrap() = n;
+            let changed = at;
+            while ran() < n {
+                at += 60;
+                assert!(at - changed <= 300, "install {n}");
+                pass(&mut p, &w, at);
+            }
+        }
     }
 
     #[test]

@@ -28,6 +28,16 @@ pub fn report_key(r: &Report) -> String {
 
 /// One plain sentence for a report, e.g. "Scanned /home/sam/Downloads · no findings".
 pub fn report_sentence(r: &Report) -> String {
+    // This one may interrupt, so it says which package or extension it is.
+    if r.kind == crate::checks::known_bad::KIND {
+        let rated = |f: &&crate::model::Finding| f.severity != Severity::Info;
+        if let Some(f) = crate::notify::lead(&r.findings).filter(rated) {
+            return match r.findings.iter().filter(rated).count() {
+                1 => f.summary.clone(),
+                n => format!("{}, and {} more", f.summary, n - 1),
+            };
+        }
+    }
     let what = match r.kind.as_str() {
         "Security checkup" => "Ran a checkup".to_string(),
         "Canary triggered" => format!("A canary file was opened: {}", r.subject),

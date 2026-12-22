@@ -9,6 +9,12 @@ bigman doctor
 bigman inventory                                # extensions, AI skills, MCP servers and packages; --json, --cyclonedx
 bigman inventory --find NAME[@VERSION]          # is this here, and where? Exits 1 when it is
 bigman inventory --check                        # compare it all with public lists of malicious packages and extensions; --offline
+bigman guard on                                 # ask Bigman before npm, pip, cargo and the like install; shows the change, --apply makes it
+bigman guard on --apply --wait 7                # leave out npm releases younger than 7 days (3 unless you say)
+bigman guard status                             # is it on, where, and how old is the list
+bigman guard refresh                            # download the list of malicious packages now
+bigman guard allow npm:NAME                     # a package of yours that shares a listed name; disallow takes it back
+bigman guard off --apply                        # take the line out again
 bigman brief                                    # a server's state on one page, over SSH; --json (docs/servers.md)
 bigman scan ~/Downloads
 bigman scan ~/Downloads --notify

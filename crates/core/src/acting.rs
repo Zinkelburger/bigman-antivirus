@@ -333,6 +333,7 @@ mod tests {
         ("crates/core/src/checks/channels.rs", 1, "flatpak remotes"),
         ("crates/core/src/checks/doctor.rs", 2, "git config --get-all; getenforce, ss -lntup, systemctl is-active"),
         ("crates/core/src/checks/gitremote.rs", 1, "git, reads"),
+        ("crates/core/src/checks/guard/mod.rs", 1, "npm --dry-run --ignore-scripts, which installs and runs nothing"),
         ("crates/core/src/checks/hardening/gather.rs", 13, "systemctl show, systemctl --user show-environment, busctl without interactive authorization, firewall-cmd runtime reads, journalctl, last, gsettings get and writable, resolvectl status, npm config get, lsblk"),
         ("crates/core/src/checks/inspect.rs", 2, "shellcheck; the bwrap rehearsal of a saved artifact, isolated"),
         ("crates/core/src/checks/integrations.rs", 4, "lynis, osv-scanner, osqueryi, yr: read-only scanners"),

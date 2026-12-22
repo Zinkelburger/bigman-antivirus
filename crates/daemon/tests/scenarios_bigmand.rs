@@ -382,3 +382,77 @@ fn ways_to_come_back() {
     assert_eq!(row("scheduled-job").within, scheduled_period("startup"));
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
 }
+
+/// A tool installed with npm in a version that is on the list, which arrives
+/// while Bigman is not running so that the test need not wait for the change
+/// to settle: `sources::periodic` tests that on a clock of its own. The lists
+/// here are small ones, new enough that nothing is downloaded.
+#[test]
+fn a_package_on_the_list_of_malicious_ones() {
+    let mut b = Bigmand::new();
+    let modules = b.home().join(".npm-global/lib/node_modules");
+    let installed = |name: &str, version: &str| {
+        write(
+            &modules.join(name).join("package.json"),
+            &format!(r#"{{"name":"{name}","version":"{version}"}}"#),
+        );
+    };
+    installed("chalk", "5.6.0");
+    installed("cowsay", "1.6.0");
+    b.private("state/advisories");
+    for (name, text) in [
+        (
+            "malicious-packages.tsv",
+            "npm\tchalk\t5.6.1\tMAL-2025-46969\t0\n",
+        ),
+        (
+            "vsmarketplace-removed.md",
+            "| example.gone | 1/20/2026 | Malware |\n",
+        ),
+        ("open-vsx-control.json", r#"{"malicious":["example.gone"]}"#),
+        (
+            "malicious-browser-extensions.csv",
+            "gone,Example,Malware,x\n",
+        ),
+    ] {
+        let path = b.path("state/advisories").join(name);
+        write(&path, text);
+        write(
+            &b.path("state/advisories").join(format!("{name}.meta.json")),
+            &format!(r#"{{"url":"","fetched":{},"last_modified":null}}"#, now()),
+        );
+    }
+    b.installs_due();
+    b.start();
+    b.looked_at_installs(0);
+    let about = |b: &Bigmand| -> Vec<Event> {
+        let mut all = b.events();
+        all.retain(|e| e.rule.as_deref() == Some("package.known-malicious"));
+        all
+    };
+    assert_eq!(about(&b).len(), 0, "5.6.0 is on no list");
+    b.stop();
+
+    let at = now();
+    installed("chalk", "5.6.1");
+    b.installs_due();
+    b.start();
+    let entry = b.wait("the entry about chalk", |b| about(b).pop());
+    b.wait("its notification", |b| {
+        b.notices()
+            .iter()
+            .any(|n| n.contains("chalk"))
+            .then_some(())
+    });
+    compare("malicious-package", &b.seen(&entry, at), SLACK).unwrap();
+    b.stop();
+
+    // Another install brings another look, not the same news again.
+    installed("cowsay", "1.7.0");
+    b.installs_due();
+    let again = now();
+    b.start();
+    b.looked_at_installs(again);
+    assert_eq!(about(&b).len(), 1);
+    assert_eq!(b.notices().len(), 1, "{:?}", b.notices());
+}

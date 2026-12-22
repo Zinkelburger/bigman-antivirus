@@ -18,6 +18,10 @@ pub struct Preferences {
     /// Download ClamAV's malware signatures once a day, into Bigman's private
     /// folder. This uses the network for public data only; nothing is sent.
     pub update_signatures: bool,
+    /// Look up packages and extensions in public lists of malicious ones after
+    /// you installed something. Downloads the lists then, at most once a day;
+    /// no name is sent.
+    pub check_installs: bool,
 }
 
 impl Default for Preferences {
@@ -27,6 +31,7 @@ impl Default for Preferences {
             watch_downloads: true,
             watch_projects: true,
             update_signatures: true,
+            check_installs: true,
         }
     }
 }
@@ -59,6 +64,7 @@ impl Preferences {
             "downloads" => self.watch_downloads,
             "projects" => self.watch_projects,
             "signatures" => self.update_signatures,
+            "installs" => self.check_installs,
             _ => true,
         }
     }

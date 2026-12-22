@@ -131,6 +131,9 @@ pub fn label(name: &str) -> &'static str {
         "startup" => "Startup files, compared soon after one changes and every six hours",
         "package_sources" => "Package sources, read daily and after package changes",
         "signatures" => "Malware signatures, downloaded daily",
+        "installs" => {
+            "Packages and extensions, looked up in lists of malicious ones after an install"
+        }
         _ => "Other",
     }
 }
@@ -229,6 +232,7 @@ pub fn linux_sources(stop: crate::runner::Cancel) -> Vec<Box<dyn Source>> {
         Box::new(Periodic::startup(stop.clone())),
         Box::new(Periodic::package_sources(stop.clone())),
         Box::new(Periodic::signatures(stop.clone())),
+        Box::new(Periodic::installs(stop.clone())),
     ];
     if let Some(history) = linux::package_history() {
         sources.push(Box::new(Packages::new(

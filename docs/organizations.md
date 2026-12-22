@@ -264,7 +264,8 @@ url = "https://intranet.example/security"
 | `checks.watch_downloads` | true/false | Check each new file in Downloads |
 | `checks.watch_projects` | true/false | Check each new project folder in `~/Projects`, `~/projects`, `~/src`, `~/code`, `~/Code`, `~/git`, `~/dev`, `~/repos`, `~/workspace`, `~/Developer`, `~/work` or Downloads |
 | `checks.update_signatures` | true/false | Download ClamAV's malware signatures once a day into Bigman's private folder (public data; nothing is sent) |
-| `notifications.findings` | true/false | Desktop notifications for the findings to look at first: a malware match, an opened decoy file, a new SSH key that can log in, a container API open on the network |
+| `checks.check_installs` | true/false | After an install with npm, pip, cargo and the like or in an editor, look it up in public lists of malicious packages and extensions (downloads the lists then, at most once a day; no name is sent) |
+| `notifications.findings` | true/false | Desktop notifications for the findings to look at first: a malware match, an installed package or extension on a list of malicious ones, an opened decoy file, a new SSH key that can log in, a container API open on the network, a package or extension on a public list of malicious ones |
 | `notifications.minor_findings` | true/false | … for everything else rated Review or High (off by default) |
 | `notifications.new_connections` | true/false | … for a program reaching the network or somewhere new for the first time |
 | `notifications.new_listeners` | true/false | … for a program starting to listen |

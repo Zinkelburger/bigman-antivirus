@@ -335,6 +335,10 @@ pub fn after_action(daemon: &Daemon, action: &Action) {
             t.record_closings(&items, Verb::RestoreBaseline, by, "previous baseline");
             bigman_core::sources::run_soon(&t.db, "startup");
         }
+        // Fetches the lists it looks packages up in, which are not here yet.
+        Action::PackageGuard { remove: false } => {
+            bigman_core::sources::run_soon(&t.db, "installs");
+        }
         Action::Harden { id } => {
             t.record_closings(
                 &[(SourceId::Hardening, hardening_key(id))],

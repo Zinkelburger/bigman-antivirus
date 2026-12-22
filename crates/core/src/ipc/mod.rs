@@ -403,6 +403,8 @@ pub struct Readiness {
     /// Why the hook cannot be turned on here, while it is off and cannot (it
     /// needs the Bigman package, or no package manager it knows is installed).
     pub receipt_hook_unavailable: Option<String>,
+    /// Your shell asks Bigman before npm and the like install something.
+    pub package_guard: bool,
     /// Bigman's administrator helper (the packaged bigman-admin and its polkit
     /// policy) is installed, so changes made as root say in the password
     /// dialog what they change and may take several steps.

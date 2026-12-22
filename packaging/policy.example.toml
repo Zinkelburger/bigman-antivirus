@@ -51,12 +51,18 @@
 # (public data; nothing is sent). Takes effect once ClamAV is installed.
 # update_signatures = true
 
+# After npm, pip, cargo and the like or an editor installed something, look it
+# up in public lists of malicious packages and extensions. Downloads the lists
+# then, at most once a day (public data; no name is sent).
+# check_installs = true
+
 [notifications]
 # Desktop notification categories. Activity and the export keep every entry
 # whatever these say; they only choose what interrupts the employee.
 
 # The few findings to look at first: a malware match, an opened decoy file, a
-# new SSH key that can log in, a container API open on the network.
+# new SSH key that can log in, a container API open on the network, a package or
+# extension on a public list of malicious ones.
 # findings = true
 
 # Everything else rated Review or High.

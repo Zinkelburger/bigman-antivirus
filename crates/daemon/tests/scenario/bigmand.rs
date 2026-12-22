@@ -38,12 +38,6 @@ impl Bigmand {
     pub fn new() -> Bigmand {
         let dir = runtime_dir("bm-sc");
         let root = dir.path();
-        for private in ["state", "run"] {
-            std::fs::DirBuilder::new()
-                .mode(0o700)
-                .create(root.join(private))
-                .unwrap();
-        }
         for folder in [
             "home/Downloads",
             "home/Projects",
@@ -55,6 +49,8 @@ impl Bigmand {
             std::fs::create_dir_all(root.join(folder)).unwrap();
         }
         let b = Bigmand { dir, child: None };
+        b.private("state");
+        b.private("run");
         assert!(b.socket().as_os_str().len() < 107);
         b.tool(
             "notify-send",
@@ -97,6 +93,14 @@ exit $hit
     }
     fn socket(&self) -> PathBuf {
         self.path("run/bigmand.sock")
+    }
+
+    /// A folder only its owner can open, as Bigman makes its own.
+    pub fn private(&self, name: &str) {
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(self.path(name))
+            .unwrap();
     }
 
     fn tool(&self, name: &str, body: &str) {
@@ -373,5 +377,24 @@ impl Bigmand {
     pub fn set_notifications(&self, settings: NotificationSettings) {
         let request = Request::SetNotifications { settings };
         assert!(matches!(self.ask(request), Response::Notifications(_)));
+    }
+}
+
+impl Bigmand {
+    /// What is installed is looked up when bigmand next starts, as it is once a
+    /// change has settled. Only while it is stopped.
+    pub fn installs_due(&self) {
+        assert!(self.child.is_none());
+        let db = Db::open(&self.path("state/bigman.db")).unwrap();
+        db.set_setting("installs.last_run", "0").unwrap();
+    }
+
+    /// It has looked up what is installed at `since` or later.
+    pub fn looked_at_installs(&mut self, since: u64) {
+        self.wait("what is installed to be looked up", |b| {
+            let db = Db::open(&b.path("state/bigman.db")).ok()?;
+            let last: u64 = db.setting("installs.last_run").ok()??.parse().ok()?;
+            (last > 0 && last >= since).then_some(())
+        });
     }
 }

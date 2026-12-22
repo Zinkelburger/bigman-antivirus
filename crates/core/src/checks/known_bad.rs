@@ -9,7 +9,7 @@
 //! an exact version, or on a package a public registry served, counts for more.
 use crate::{
     checks::{
-        advisories::gather::{cached, DataFile, Options},
+        advisories::gather::{age, cached, DataFile, Options},
         inventory::{self, Inventory, Item, Kind},
     },
     model::{Report, Severity},
@@ -27,6 +27,7 @@ use std::{
 };
 
 pub const KIND: &str = "Known-bad check";
+pub const SUBJECT: &str = "Extensions, AI tools and packages on this computer";
 const LIST: u64 = 32 * 1024 * 1024;
 
 const PACKAGES: DataFile = DataFile {
@@ -368,9 +369,21 @@ fn covers(entry: &str, version: &str) -> Option<bool> {
     Some(after && before)
 }
 
-fn package(r: &mut Report, i: &Item, records: &[Record]) {
+/// How a record is about a package.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Match {
+    /// It covers the version.
+    Version,
+    /// It covers every version there is.
+    Every,
+    /// The version is not known, on either side: worth a look and no more.
+    Unknown,
+}
+
+/// The record that says most about this version, if one covers it.
+pub fn matching<'a>(records: &'a [Record], version: &str) -> Option<(&'a Record, Match)> {
     let covered = |x: &Record| {
-        let known: Vec<_> = x.versions.iter().map(|v| covers(v, &i.version)).collect();
+        let known: Vec<_> = x.versions.iter().map(|v| covers(v, version)).collect();
         if known.contains(&Some(true)) {
             Some(true)
         } else if known.contains(&None) {
@@ -381,15 +394,48 @@ fn package(r: &mut Report, i: &Item, records: &[Record]) {
     };
     let any = |x: &&Record| x.versions.is_empty();
     let exact = |x: &&Record| covered(x) == Some(true);
-    // A version that is not known, on either side, is worth a look and no more.
     let open = |x: &&Record| covered(x).is_none();
-    let Some((record, how)) = records
+    records
         .iter()
         .find(exact)
-        .map(|x| (x, 0))
-        .or_else(|| records.iter().find(any).map(|x| (x, 1)))
-        .or_else(|| records.iter().find(open).map(|x| (x, 2)))
-    else {
+        .map(|x| (x, Match::Version))
+        .or_else(|| records.iter().find(any).map(|x| (x, Match::Every)))
+        .or_else(|| records.iter().find(open).map(|x| (x, Match::Unknown)))
+}
+
+/// The records about the packages in `items`, from the list last downloaded,
+/// and its age in seconds. None when there is none.
+pub fn kept(store: &Store, items: &[Item]) -> Option<(BTreeMap<String, Vec<Record>>, u64)> {
+    let path = store.path(&format!("advisories/{}", PACKAGES.name)).ok()?;
+    let file = File::open(path).ok()?;
+    let age = age(store, &PACKAGES).unwrap_or(0);
+    if items.is_empty() {
+        return Some((BTreeMap::new(), age));
+    }
+    let wanted = items.iter().filter_map(list_key).collect();
+    Some((packages(BufReader::new(file), &wanted).ok()?, age))
+}
+
+/// Downloads the list of packages again when it is a day old.
+pub fn refresh(store: &Store, stop: &Cancel) -> Result<Report> {
+    let mut r = Report::new(KIND, "The list of malicious packages");
+    if cached(store, &mut r, &PACKAGES, Options::default(), stop).is_none() {
+        let why = r.coverage.skipped.first().map(|s| s.detail.clone());
+        bail!(
+            "The list could not be downloaded: {}",
+            why.unwrap_or_default()
+        );
+    }
+    Ok(r)
+}
+
+/// "ecosystem name", as the list is looked up.
+pub fn list_key(i: &Item) -> Option<String> {
+    Some(format!("{} {}", i.ecosystem?, i.name.to_lowercase()))
+}
+
+fn package(r: &mut Report, i: &Item, records: &[Record]) {
+    let Some((record, how)) = matching(records, &i.version) else {
         return;
     };
     let served = matches!(
@@ -397,15 +443,15 @@ fn package(r: &mut Report, i: &Item, records: &[Record]) {
         Kind::ProjectPackage | Kind::McpServer | Kind::AiSkill
     );
     let severity = match (record.spam, how) {
-        (false, 0) => Severity::High,
-        (false, 1) if served => Severity::High,
+        (false, Match::Version) => Severity::High,
+        (false, Match::Every) if served => Severity::High,
         _ => Severity::Review,
     };
     let why = match (record.spam, how) {
         (true, _) => "The record describes it as published in bulk to earn tokens, not to steal.",
-        (_, 0) => "The record covers this version.",
-        (_, 1) if served => "The record covers every version.",
-        (_, 1) => "The record covers every version of the public package with this name. If yours is a private package with the same name, it is not the one meant.",
+        (_, Match::Version) => "The record covers this version.",
+        (_, Match::Every) if served => "The record covers every version.",
+        (_, Match::Every) => "The record covers every version of the public package with this name. If yours is a private package with the same name, it is not the one meant.",
         _ => "The record covers some versions, and Bigman could not tell whether yours is one.",
     };
     r.add(
@@ -493,7 +539,7 @@ pub fn assess(r: &mut Report, items: &[Item], lists: &Lists) {
 
 /// Compares the inventory with the lists, downloading those older than a day.
 pub fn check(store: &Store, all: &Inventory, opts: Options, stop: &Cancel) -> Result<Report> {
-    let mut r = Report::new(KIND, "Extensions, AI tools and packages on this computer");
+    let mut r = Report::new(KIND, SUBJECT);
     let mut lists = Lists::default();
     let read = |file: &DataFile, r: &mut Report| {
         cached(store, r, file, opts, stop)
@@ -509,11 +555,7 @@ pub fn check(store: &Store, all: &Inventory, opts: Options, stop: &Cancel) -> Re
         lists.browser = parse_browser(&t);
     }
     if let Some(p) = cached(store, &mut r, &PACKAGES, opts, stop) {
-        let wanted: HashSet<String> = all
-            .items
-            .iter()
-            .filter_map(|i| Some(format!("{} {}", i.ecosystem?, i.name.to_lowercase())))
-            .collect();
+        let wanted: HashSet<String> = all.items.iter().filter_map(list_key).collect();
         lists.packages = packages(BufReader::new(File::open(p)?), &wanted)?;
     }
     // A list that changed its form reads as empty, which is not "nothing found".

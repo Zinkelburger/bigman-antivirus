@@ -407,6 +407,7 @@ export function sourceStatuses(scenario: string, preferences: Preferences): Sour
     scenario === "incomplete"
       ? { name: "signatures", label: "Malware signatures, downloaded daily", last_run: NOW - 30, ok: false, off: false, why: "failed", detail: "freshclam: Can't connect to port 443 of host database.clamav.net" }
       : switched("signatures", "Malware signatures, downloaded daily", preferences.update_signatures),
+    switched("installs", "Packages and extensions, looked up in lists of malicious ones after an install", preferences.check_installs),
   ];
 }
 

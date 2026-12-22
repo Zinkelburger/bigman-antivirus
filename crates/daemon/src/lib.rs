@@ -783,6 +783,7 @@ impl Daemon {
                     ))
                 })
                 .flatten(),
+            package_guard: bigman_core::checks::guard::is_on(),
             admin_helper: bigman_core::privileged::entry_point().is_some(),
             tools,
             sources,

@@ -94,7 +94,7 @@ const THEMES: readonly { value: ThemeChoice; label: string }[] = [
 ];
 
 const CATEGORIES: readonly { key: keyof Omit<NotificationSettings, "paused_until">; label: string; description: string }[] = [
-  { key: "findings", label: "Important findings", description: "A malware match, an opened decoy file, a new SSH key that can log in, or a container control port open to the network." },
+  { key: "findings", label: "Important findings", description: "A malware match, an installed package or extension known to be malicious, an opened decoy file, a new SSH key that can log in, or a container control port open to the network." },
   { key: "minor_findings", label: "Other findings", description: "Everything else rated Review or High. These can wait in Activity." },
   { key: "new_connections", label: "New connections", description: "A program going online for the first time, or reaching a new address range." },
   { key: "new_listeners", label: "New listening programs", description: "A program starting to accept connections." },
@@ -618,7 +618,7 @@ function AllSources({ sources }: { sources: readonly SourceStatus[] }) {
     <div className="max-w-[56ch] text-small">
       <Disclosure panel={false} summary={<span className="text-ink-muted">What is collected ({String(sources.length)} sources)</span>}>
         <p className="m-0 mb-2 text-ink-muted">
-          Each source reads as you, without administrator access. Only the security-update check and the signature download use the network,
+          Each source reads as you, without administrator access. Only the security-update check, the signature download and the lists fetched after an install use the network,
           for public data.
         </p>
         <ul className="m-0 flex list-none flex-col gap-1 p-0">

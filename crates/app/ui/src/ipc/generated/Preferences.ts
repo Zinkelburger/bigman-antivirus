@@ -22,4 +22,10 @@ watch_projects: boolean,
  * Download ClamAV's malware signatures once a day, into Bigman's private
  * folder. This uses the network for public data only; nothing is sent.
  */
-update_signatures: boolean, };
+update_signatures: boolean, 
+/**
+ * Look up packages and extensions in public lists of malicious ones after
+ * you installed something. Downloads the lists then, at most once a day;
+ * no name is sent.
+ */
+check_installs: boolean, };
