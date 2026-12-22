@@ -1,5 +1,10 @@
 {
   "brandDomains": {
+    "brew.sh": ["brew.sh"],
+    "codeberg": ["codeberg.org", "codeberg.page"],
+    "crates-io": ["crates.io"],
+    "flathub": ["flathub.org"],
+    "rustfoundation": ["rustfoundation.org", "rust-lang.org"],
     "adobe": ["adobe.com"],
     "amazon": ["amazon.com", "amazon.co.uk", "amazon.ca", "amazon.com.au", "amazon.de", "amazon.fr", "amazon.co.jp"],
     "americanexpress": ["americanexpress.com", "amex.com"],
@@ -35,13 +40,13 @@
     "mexc": ["mexc.com"],
     "microsoft": ["microsoft.com", "microsoft.co.uk", "microsoft.ca", "microsoft.com.au", "microsoft.de", "microsoft.fr", "live.com", "microsoftonline.com", "office.com", "outlook.com"],
     "netflix": ["netflix.com"],
-    "npmjs": ["npmjs.com"],
+    "npmjs": ["npmjs.com", "npmjs.org"],
     "okx": ["okx.com"],
     "outlook": ["outlook.com", "outlook.live.com", "hotmail.com", "office.com", "office365.com"],
     "pancakeswap": ["pancakeswap.finance"],
     "paypal": ["paypal.com", "paypal.co.uk", "paypal.ca", "paypal.com.au", "paypal.de", "paypal.fr", "paypal.me"],
     "poloniex": ["poloniex.com"],
-    "pypi": ["pypi.org"],
+    "pypi": ["pypi.org", "pypi.io", "pythonhosted.org"],
     "python": ["python.org"],
     "robinhood": ["robinhood.com"],
     "salesforce": ["salesforce.com"],
@@ -59,7 +64,18 @@
     "yahoo": ["yahoo.com"],
     "zoom": ["zoom.us"]
   },
-  "commonNames": ["apple", "chase", "crypto", "fidelity", "gate", "gemini", "github", "gitlab", "kraken", "office", "outlook", "python", "slack", "steam", "vanguard", "zoom"],
+  "coinedNames": ["crates-io", "npmjs", "pypi", "rustfoundation"],
+  "coinedElsewhere": ["npmjs.dev"],
+  "reportedDomains": {
+    "brewe.sh": ["brew.sh", "January 2025"],
+    "github-scanner.com": ["github", "September 2024"],
+    "npmjs.help": ["npmjs", "September 2025"],
+    "npnjs.com": ["npmjs", "July 2025"],
+    "pypi-mirror.org": ["pypi", "September 2025"],
+    "pypj.org": ["pypi", "July 2025"],
+    "rustfoundation.dev": ["rustfoundation", "September 2025"]
+  },
+  "commonNames": ["apple", "chase", "crates", "crypto", "fidelity", "gate", "gemini", "github", "gitlab", "kraken", "office", "outlook", "python", "slack", "steam", "vanguard", "zoom"],
   "typosquattingThreshold": 2,
   "multiLevelTlds": [
     "co.uk", "co.jp", "co.kr", "co.nz", "co.za", "co.in", "co.il", "co.th",

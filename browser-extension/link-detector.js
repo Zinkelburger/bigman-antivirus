@@ -37,6 +37,12 @@ class LinkDetector {
                 if (label && label.length >= 6 && !common.has(label) && !this.names.has(label)) this.names.set(label, brand);
             }
         }
+        // Names nobody uses for anything else, so the name alone on another domain
+        // imitates the brand; and addresses that were used for it, from published reports.
+        this.coined = new Set(config.coinedNames || []);
+        // Honest sites that carry one all the same.
+        this.elsewhere = new Set(config.coinedElsewhere || []);
+        this.reported = new Map(Object.entries(config.reportedDomains || {}));
         // Names that still read as the brand when joined to other words with hyphens.
         this.hyphenNames = new Map([...this.names].filter(([name]) => !common.has(name)));
         // Each protected domain and the brands that own it; the strings that find it inside a longer address.
@@ -160,6 +166,9 @@ class LinkDetector {
             const brand = [...this.brandsOf(skeleton)][0] || sameNames(label);
             if (brand) return this.result('review', `${decoded} uses letters that look like ${this.mainDomain(brand)} but are different characters.`, 'domain.confusable', { ...details, decoded, brand });
         }
+        const reported = this.reported.get(domain);
+        if (reported) return this.result('review', `${domain} was made to pass for ${this.mainDomain(reported[0])}, as reported in ${reported[1]}.`, 'domain.reported', { ...details, brand: reported[0] });
+        if (this.coined.has(label) && !this.elsewhere.has(domain)) return this.result('review', `${domain} has the name of ${this.mainDomain(label)}, but is not one of its own sites.`, 'domain.brand', { ...details, brand: label });
         // The brand's whole address written into a longer one: paypal.com.example.net, paypal.com-login.example.
         const dottedSub = sub && `.${sub}.`;
         for (const { canonical, brand, dotted, joined, dotJoined } of this.canonicals) {

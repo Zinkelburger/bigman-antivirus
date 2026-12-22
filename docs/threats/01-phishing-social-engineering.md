@@ -29,12 +29,12 @@ Checked on 2026-12-22 by reading `browser-extension/link-detector.js` and `conte
 
   | Domain or input | Result |
   |---|---|
-  | `npnjs.com` | `domain.typo` |
-  | `pypi-mirror.org`, `github.com.evil.example` | `domain.brand` |
+  | `npnjs.com`, `pypj.org`, `npmjs.help`, `pypi-mirror.org`, `github-scanner.com`, `rustfoundation.dev` (and `github.rustfoundation.dev`), `brewe.sh` | `domain.reported`, from a short list of addresses named in published reports |
+  | `github.com.evil.example`, `crates-io.dev` | `domain.brand` |
   | `gíthub.com`, `gıthub.com`, `pypı.com`, Cyrillic `аррӏе.com` | `domain.confusable` |
-  | `pypj.org` (the July 2025 PyPI phishing domain) | **no finding**. `pypi` has only 4 letters, so the typo rule skips it. |
-  | `npmjs.help`, `github-scanner.com`, `github.rustfoundation.dev` | **no finding**. A brand's name alone on another domain is not flagged, and `github` is also a common project prefix. |
-  | `rustfoundation.dev`, `brewe.sh`, `crates-io.dev`, `marketplace-visualstudio.com` | **no finding**. There are no brand entries for Rust, crates.io, Homebrew, VS Code Marketplace, Open VSX, Docker Hub or Flathub. |
+  | A new address like `pypj.org` | **no finding** until it is on the list. `pypi` has only 4 letters, so the typo rule skips it: `pypy.org` is an honest project. |
+  | `github` and most other names alone on another domain (`github.example`) | **no finding**, because many honest sites have one. The exceptions are `npmjs`, `pypi`, `crates-io` and `rustfoundation`. |
+  | `marketplace-visualstudio.com` | **no finding**. There are no brand entries for the VS Code Marketplace, Open VSX or Docker Hub. |
   | `bit.ly/...`, `google.com/url?q=<other site>` with no site in the link's text | **no finding** |
   | `github.com/login/oauth/authorize?...`, `github.com/login/device` | **no finding**, because they are canonical. Consent and device-code phishing happens on the real site. |
   | `blob:` URLs | `unavailable`. They are not blocked at click time. |
@@ -121,11 +121,10 @@ Checked on 2026-12-22 by reading `browser-extension/link-detector.js` and `conte
   - The page `<title>`, favicon `alt`, form `action`, or logo `img[alt]` names the brand while the origin is non-canonical (CANTINA-style identity check).
   - Newly seen domain. Bigman can keep a local first-seen timestamp per registrable domain, with no network call.
 - **Bigman today:** **Partial.**
-  - `domain.typo` and `domain.brand` catch `npnjs.com` and `pypi-mirror.org` (run against the detector on 2026-12-22).
-  - They miss `npmjs.help` and `github.rustfoundation.dev`: a brand's name alone on another domain is no longer flagged, because many honest sites have one.
-  - They miss `pypj.org`: one-letter differences are looked for only in names of five letters or more, and `pypi` has 4.
-  - They miss `rustfoundation.dev`, `brewe.sh` and `crates-io.dev`, which have no brand entries.
-  - The brand list is consumer and finance heavy. Developer brands present: `github`, `gitlab`, `npmjs`, `pypi`, `python`, `stackoverflow`, `slack`, `discord`.
+  - `domain.reported` catches every address in the table above, and `github-scanner.com` ([PH-06](#ph-06-fake-security-alert-notifications-through-real-platform-channels)), from a short list in the extension (`reportedDomains`). It is updated with the extension, so it does not help on the day of a new one.
+  - `domain.brand` catches the names `npmjs`, `pypi`, `crates-io` and `rustfoundation` on any other domain. Other names alone are not flagged, because many honest sites have one.
+  - A new one-letter variant of a name shorter than five letters (`pypi`, `brew`) is missed.
+  - The brand list is consumer and finance heavy. Developer brands present: `github`, `gitlab`, `codeberg`, `npmjs`, `pypi`, crates.io, the Rust Foundation, Homebrew, Flathub, `python`, `stackoverflow`, `slack`, `discord`.
 - **Proposed mitigation / detection:**
   - Extension: add a versioned "developer ecosystem" brand pack.
 
@@ -231,7 +230,7 @@ Checked on 2026-12-22 by reading `browser-extension/link-detector.js` and `conte
   - A form `action` pointing to a different registrable domain than the page.
   - The page loads the real brand's static assets (CSS or images from `github.githubassets.com` or `pypi.org/static`) from a non-canonical origin. This is a classic proxy or clone tell: check `performance.getEntriesByType('resource')` hostnames.
   - A WebAuthn/passkey prompt is absent where the canonical site would offer one. This is not deterministic; use it only as guidance.
-- **Bigman today:** **Partial.** Lookalike rules catch `npnjs.com` and `pypi-mirror.org` but miss `npmjs.help`, `pypj.org` and `rustfoundation.dev` (see PH-02). There is no credential-field awareness, so a proxied login on an unknown domain produces no finding.
+- **Bigman today:** **Partial.** Lookalike rules catch the addresses in the table above, but a new one only when it follows a pattern they know (see PH-02). There is no credential-field awareness, so a proxied login on an unknown domain produces no finding.
 - **Proposed mitigation / detection:**
   - Extension "credential-entry guard": on `focus` of a password or OTP field, run a deterministic identity check (brand tokens in title, labels and logo `alt`, plus canonical-origin list). If the origin is non-canonical, show an in-page banner and block form submission until the user confirms on the warning page.
   - CLI `bigman doctor`, read-only advisories:
@@ -259,7 +258,7 @@ Checked on 2026-12-22 by reading `browser-extension/link-detector.js` and `conte
   - Links to `/login/oauth/authorize` from an issue body (see PH-07).
   - Issue title matches alert wording ("security alert", "unusual access", "vulnerability detected").
   - The author is not a member of the repository. The `Author` / `Contributor` / `Member` association badge is in the DOM, so this is deterministic but fragile.
-- **Bigman today:** **Partial.** The page behind such a link gets a note when it is a ClickFix page (`page.clickfix`), and a link whose text shows `github.com` but goes elsewhere is stopped (`domain.mismatch`). `github-scanner.com` itself is not flagged. A link to the real `github.com/login/oauth/authorize` produces no finding.
+- **Bigman today:** **Partial.** The page behind such a link gets a note when it is a ClickFix page (`page.clickfix`), and a link whose text shows `github.com` but goes elsewhere is stopped (`domain.mismatch`). `github-scanner.com` itself is flagged (`domain.reported`). A link to the real `github.com/login/oauth/authorize` produces no finding.
 - **Proposed mitigation / detection:** Extension "forge context" module for github.com, gitlab.com and codeberg.org: when an issue or comment contains alert wording plus an external or OAuth link, add a `forge.fake-alert` review finding. The warning page states: "GitHub does not send security alerts as issues; check Settings > Security log directly."
 - **Test case idea:** Saved static HTML of a synthetic GitHub-like issue page (no real content) with alert wording and a link to `https://example.invalid/scanner`. Assert the finding. A benign issue with the same link and no alert wording gives only the normal link result.
 - **References:**
@@ -620,7 +619,7 @@ Checked on 2026-12-22 by reading `browser-extension/link-detector.js` and `conte
   - Reynolds et al. (CHI 2020) measured how users misread URL structure.
 - **What a defender inspects:** The full hostname in history; for userinfo URLs, the part after the last `@`.
 - **Deterministic signals:** `URL.username` or `URL.password` is non-empty. A hostname whose non-registrable labels contain a protected brand or a full canonical domain string.
-- **Bigman today:** **Covered** for brands in the list. `url.userinfo` fires on any `name@host` address, and `domain.brand` on a brand's whole domain written into a longer one (`github.com.evil.example`, `paypal.com-login.example`). A brand's name without its domain (`github.rustfoundation.dev`) is not flagged; see PH-02.
+- **Bigman today:** **Covered** for brands in the list. `url.userinfo` fires on any `name@host` address, and `domain.brand` on a brand's whole domain written into a longer one (`github.com.evil.example`, `paypal.com-login.example`). A brand's name without its domain is mostly not flagged; see PH-02.
 - **Proposed mitigation / detection:** Keep the rules. Extend them to the PH-02 and PH-18 brand packs. Also match full canonical domain strings embedded with hyphens (`github-com-login`).
 - **Test case idea:** Existing Jest style: `https://github.com@example.invalid/` gives `url.userinfo`; `https://pypi.org.example.invalid/` gives `domain.brand` once the brand pack is added.
 - **References:**
@@ -685,7 +684,7 @@ All terms below were read on 2026-10-29 unless marked. "Bundle" means shipping t
 
 ## Highest-value proposals from this domain
 
-1. **Developer-ecosystem brand pack with canonical-origin allowlist and a short-brand fix** (PH-02, PH-18, PH-21). Today `pypj.org`, the real July 2025 PyPI phishing domain, produces no finding. Add npm, PyPI, crates.io, RubyGems, Go, Maven, NuGet, GitHub, GitLab, Codeberg, Docker Hub, Quay, GHCR, VS Code Marketplace, Open VSX, Flathub, Snapcraft, Homebrew and distro sites. Also generate dnstwist-style permutations at build time.
+1. **Developer-ecosystem brand pack with canonical-origin allowlist and a short-brand fix** (PH-02, PH-18, PH-21). Partly done: reported addresses, crates.io, Rust, Homebrew, Codeberg and Flathub. Still to add: RubyGems, Go, Maven, NuGet, Docker Hub, Quay, GHCR, VS Code Marketplace, Open VSX, Snapcraft and distro sites. Also generate dnstwist-style permutations at build time.
 2. **Credential-entry guard** (PH-05, PH-14). Warn when a password or OTP field is focused on a non-canonical origin that presents a protected brand (CANTINA-style identity check, fully local).
 3. **Clipboard and ClickFix guard routed through the installer inspector** (PH-11, PH-12, PH-17):
    - a MAIN-world clipboard-write shim and a copy-event mismatch check;

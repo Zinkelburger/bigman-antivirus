@@ -89,6 +89,19 @@ const legitimate = {
         ['', 'https://big-apple-pizza.com/', PAGE],
         ['', 'https://weather-outlook.net/', PAGE],
         ['', 'https://slack.dev/', PAGE],
+        // One letter from pypi, brew and crates, and a project each.
+        ['', 'https://pypy.org/', PAGE],
+        ['', 'https://crate.io/', PAGE],
+        ['', 'https://wine-crates.com/', PAGE],
+        ['', 'https://cold-brew.com/', PAGE],
+        ['', 'https://homebrew-supply.com/', PAGE],
+        ['', 'https://npmjs.dev/', PAGE],
+        ['', 'https://pypi.tuna.tsinghua.edu.cn/simple', PAGE],
+        ['', 'https://files.pythonhosted.org/packages/x.whl', PAGE],
+        ['', 'https://registry.npmjs.org/chalk', PAGE],
+        ['', 'https://static.crates.io/crates/serde/serde-1.0.0.crate', PAGE],
+        ['', 'https://docs.brew.sh/', PAGE],
+        ['', 'https://blog.rust-lang.org/', PAGE],
     ],
 };
 
@@ -121,6 +134,18 @@ const deceptive = {
         ['', href('https://gοοgle.com/'), PAGE, 'domain.confusable'],
         ['', 'https://xn--80ak6aa92e.com/', PAGE, 'domain.confusable'],
         ['', href('https://exаmple.com/'), PAGE, 'domain.mixed-script'],
+    ],
+    'copies of the sites developers sign in to': [
+        ['', 'https://www.npmjs.help/settings/security', PAGE, 'domain.reported'],
+        ['', 'https://npnjs.com/login', PAGE, 'domain.reported'],
+        ['', 'https://pypj.org/account/login/', PAGE, 'domain.reported'],
+        ['', 'https://pypi-mirror.org/', PAGE, 'domain.reported'],
+        ['', 'https://github.rustfoundation.dev/login', PAGE, 'domain.reported'],
+        ['', 'https://github-scanner.com/', PAGE, 'domain.reported'],
+        ['', 'https://brewe.sh/', PAGE, 'domain.reported'],
+        ['', 'https://crates-io.dev/', PAGE, 'domain.brand'],
+        ['', 'https://npmjs.example/', PAGE, 'domain.brand'],
+        ['', 'https://crates.io.example.net/', PAGE, 'domain.brand'],
     ],
     'character substitution and added words': [
         ['', 'https://paypa1.com/', PAGE, 'domain.typo'],
