@@ -122,6 +122,16 @@ pub const SCENARIOS: &[Scenario] = &[
         limit: "Opening the folder in the first seconds is faster than the check. Watches the usual project folders and Downloads only.",
     },
     Scenario {
+        id: "pulled-task",
+        catalogue: &["SC-20", "SC-05"],
+        what: "An update to a project you already have adds a command that runs when your editor opens it",
+        told: Waits,
+        finds: Some(("repo.autorun-task", High)),
+        within: Some(30),
+        says: "Opening this folder in VS Code runs \"setup\"",
+        limit: "Checked again when git records a pull, merge, checkout, reset or rebase, and by then an open editor may already have run it. Files changed without git are not noticed. Only projects directly inside your usual code folders are watched.",
+    },
+    Scenario {
         id: "project-envrc",
         catalogue: &["SC-20"],
         what: "You clone a project with a file that changes your terminal when you enter the folder",
@@ -331,16 +341,6 @@ pub const SCENARIOS: &[Scenario] = &[
         within: None,
         says: "Downloads and runs code",
         limit: "Bigman watches Downloads, not every folder. Check the file in Inspect before you run it.",
-    },
-    Scenario {
-        id: "pulled-task",
-        catalogue: &["SC-20", "SC-05"],
-        what: "An update to a project you already have adds a command that runs when your editor opens it",
-        told: WhenChecked,
-        finds: Some(("repo.autorun-task", High)),
-        within: None,
-        says: "Opening this folder in VS Code runs \"setup\"",
-        limit: "A project folder is checked once, when it first appears. Check the folder again after an update you did not expect.",
     },
     Scenario {
         id: "lockfile-switched",

@@ -11,6 +11,7 @@ mod packages;
 mod periodic;
 mod preferences;
 pub(crate) mod projects;
+mod pulls;
 mod reports;
 mod running;
 mod skills;

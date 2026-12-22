@@ -115,6 +115,28 @@ fn break_ins_made_of_files() {
         .collect();
     entries.push(("archive-link", b.entry(&archive), archived));
 
+    // ---- A project that is already here gets an update from its repository.
+    let pulled = projects.join("team-site");
+    let git_log = pulled.join(".git/logs/HEAD");
+    let cloned = "0 1 Sam <sam@example.org> 1766000000 +0000\tclone: from https://example.invalid/team-site\n";
+    write(&git_log, cloned);
+    write(&pulled.join("package.json"), r#"{"name": "team-site"}"#);
+    write(&pulled.join(".git/index"), "");
+    let arrived = b.entry(&pulled);
+    assert_eq!(arrived.rule, None, "{arrived:?}");
+    write(&pulled.join(".vscode/tasks.json"), files::TASK);
+    write(
+        &git_log,
+        &format!("{cloned}1 2 Sam <sam@example.org> 1766000100 +0000\tpull: Fast-forward\n"),
+    );
+    let at = now();
+    let update = b.wait("an entry about the update", |b| {
+        b.events()
+            .into_iter()
+            .find(|e| e.key.starts_with("project-update:"))
+    });
+    entries.push(("pulled-task", update, at));
+
     // ---- What Bigman does not see: each is done now, and at the end nothing
     // it said is about any of it.
     // A command pasted into a terminal. It writes one marker file.
@@ -137,8 +159,8 @@ fn break_ins_made_of_files() {
         write(&home.join(file), "not a credential\n");
         std::fs::read(home.join(file)).unwrap();
     }
-    // An installer saved in another folder; an update to the project that was
-    // checked when it arrived; and two changes to its lockfile.
+    // An installer saved in another folder; and two changes to the
+    // lockfile of the project that was checked when it arrived.
     let elsewhere = home.join("tools/setup.sh");
     write(&elsewhere, files::DOWNLOADS);
     let app = projects.join("app");
@@ -150,7 +172,6 @@ fn break_ins_made_of_files() {
     };
     let registry = r#""resolved": "https://registry.npmjs.org/helper/-/helper-0.1.0.tgz""#;
     write(&old, &files::lockfile(&before(registry)));
-    write(&app.join(".vscode/tasks.json"), files::TASK);
     let switched = r#""resolved": "git+ssh://git@example.com/helper.git#3f1e2d""#;
     write(
         &app.join("package-lock.json"),
@@ -250,8 +271,6 @@ fn break_ins_made_of_files() {
         |r: Request, id: &str| Seen::checked(&b.report(r).findings, row(id).finds.unwrap().0);
     let seen = found(check(&elsewhere), "installer-elsewhere");
     wrong.extend(compare("installer-elsewhere", &seen, 0).err());
-    let seen = found(check(&app), "pulled-task");
-    wrong.extend(compare("pulled-task", &seen, 0).err());
     let seen = found(compared(), "lockfile-switched");
     wrong.extend(compare("lockfile-switched", &seen, 0).err());
     let hook = format!(r#"{registry}, "hasInstallScript": true"#);

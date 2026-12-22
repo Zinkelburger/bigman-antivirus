@@ -234,8 +234,13 @@ pub fn assess(r: &mut Report, files: &[File], git_config: Option<(&str, &str)>) 
                     })
                     .collect();
                 listed_limit(r, f, "tasks that run on open", auto.len());
-                let at = line_of(&f.text, "folderOpen");
-                for t in auto.into_iter().take(MAX_LISTED) {
+                // Each task's own line, as far as they are on lines of their own.
+                let lines: Vec<usize> = (f.text.lines().enumerate())
+                    .filter(|(_, l)| l.contains("folderOpen"))
+                    .map(|(n, _)| n + 1)
+                    .collect();
+                for (n, t) in auto.into_iter().take(MAX_LISTED).enumerate() {
+                    let at = lines.get(n).or(lines.last()).copied().unwrap_or(1);
                     let label = t.get("label").and_then(|v| v.as_str()).unwrap_or("a task");
                     let (command, linux) = task_command(t);
                     let command = format!("{command} {linux}");

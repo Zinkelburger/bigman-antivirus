@@ -1,7 +1,8 @@
 //! New project folders: a repository cloned, or an archive unpacked, into a
 //! folder where you keep code, checked with the project inspection as soon as it
 //! lands. Fake job interviews hand over a repository and ask you to open it;
-//! this checks it before you have to remember to.
+//! this checks it before you have to remember to. After git brings changes into
+//! a project that is already there, `pulls` checks it again.
 use super::{cursor, gap, reports::report_outcome, set_cursor, Collected, Ctx, Gap, Source};
 use crate::{
     checks::{canary::Watcher, route},
@@ -82,6 +83,7 @@ pub struct Projects {
     pending: BTreeMap<PathBuf, u64>,
     /// Seconds a folder must stay unchanged before it is checked.
     settle: u64,
+    pulls: super::pulls::Pulls,
     stop: Cancel,
 }
 
@@ -92,6 +94,7 @@ impl Projects {
             watcher: None,
             pending: BTreeMap::new(),
             settle: 10,
+            pulls: Default::default(),
             stop,
         }
     }
@@ -99,6 +102,7 @@ impl Projects {
     #[cfg(test)]
     pub(crate) fn settle_after(mut self, secs: u64) -> Self {
         self.settle = secs;
+        self.pulls.eager = true;
         self
     }
 
@@ -148,7 +152,7 @@ impl Projects {
         Ok(())
     }
 
-    fn check(&self, ctx: &Ctx, dir: &Path) -> Observation {
+    fn check(&mut self, ctx: &Ctx, dir: &Path) -> Observation {
         let subject = dir.display().to_string();
         super::downloads::IN_FLIGHT
             .lock()
@@ -168,6 +172,7 @@ impl Projects {
             let _ = ctx
                 .db
                 .touch(&format!("report-id:{}", r.id), SourceId::Scan, r.created);
+            self.pulls.first(ctx, dir, r);
         }
         super::downloads::IN_FLIGHT.lock().unwrap().remove(&subject);
         observation(ctx.now, dir, result)
@@ -316,6 +321,10 @@ impl Source for Projects {
                     observations.push(self.check(ctx, &dir));
                 }
             }
+        }
+        let waiting: Vec<PathBuf> = self.pending.keys().cloned().collect();
+        if observations.is_empty() {
+            observations.extend(self.pulls.look(ctx, &self.roots, &waiting, self.settle));
         }
         // Resume from the oldest folder still waiting, or from now.
         let resume = self.pending.values().min().copied().unwrap_or(ctx.now);
