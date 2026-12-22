@@ -1,8 +1,8 @@
 use anyhow::{bail, Context, Result};
 use bigman_core::{
     checks::{
-        self, canary, changes, disposable, doctor, hardening, inspect, integrations, packages, pdf,
-        route, scan, setup, shell,
+        self, canary, changes, disposable, doctor, hardening, inspect, integrations, inventory,
+        packages, pdf, route, scan, setup, shell,
     },
     ipc::{self, client::Client},
     model::{self, Report},
@@ -65,6 +65,18 @@ enum Commands {
     /// A server's state on one short page, for you or an AI agent over SSH: new
     /// findings, what changed, logins, containers and updates (docs/servers.md).
     Brief(brief::Args),
+    /// Editor and browser extensions, AI skills, MCP servers, tools installed
+    /// with npm, pip, pipx, uv or cargo, and the packages your projects lock:
+    /// what a package list does not have. Reads files only.
+    Inventory {
+        /// Say whether this is here, and where: NAME or NAME@VERSION. Exits 1
+        /// when it is, 0 when not, 2 when not in what could be read.
+        #[arg(long, value_name = "NAME[@VERSION]")]
+        find: Option<String>,
+        /// Print a CycloneDX 1.6 document, for a scanner or an asset list.
+        #[arg(long, conflicts_with = "find")]
+        cyclonedx: bool,
+    },
     /// Settings you could change to harden this computer. With an id, shows
     /// exactly what would change; nothing changes without --apply.
     Harden {
@@ -772,6 +784,32 @@ fn run() -> Result<()> {
             Some(r)
         }
         Some(Commands::Doctor) => Some(doctor::doctor(&store, &stop)?),
+        Some(Commands::Inventory { find, cyclonedx }) => {
+            let all = inventory::take(&inventory::Where::current(), &stop);
+            if cyclonedx {
+                println!("{}", serde_json::to_string_pretty(&all.cyclonedx())?);
+                return Ok(());
+            }
+            let found = find.as_deref().map(|q| all.find(q));
+            if cli.json {
+                let shown = serde_json::json!({
+                    "schema": "bigman.inventory/1",
+                    "find": find,
+                    "items": found.clone().unwrap_or_else(|| all.items.iter().collect()),
+                    "not_read": all.not_read,
+                });
+                println!("{}", serde_json::to_string_pretty(&shown)?);
+            } else {
+                print!("{}", all.text(find.as_deref()));
+            }
+            let status = match found {
+                // Found is an answer, whatever else could not be read.
+                Some(f) if !f.is_empty() => 1,
+                _ if !all.not_read.is_empty() => 2,
+                _ => 0,
+            };
+            std::process::exit(status);
+        }
         Some(Commands::Harden {
             id,
             apply,

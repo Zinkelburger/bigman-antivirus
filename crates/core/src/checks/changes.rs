@@ -406,6 +406,15 @@ fn installed_extensions(root: &Path) -> Vec<Installed> {
         .collect()
 }
 
+/// Every editor's extensions under a home folder: folder, ID and version.
+pub(super) fn editor_extensions(home: &Path) -> Vec<(PathBuf, String, String)> {
+    EDITOR_EXTENSIONS
+        .iter()
+        .flat_map(|e| installed_extensions(&home.join(e)))
+        .map(|e| (e.dir, e.id, e.version))
+        .collect()
+}
+
 /// An extension's entry: keyed by its ID, so an update that moves it to a new
 /// folder compares with the version before. The hash covers the code the editor
 /// loads (`main`), not the manifest, which the editor rewrites with metadata.

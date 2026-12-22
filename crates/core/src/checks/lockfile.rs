@@ -46,6 +46,12 @@ fn non_registry(resolved: &str) -> bool {
     !REGISTRIES.iter().any(|r| resolved.starts_with(r))
 }
 
+/// Whether a package comes from its public registry, as far as the lockfile
+/// says: a mirror or a private registry may serve the same name otherwise.
+pub(super) fn from_registry(p: &Locked) -> bool {
+    p.resolved.as_deref().is_none_or(|r| !non_registry(r))
+}
+
 /// The part of a registry address after the registry itself, so a move between
 /// npmjs.org and its yarnpkg.com mirror is not a change of source.
 fn registry_path(resolved: &str) -> &str {

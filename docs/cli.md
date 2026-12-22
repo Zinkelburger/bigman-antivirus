@@ -6,6 +6,8 @@
 
 ```sh
 bigman doctor
+bigman inventory                                # extensions, AI skills, MCP servers and packages; --json, --cyclonedx
+bigman inventory --find NAME[@VERSION]          # is this here, and where? Exits 1 when it is
 bigman brief                                    # a server's state on one page, over SSH; --json (docs/servers.md)
 bigman scan ~/Downloads
 bigman scan ~/Downloads --notify

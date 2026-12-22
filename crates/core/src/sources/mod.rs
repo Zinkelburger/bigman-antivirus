@@ -10,7 +10,7 @@ mod listeners;
 mod packages;
 mod periodic;
 mod preferences;
-mod projects;
+pub(crate) mod projects;
 mod reports;
 mod running;
 mod skills;

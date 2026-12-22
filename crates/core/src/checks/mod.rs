@@ -16,6 +16,7 @@ pub mod heartbeat;
 pub mod hooks;
 pub mod inspect;
 pub mod integrations;
+pub mod inventory;
 pub mod isolated;
 pub mod known;
 pub mod langpkg;
