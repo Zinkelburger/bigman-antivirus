@@ -46,8 +46,24 @@ fn main() {
     }
 }
 
+/// Keeps what this process holds close to what it uses. glibc gives busy threads
+/// heaps of their own and keeps what they free: with a thread for each source and
+/// request that came to 380 MB held for nothing. Two heaps are plenty here, and
+/// once a minute what is free goes back to the system.
+#[cfg(target_env = "gnu")]
+fn give_memory_back() {
+    unsafe { libc::mallopt(libc::M_ARENA_MAX, 2) };
+    std::thread::spawn(|| loop {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+        unsafe { libc::malloc_trim(0) };
+    });
+}
+#[cfg(not(target_env = "gnu"))]
+fn give_memory_back() {}
+
 fn run() -> Result<()> {
     let args = Args::parse();
+    give_memory_back();
     let store = Store::open(args.state)?;
     // One bigmand per data folder, whatever socket each was given: two would
     // collect into one store and send every export record twice. Held until

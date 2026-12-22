@@ -146,7 +146,7 @@ fn page(b: &Brief) -> String {
     ));
     let now = &b.now_on_this_server;
     if b.first_run {
-        out.push_str("First run: what is here now was recorded as the starting point, and later briefs report what differs from it.\n");
+        out.push_str("First run: there is no earlier brief to compare with. The first one that is recorded is the starting point, and later briefs report what differs from it.\n");
     } else {
         out.push_str(&format!(
             "Compared with the starting point of {}. Previous brief: {}.\n",

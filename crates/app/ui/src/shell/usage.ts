@@ -68,8 +68,11 @@ export function useUsage(): void {
         show();
       }
     };
-    note("open", "window");
-    show();
+    // Started at login, Bigman waits in the tray: nobody is looking until it shows.
+    if (document.visibilityState !== "hidden") {
+      note("open", "window");
+      show();
+    }
     const stopWatching = useShell.subscribe(show);
     const timer = setInterval(send, SEND_MS);
     document.addEventListener("click", onClick, true);

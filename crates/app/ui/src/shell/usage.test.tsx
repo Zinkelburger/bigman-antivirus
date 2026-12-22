@@ -42,6 +42,18 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe("Usage log", () => {
+  it("waits for the window to show when Bigman starts in the tray", async () => {
+    const state = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    const { sent, close } = await renderLogged(true);
+    state.mockReturnValue("visible");
+    document.dispatchEvent(new Event("visibilitychange"));
+    const before = [...sent];
+    close();
+    state.mockRestore();
+    expect(before).toEqual([]);
+    expect(sent.map((e) => `${e.kind} ${e.name}`)).toEqual(["open window", "view overview"]);
+  });
+
   it("records views and presses by Bigman's own names, never what a finding is about", async () => {
     const { user, sent, close } = await renderLogged(true);
     await user.click(screen.getByRole("button", { name: /invoice-copy\.zip/ }));
