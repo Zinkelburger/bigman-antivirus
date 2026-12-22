@@ -1019,7 +1019,15 @@ fn logins(m: &Machine, state: Option<&State>, f: &mut Facts) {
         );
     }
     let from = State::logins_from(state, f.now);
-    let (since, until) = (format!("--since=@{from}"), format!("--until=@{}", f.now));
+    // The second it is now belongs to this run: the login that started it over
+    // SSH is often in it, and after a first run would come up as a new one.
+    // Waiting for its end means no later login falls between two runs.
+    let to = f.now + 1;
+    let end = std::time::UNIX_EPOCH + Duration::from_secs(to);
+    if let Ok(left) = end.duration_since(std::time::SystemTime::now()) {
+        std::thread::sleep(left.min(Duration::from_secs(1)));
+    }
+    let (since, until) = (format!("--since=@{from}"), format!("--until=@{to}"));
     // Two reads, so a flood of failures cannot push an accepted login out of
     // the bounded output. Only what sshd logged as root counts: any account
     // can write to the journal, and name its program sshd.
@@ -1067,7 +1075,7 @@ fn logins(m: &Machine, state: Option<&State>, f: &mut Facts) {
             let (accepted, failed) = parse_sshd(&format!("{}\n{}", a.stdout, b.stdout));
             f.logins = Some(Logins {
                 from,
-                to: f.now,
+                to,
                 accepted,
                 failed,
                 at_least: b.truncated,
