@@ -732,3 +732,130 @@ fn a_record_that_cannot_be_read_is_not_a_first_run() {
     assert!(State::load(&store).unwrap().is_none());
     assert!(store.root.join("brief.json.unreadable").exists());
 }
+
+fn cloudflared(routes: &[(&str, &str)]) -> Outside {
+    Outside {
+        tool: "cloudflared".into(),
+        pid: 700,
+        program: Some("/usr/bin/cloudflared".into()),
+        routes: routes
+            .iter()
+            .map(|(address, target)| exposure::Route {
+                address: address.to_string(),
+                target: target.to_string(),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
+
+const API: (&str, &str) = ("api.example.com", "http://localhost:8000");
+
+#[test]
+fn a_port_behind_a_tunnel_is_shown_as_published() {
+    let mut facts = server(START);
+    facts.outside = vec![cloudflared(&[API])];
+    let (brief, state) = assess(None, &facts);
+    assert!(brief.findings.is_empty(), "{:?}", brief.findings);
+    let now = &brief.now_on_this_server;
+    assert_eq!(now.local_ports_published_by_a_tunnel, 1);
+    assert_eq!(now.published[0].untrusted["held_by"], "python");
+    let text = render::text(&brief);
+    assert!(text.contains("of which a tunnel publishes 1"), "{text}");
+    assert!(
+        text.contains("Published by cloudflared, open to the internet: \"api.example.com\" goes to \"http://localhost:8000\", held by \"python\""),
+        "{text}"
+    );
+
+    // Another address, and the same address leading elsewhere, are findings.
+    let mut later = server(START + HOUR);
+    later.outside = vec![cloudflared(&[
+        API,
+        ("db.example.com", "tcp://localhost:22"),
+    ])];
+    let (brief, _) = assess(Some(&state), &later);
+    assert_eq!(rules(&brief), ["server.published"]);
+    assert_eq!(brief.findings[0].severity, Severity::High);
+    assert!(!brief.findings[0].summary.contains("example.com"));
+    assert!(alert::message(&brief).is_some());
+    later.outside = vec![cloudflared(&[(API.0, "http://localhost:9999")])];
+    let (brief, _) = assess(Some(&state), &later);
+    assert!(
+        brief.findings[0].summary.contains("leads somewhere else"),
+        "{:?}",
+        brief.findings
+    );
+}
+
+#[test]
+fn a_tunnel_that_restarts_or_cannot_be_read_is_not_news() {
+    let mut facts = server(START);
+    facts.outside = vec![cloudflared(&[API])];
+    let (_, state) = assess(None, &facts);
+    // It is down for one brief, and back at the next.
+    let (brief, state) = assess(Some(&state), &server(START + HOUR));
+    assert!(brief.findings.is_empty());
+    facts.now = START + 2 * HOUR;
+    let (brief, state) = assess(Some(&state), &facts);
+    assert!(brief.findings.is_empty(), "{:?}", brief.findings);
+    // It runs and does not answer: what it published is not called gone.
+    facts.now = START + 3 * HOUR;
+    facts.outside[0].routes.clear();
+    facts.outside[0].unread = Some("no answer".into());
+    facts.unread.insert("tunnel:cloudflared:".into());
+    let (brief, _) = assess(Some(&state), &facts);
+    assert!(
+        !brief
+            .changes
+            .iter()
+            .any(|c| c.new && c.what.contains("no longer")),
+        "{:?}",
+        brief.changes
+    );
+    assert!(
+        render::text(&brief).contains("cloudflared runs, and what it publishes could not be read")
+    );
+}
+
+#[test]
+fn a_record_from_before_tunnels_were_looked_at_calls_none_new() {
+    let mut old = serde_json::to_value(started()).unwrap();
+    old.as_object_mut().unwrap().remove("covers");
+    let old: State = serde_json::from_value(old).unwrap();
+    let mut facts = server(START + HOUR);
+    facts.outside = vec![cloudflared(&[API])];
+    let (brief, state) = assess(Some(&old), &facts);
+    assert!(brief.findings.is_empty(), "{:?}", brief.findings);
+    assert!(brief
+        .changes
+        .iter()
+        .any(|c| c.what.contains("from this brief on")));
+    facts.now += HOUR;
+    facts.outside = vec![cloudflared(&[
+        API,
+        ("new.example.com", "http://localhost:1"),
+    ])];
+    assert_eq!(rules(&assess(Some(&state), &facts).0), ["server.published"]);
+}
+
+#[test]
+fn many_published_addresses_do_not_push_findings_off_the_page() {
+    let long = "x".repeat(150);
+    let names: Vec<String> = (0..60).map(|i| format!("{i}-{long}.example.com")).collect();
+    let routes: Vec<(&str, &str)> = names
+        .iter()
+        .map(|n| (n.as_str(), "http://localhost:8000"))
+        .collect();
+    let (brief, _) = after(|f| {
+        f.outside = vec![cloudflared(&routes)];
+        f.keys.push(key(2, "x"));
+    });
+    for text in [render::text(&brief), render::json(&brief)] {
+        assert!(text.len() <= render::MAX);
+        assert!(
+            text.contains("A new SSH key can log in to this server"),
+            "{text}"
+        );
+    }
+}

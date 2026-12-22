@@ -49,6 +49,25 @@ export function seedRunning(scenario: string): RunningItem[] {
       ],
     }),
     row({
+      section: "outside",
+      key: "remote.tunnel:cloudflared:1000:demo.example.com",
+      rule: "remote.tunnel",
+      severity: "review",
+      title: "cloudflared publishes http://localhost:3000 as demo.example.com",
+      evidence:
+        "Address: demo.example.com\nGoes to: http://localhost:3000\nAnyone on the internet can reach it, unless Cloudflare asks for a login first, which cannot be seen from here.\nProgram: /usr/bin/cloudflared\nRun by: you",
+      action: "If you did not start it, stop the program, then look for what restarts it (systemctl --user list-units, crontab -l, autostart). If you did, check that what it leads to asks for a login, and stop the tunnel when you no longer need it.",
+      facts: [
+        { label: "Goes to", value: "http://localhost:3000", pinned: true },
+        { label: "Address", value: "demo.example.com", pinned: true },
+        { label: "Open to", value: "the internet", pinned: true },
+        { label: "Program", value: "/usr/bin/cloudflared", pinned: true },
+        { label: "Process ID", value: "30114", pinned: false },
+      ],
+      standing: "known",
+      known_at: NOW - 3 * 86_400,
+    }),
+    row({
       section: "network",
       key: "net.packet-socket:A program run by the administrator",
       rule: "net.packet-socket",

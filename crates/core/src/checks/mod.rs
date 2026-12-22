@@ -9,6 +9,7 @@ pub mod denials;
 pub mod desktop;
 pub mod disposable;
 pub mod doctor;
+pub mod exposure;
 pub mod gitremote;
 pub mod hardening;
 pub mod heartbeat;

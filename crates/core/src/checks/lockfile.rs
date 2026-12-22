@@ -293,7 +293,7 @@ fn pnpm(text: &str) -> Vec<Locked> {
 
 /// A YAML line without its comment: from a `#` that starts the line or
 /// follows a space, outside quotes.
-fn yaml_uncommented(line: &str) -> &str {
+pub(super) fn yaml_uncommented(line: &str) -> &str {
     let mut quote = None;
     let mut prev = ' ';
     for (i, c) in line.char_indices() {

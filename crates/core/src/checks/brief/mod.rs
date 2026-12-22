@@ -20,6 +20,7 @@ pub mod text;
 
 use crate::{
     checks::{
+        exposure::{self, Outside},
         network,
         running::{preload_entries, temp_path},
         ssh,
@@ -40,6 +41,10 @@ use text::{machine, mask, program_name, utc};
 pub const SCHEMA: &str = "bigman.brief/1";
 const STATE_FILE: &str = "brief.json";
 const STATE_FORMAT: u32 = 1;
+/// 1: tunnels, remote-control programs and private networks.
+const COVERS: u32 = 1;
+/// The item IDs that came with 1.
+const OUTSIDE: [&str; 4] = ["tunnel:", "tunnel-program:", "remote:", "network:"];
 const DAY: u64 = 86_400;
 /// How long a change stays on the page, and login counts are kept.
 pub const CHANGES_SHOWN: u64 = 7 * DAY;
@@ -67,6 +72,8 @@ pub const ALERTS: &[&str] = &[
     "server.startup",
     "server.listener-new",
     "server.container-access",
+    "server.published",
+    "remote.control",
     "server.program-temporary",
     "process.exe-deleted",
     "process.exe-memfd",
@@ -259,6 +266,8 @@ pub struct Facts {
     /// The content of /etc/ld.so.preload.
     pub preload: String,
     pub processes: Vec<Process>,
+    /// Tunnels, remote-control programs and private networks.
+    pub outside: Vec<Outside>,
     pub containers: Vec<Container>,
     pub logins: Option<Logins>,
     pub updates: Option<Updates>,
@@ -348,6 +357,9 @@ struct Tally {
 #[serde(default)]
 pub struct State {
     format: u32,
+    /// What a run with this record compares: raised when a check is added, so
+    /// what was there before the check existed is not called new.
+    covers: u32,
     started: u64,
     updated: u64,
     /// Makes the hashes of login addresses useless elsewhere.
@@ -466,13 +478,133 @@ fn gone_text(id: &str) -> &'static str {
         "startup" => "A startup file was removed",
         "local" => "A program in /usr/local was removed",
         "login-file" => "A file with sudo, PAM or SSH server settings was removed",
+        "tunnel" => "A tunnel no longer publishes an address",
+        "tunnel-program" => "A tunnel program does not run any more, or says now what it publishes",
+        "remote" => "A remote-control program does not run any more",
+        "network" => "The server left a private network",
         "preload" => "/etc/ld.so.preload no longer names a library",
         "image" => "No container from an image is running any more",
         _ => "Something was removed",
     }
 }
 
+/// Which tool publishes a port that only this server can reach.
+fn published(facts: &Facts) -> BTreeMap<u16, &'static str> {
+    facts
+        .outside
+        .iter()
+        .flat_map(|o| o.routes.iter().map(move |r| (o, r)))
+        .filter(|(_, r)| !r.private)
+        .filter_map(|(o, r)| Some((r.local_port()?, o.label())))
+        .collect()
+}
+
+/// The program that holds a route's port on this server.
+fn holder(facts: &Facts, route: &exposure::Route) -> String {
+    let port = route.local_port();
+    facts
+        .listeners
+        .iter()
+        .find(|l| l.protocol == "tcp" && Some(l.port) == port)
+        .and_then(|l| l.program.as_deref())
+        .map_or(String::new(), program_name)
+}
+
+fn outside(facts: &Facts, out: &mut Vec<Observed>) {
+    for o in &facts.outside {
+        let label = o.label();
+        let runs = format!(
+            "{label}{}, process ID {}, run by uid {}",
+            if o.container { " in a container" } else { "" },
+            o.pid,
+            o.uid
+        );
+        let program = o.program.as_deref().unwrap_or_default();
+        for r in &o.routes {
+            let mut evidence = format!("{runs}. {}", r.who(&o.tool));
+            if let Some(why) = r.control() {
+                evidence.push_str(&format!(" It counts for more because {why}."));
+            }
+            out.push(Observed {
+                id: format!("tunnel:{}:{}", o.tool, r.id()),
+                value: r.target.clone(),
+                // Sharing within the private network is an ordinary change.
+                rule: (r.severity() > Severity::Info).then(|| "server.published".into()),
+                severity: Some(r.severity()),
+                new: if r.private {
+                    format!("{label} shares something with the private network it did not before")
+                } else {
+                    format!("{label} publishes something it did not before")
+                },
+                changed: format!("An address {label} publishes leads somewhere else now"),
+                evidence,
+                untrusted: untrusted([
+                    ("address", &r.address),
+                    ("goes_to", &r.target),
+                    ("held_by", &holder(facts, r)),
+                ]),
+                action: remedy("server.published"),
+                ..Default::default()
+            });
+        }
+        let mut program_row =
+            |id: String, rule: Option<&str>, new: String, evidence: String, why: &str| {
+                if out.iter().any(|o: &Observed| o.id == id) {
+                    return;
+                }
+                out.push(Observed {
+                    id,
+                    value: "running".into(),
+                    rule: rule.map(String::from),
+                    severity: Some(Severity::Review),
+                    new,
+                    evidence,
+                    untrusted: untrusted([("program", program), ("not_readable", why)]),
+                    action: rule.map(remedy).unwrap_or_default(),
+                    ..Default::default()
+                });
+            };
+        if o.ssh {
+            program_row(
+                "remote:tailscale-ssh".into(),
+                Some("remote.control"),
+                "Tailscale's SSH server was turned on".into(),
+                format!("{runs}. Members of the private network can log in through it without an SSH key, as far as that network's rules allow"),
+                "",
+            );
+        }
+        match exposure::by_id(&o.tool).map_or(exposure::Kind::Tunnel, |t| t.kind) {
+            exposure::Kind::Tunnel => {
+                if let Some(why) = &o.unread {
+                    program_row(
+                        format!("tunnel-program:{}", o.tool),
+                        Some("server.published"),
+                        format!("{label} runs a tunnel that was not there before, and what it publishes could not be read"),
+                        runs,
+                        why,
+                    );
+                }
+            }
+            exposure::Kind::Control => program_row(
+                format!("remote:{}", o.tool),
+                Some("remote.control"),
+                format!("{label} can let someone use this server from elsewhere"),
+                format!("{runs}. It connects out to a relay, so no port is open here"),
+                "",
+            ),
+            exposure::Kind::Network => program_row(
+                format!("network:{}", o.tool),
+                None,
+                format!("{label} connected this server to a private network"),
+                runs,
+                "",
+            ),
+        }
+    }
+}
+
 fn listeners(facts: &Facts, state: &State, out: &mut Vec<Observed>) {
+    let published = published(facts);
     let mut seen = BTreeSet::new();
     for l in &facts.listeners {
         let Ok(ip) = l.address.parse::<IpAddr>() else {
@@ -483,8 +615,10 @@ fn listeners(facts: &Facts, state: &State, out: &mut Vec<Observed>) {
         if l.protocol == "udp" && l.ephemeral {
             continue;
         }
+        let by_tunnel = published.get(&l.port).filter(|_| l.protocol == "tcp");
+        let through = by_tunnel.map(|t| format!("this server only, and published by {t}"));
         let (reach, words) = if ip.is_loopback() {
-            ("local", "this server only")
+            ("local", through.as_deref().unwrap_or("this server only"))
         } else if ip.is_unspecified() {
             ("any", "every network address")
         } else {
@@ -1261,6 +1395,7 @@ fn observe(facts: &Facts, state: &State) -> Vec<Observed> {
     files(facts, state, &mut out);
     processes(facts, &mut out);
     listeners(facts, state, &mut out);
+    outside(facts, &mut out);
     containers(facts, &mut out);
     updates(facts, state, &mut out);
     let read: BTreeSet<String> = out.iter().map(|o| o.id.clone()).collect();
@@ -1353,11 +1488,30 @@ pub struct Counts {
     pub info: usize,
 }
 
+/// Something a tunnel makes reachable, there now whether or not it is new.
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+pub struct Published {
+    /// Bigman's own name for the program.
+    pub by: &'static str,
+    /// "address" and "goes_to"; "held_by" is the program at that port.
+    pub untrusted: Untrusted,
+    /// "the internet", "the private network", or another of `Route::open_to`.
+    pub open_to: &'static str,
+}
+
 /// What is there now, in numbers.
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
 pub struct Inventory {
     pub ports_open_to_the_network: usize,
     pub ports_for_this_server_only: usize,
+    /// How many of the ports for this server only a tunnel publishes anyway.
+    pub local_ports_published_by_a_tunnel: usize,
+    pub published: Vec<Published>,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub published_left_out: usize,
+    /// Tunnels whose addresses could not be read.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tunnels_not_readable: Vec<&'static str>,
     pub accounts_that_can_log_in: usize,
     pub ssh_keys_that_can_log_in: usize,
     pub containers: usize,
@@ -1520,12 +1674,25 @@ pub fn assess(before: Option<&State>, facts: &Facts) -> (Brief, State) {
     let now = facts.now;
     let mut state = before.cloned().unwrap_or_else(|| State {
         format: STATE_FORMAT,
+        covers: COVERS,
         started: now,
         salt: uuid::Uuid::new_v4().simple().to_string(),
         never_read: facts.unread.clone(),
         ..Default::default()
     });
     let previous = (!first).then_some(state.updated);
+    if state.covers < 1 {
+        // Tunnels that were there before Bigman looked for them are not new.
+        state.never_read.extend(OUTSIDE.map(String::from));
+        if !facts.outside.is_empty() {
+            state.log.push(Logged {
+                at: now,
+                what: "Bigman looks at tunnels and remote-control programs from this brief on; the ones there now are part of the starting point".into(),
+                ..Default::default()
+            });
+        }
+        state.covers = COVERS;
+    }
     let observed = observe(facts, &state);
     let mut findings = vec![];
     let mut last = BTreeMap::new();
@@ -1609,9 +1776,13 @@ pub fn assess(before: Option<&State>, facts: &Facts) -> (Brief, State) {
             last.insert(id, was);
             continue;
         }
-        // Ports and images come and go with deploys. A key, an account or a
+        // Ports, images and tunnels come and go with deploys. A key, an account or a
         // startup file that comes back is news again.
-        if !id.starts_with("port:") && !id.starts_with("image:") {
+        if !["port:", "image:"]
+            .iter()
+            .chain(&OUTSIDE)
+            .any(|p| id.starts_with(p))
+        {
             state.known.remove(&id);
         }
         state.log.push(Logged {
@@ -1686,6 +1857,33 @@ fn brief(
             .count(),
         ..Default::default()
     };
+    let published = published(facts);
+    inventory.local_ports_published_by_a_tunnel = state
+        .last
+        .keys()
+        .filter_map(|id| id.strip_prefix("port:tcp:local:")?.parse().ok())
+        .filter(|port: &u16| published.contains_key(port))
+        .count();
+    for o in &facts.outside {
+        if o.unread.is_some() {
+            inventory.tunnels_not_readable.push(o.label());
+        }
+        inventory
+            .published
+            .extend(o.routes.iter().map(|r| Published {
+                by: o.label(),
+                untrusted: untrusted([
+                    ("address", &r.address),
+                    ("goes_to", &r.target),
+                    ("held_by", &holder(facts, r)),
+                ]),
+                open_to: r.open_to(&o.tool),
+            }));
+    }
+    // What the internet reaches first, if the list has to be cut.
+    inventory
+        .published
+        .sort_by_key(|p| p.open_to != "the internet");
     for id in state.last.keys().filter(|id| id.starts_with("port:")) {
         if id.contains(":local:") {
             inventory.ports_for_this_server_only += 1;

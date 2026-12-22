@@ -1,0 +1,12 @@
+{
+  "uid": 1000,
+  "home": "/home/user",
+  "outside": [
+    {
+      "tool": "editor-tunnel",
+      "pid": 4243,
+      "uid": 1000,
+      "program": "/usr/share/code/bin/code-tunnel"
+    }
+  ]
+}

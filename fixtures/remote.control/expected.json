@@ -1,0 +1,8 @@
+{
+  "driver": "running",
+  "fires": [
+    "remote.control"
+  ],
+  "about": "A code editor's remote tunnel runs.",
+  "input": "input.json"
+}

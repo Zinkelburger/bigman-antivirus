@@ -229,6 +229,31 @@ fn shell_on_network() {
     check("shell-on-network", &seen);
 }
 
+/// A tool that lets someone in, as the running-system check reads one.
+fn outside(facts: serde_json::Value) -> bigman_core::checks::exposure::Outside {
+    serde_json::from_value(facts).unwrap()
+}
+
+#[test]
+fn tunnel_publishes() {
+    let seen = running(|s| {
+        s.outside.push(outside(json!({
+            "tool": "cloudflared", "pid": 4242, "uid": 1000, "program": "/home/sam/.cache/cloudflared",
+            "routes": [{"address": "blue-sky.trycloudflare.com", "target": "http://localhost:3000", "random": true}]
+        })))
+    });
+    check("tunnel-publishes", &seen);
+}
+
+#[test]
+fn remote_control() {
+    let seen = running(|s| {
+        s.outside
+            .push(outside(json!({"tool": "anydesk", "pid": 4243, "uid": 0})))
+    });
+    check("remote-control", &seen);
+}
+
 #[test]
 fn preload_library() {
     let seen = running(|s| {

@@ -285,7 +285,7 @@ describe("Protect Running system", () => {
     expect(screen.getByText(/asks your system three questions in two different ways/)).toBeInTheDocument();
     expect(screen.getByText(/^Checked .* ago\. Bigman checks every ten minutes\.$/)).toBeInTheDocument();
     await user.click(await screen.findByRole("button", { name: "Check now" }));
-    const heading = await screen.findByRole("heading", { name: "4 rated Review or High, not recognised yet · 2 listed for information · 1 you recognise" });
+    const heading = await screen.findByRole("heading", { name: "4 rated Review or High, not recognised yet · 2 listed for information · 2 you recognise" });
     expect(heading).toHaveFocus();
     const grid = screen.getByRole("grid", { name: "Running system" });
     const rows = within(grid).getAllByRole("row").slice(1);
@@ -314,7 +314,7 @@ describe("Protect Running system", () => {
     await user.click(within(dialog).getByRole("button", { name: "Close dialog" }));
     // The panel follows the decision without losing its place, and focus stays in it.
     const taken = await within(panel).findByRole("button", { name: "Take back…" });
-    expect(await screen.findByRole("heading", { name: "3 rated Review or High, not recognised yet · 2 listed for information · 2 you recognise" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "3 rated Review or High, not recognised yet · 2 listed for information · 3 you recognise" })).toBeInTheDocument();
     expect(taken).toHaveFocus();
   });
 
@@ -332,9 +332,9 @@ describe("Protect Running system", () => {
     useShell.setState({ protectView: "running" });
     const { user } = renderWithDaemon(<ProtectPage />, "calm");
     await user.click(await screen.findByRole("button", { name: "Check now" }));
-    expect(await screen.findByRole("heading", { name: "2 listed for information · 1 you recognise" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "2 listed for information · 2 you recognise" })).toBeInTheDocument();
     expect(screen.getByText(/^No findings from these checks\. Ran at/)).toBeInTheDocument();
-    expect(within(screen.getByRole("grid", { name: "Running system" })).getAllByRole("row")).toHaveLength(4);
+    expect(within(screen.getByRole("grid", { name: "Running system" })).getAllByRole("row")).toHaveLength(5);
   });
 
   it("leads with Incomplete when part of the system could not be read", async () => {

@@ -185,6 +185,10 @@ Every finding the desktop app, the `bigman` command and `bigmand` show comes fro
 | `net.raw-socket` | Info | A program sends and receives raw IP packets | MW-17, NE-13 |
 | `watch.credentials` | Review | A program is told when your credential files change | CR-22, CR-18, CR-03 |
 | `watch.own-program` | Review | A program watches its own file | MW-06, MW-02 |
+| `remote.tunnel` | Review | A tunnel makes something on this computer reachable from outside | NE-20, NE-14 |
+| `remote.control` | Review | A program can let someone use this computer from elsewhere | NE-20 |
+| `remote.private-network` | Info | This computer is part of a private network | NE-20, NE-19 |
+| `server.published` | Review | A tunnel publishes something it did not before | NE-20, NE-14 |
 | `server.key-added` | High | A new SSH key can log in to this server | NE-05, HI-10 |
 | `server.account-added` | Review | An account can log in that could not before | HI-12 |
 | `server.login-settings` | High | Sudo, PAM or SSH server settings changed | HI-08, HI-10, HI-14, NE-02 |
@@ -1633,6 +1637,38 @@ What you can do: If you do not recognise the program, read where it is and what 
 A program holds an inotify watch on the file it runs from, so the kernel tells it when that file is deleted or replaced. Programs that put themselves back after being removed do this; some self-updaters do too.
 
 What you can do: If you tried to remove this program and it came back, stop it first, then delete the file and its startup entry.
+
+## `remote.tunnel`
+
+**A tunnel makes something on this computer reachable from outside** (Review)
+
+A tunnel program (cloudflared, ngrok, frp, Tailscale Funnel and others) connects outwards and publishes a local port, or a folder, on an address elsewhere. No port is open here, so a program that listens on this computer only can still be on the internet. It is High when it leads to the SSH server or the container engine, and Info when only your own private network can reach it. Developers use tunnels on purpose; programs are recognised by name, so a renamed one is missed.
+
+What you can do: If you did not start it, stop the program, then look for what restarts it (systemctl --user list-units, crontab -l, autostart). If you did, check that what it leads to asks for a login, and stop the tunnel when you no longer need it.
+
+## `remote.control`
+
+**A program can let someone use this computer from elsewhere** (Review)
+
+A remote-control program runs: a code editor's remote tunnel, tmate, RustDesk, AnyDesk, TeamViewer, Tailscale's SSH server or another one Bigman knows by name. It gives a terminal, an editor or the screen to whoever its account or its link lets in, without an open port. Support staff and developers use these; so do people who talk someone into installing one.
+
+What you can do: If you do not use it, stop and uninstall it. If you do, check in the program who may connect, and turn off access without your confirmation.
+
+## `remote.private-network`
+
+**This computer is part of a private network** (Info)
+
+Tailscale, ZeroTier, NetBird or Nebula connects this computer to others over the internet as if they shared a local network. Members can reach what listens on every address here, as far as that network's own rules allow.
+
+What you can do: Nothing to do if it is yours. Otherwise find out who runs the network, and remove the program.
+
+## `server.published`
+
+**A tunnel publishes something it did not before** (Review)
+
+A tunnel program on the server publishes a local port on an address, or sends an address somewhere else than at the starting point; or a tunnel program runs that did not, and what it publishes could not be read. The port itself is listed as reachable on this server only. It is High when it leads to the SSH server or the container engine. For cloudflared, routes set in Cloudflare's dashboard are read from the program itself where its status address answers.
+
+What you can do: Check that someone meant to publish it and that what it leads to asks for a login. Otherwise remove the route in the tunnel's settings or the provider's dashboard.
 
 ## `server.key-added`
 

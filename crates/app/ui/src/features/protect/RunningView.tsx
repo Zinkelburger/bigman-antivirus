@@ -1,6 +1,6 @@
 // Protect > Running system: processes, kernel modules and sockets looked at two
 // ways, with where the answers differ, and what ordinary tools do not list
-// (programs running from memory, packet access, BPF programs, watchers of
+// (tunnels and what they publish, programs running from memory, packet access, BPF programs, watchers of
 // credential folders). A row you say you recognise stops counting until one of
 // its pinned details changes. Rows where two views disagree are not offered that.
 import type { ColumnDef } from "@tanstack/react-table";
@@ -37,6 +37,7 @@ export const RUNNING = "Running system";
 
 const SECTION: Record<RunningItem["section"], string> = {
   disagreements: "Two views disagree",
+  outside: "Reachable from outside",
   programs: "Programs",
   kernel: "Kernel",
   network: "Packet access",
@@ -123,7 +124,7 @@ function useLatest(check: ReturnType<typeof useCheck>): Report | undefined {
 }
 
 /** Values that are paths, commands, identifiers or lists of names read as machine text. */
-const MACHINE = new Set(["File", "Command line", "Process ID", "Process IDs", "Names", "Library", "Libraries", "Local", "Remote", "Memory file", "Bus name"]);
+const MACHINE = new Set(["File", "Address", "Goes to", "Command line", "Process ID", "Process IDs", "Names", "Library", "Libraries", "Local", "Remote", "Memory file", "Bus name"]);
 const LONG_VALUE = 200;
 
 function Facts({ id, heading, facts }: { id: string; heading: string; facts: RunningItem["facts"] }) {
@@ -194,7 +195,7 @@ function RunningDetail({ itemKey }: { itemKey: string }) {
   if (!item) return <p className="m-0 text-ink-muted">It was not there at the last check.</p>;
   const after = () => recheck.mutate({ type: "running" });
   const markable = item.section !== "disagreements";
-  const pid = item.section === "programs" ? processOf(item) : null;
+  const pid = item.section === "programs" || item.section === "outside" ? processOf(item) : null;
   return (
     <div className="flex min-h-full flex-col gap-5">
       <section aria-label="Recognised" className="flex flex-col gap-2">
@@ -275,6 +276,7 @@ function Coverage({ id }: { id: string }) {
 const HOW = [
   "Bigman asks your system three questions in two different ways: which programs are running, which kernel modules are loaded, and which network connections are open. Anything that is in one answer and not the other is listed.",
   "It also lists what ordinary tools leave out: programs running with no file on disk, programs reading network traffic directly, small programs loaded into the kernel (BPF), and programs watching the folders that hold your keys.",
+  "Under Reachable from outside it lists tunnels and remote-control programs. They connect outwards, so a program that listens on this computer only can still be on the internet.",
   "When you recognise a row, say so. It stays listed and stops counting until its details change. Rows where two views disagree are not offered that: nothing ordinary causes them.",
   "A short list is not proof that nothing is hidden. Something that hides from every view at once hides from this check too.",
 ];

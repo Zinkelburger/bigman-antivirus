@@ -1,0 +1,8 @@
+{
+  "driver": "running",
+  "fires": [
+    "remote.private-network"
+  ],
+  "about": "Tailscale runs and shares nothing.",
+  "input": "input.json"
+}

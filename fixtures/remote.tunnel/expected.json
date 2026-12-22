@@ -1,0 +1,8 @@
+{
+  "driver": "running",
+  "fires": [
+    "remote.tunnel"
+  ],
+  "about": "A cloudflared quick tunnel publishes a development server (the NE-20 test case).",
+  "input": "input.json"
+}

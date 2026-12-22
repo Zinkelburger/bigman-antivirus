@@ -3,4 +3,4 @@
 /**
  * Which part of the running system a row is about.
  */
-export type Section = "disagreements" | "programs" | "kernel" | "network" | "watches";
+export type Section = "disagreements" | "outside" | "programs" | "kernel" | "network" | "watches";

@@ -1,12 +1,14 @@
 //! Reads a server for `assess`: files under /etc and /proc, and at most a few
-//! commands, each through the bounded runner with a time limit. No network
-//! connection, no walk of the disk, no program's command line or environment.
+//! commands, each through the bounded runner with a time limit. No connection
+//! to another computer, no walk of the disk, no program's environment. The
+//! command line is read only of programs named like a tunnel or remote-control
+//! tool, to find what they publish, and none of it is kept or printed.
 use super::{
     Accepted, Account, Container, Facts, Group, Key, Listener, Logins, Process, State, Updates,
     Watched,
 };
 use crate::{
-    checks::{hardening::gather::parse_accepted, running::temp_path, ssh},
+    checks::{exposure, hardening::gather::parse_accepted, running::temp_path, ssh},
     model::{now, SkipReason, Skipped},
     platform::{
         linux::{journal_readable, parse_proc_net},
@@ -653,6 +655,7 @@ fn processes(m: &Machine, f: &mut Facts) -> Running {
     pids.sort_by_key(|p| (*p == 1, *p));
     let own_namespace = fs::read_link(m.at("/proc/self/ns/pid")).ok();
     let mut unreadable = 0;
+    let mut tools = vec![];
     let mut unowned: BTreeSet<u64> = listening.keys().copied().collect();
     for pid in pids {
         if m.stop.load(std::sync::atomic::Ordering::Relaxed) {
@@ -689,6 +692,9 @@ fn processes(m: &Machine, f: &mut Facts) -> Running {
         if pid == std::process::id() {
             continue; // This program, wherever it was put.
         }
+        if exposure::named_like_one(&name, Some(&exe)) {
+            tools.push(exposure::gather::program(&m.root, pid, &name, Some(&exe)));
+        }
         let deleted = exe.strip_suffix(" (deleted)");
         let path = deleted.unwrap_or(&exe);
         if deleted.is_some() || path.starts_with("/memfd:") || temp_path(path) {
@@ -709,6 +715,16 @@ fn processes(m: &Machine, f: &mut Facts) -> Running {
                 exe,
             });
         }
+    }
+    f.outside = exposure::gather::gather(&m.root, &tools, &|program, args| {
+        m.run(program, args, 5)
+            .ok()
+            .filter(runner::Output::ok)
+            .map(|o| o.stdout)
+    });
+    for o in f.outside.iter().filter(|o| o.unread.is_some()) {
+        // What it published at the last run is not gone.
+        f.unread.insert(format!("tunnel:{}:", o.tool));
     }
     if unreadable > 0 {
         gap(

@@ -1,0 +1,68 @@
+{
+  "start": {
+    "now": 1797868800,
+    "listeners": [
+      {
+        "protocol": "tcp",
+        "address": "127.0.0.1",
+        "port": 8000,
+        "program": "/usr/bin/python3.12"
+      },
+      {
+        "protocol": "tcp",
+        "address": "127.0.0.1",
+        "port": 9000,
+        "program": "/usr/bin/python3.12"
+      }
+    ],
+    "outside": [
+      {
+        "tool": "cloudflared",
+        "pid": 700,
+        "uid": 0,
+        "program": "/usr/bin/cloudflared",
+        "routes": [
+          {
+            "address": "api.example.com",
+            "target": "http://localhost:8000"
+          }
+        ]
+      }
+    ]
+  },
+  "now": {
+    "now": 1797872400,
+    "listeners": [
+      {
+        "protocol": "tcp",
+        "address": "127.0.0.1",
+        "port": 8000,
+        "program": "/usr/bin/python3.12"
+      },
+      {
+        "protocol": "tcp",
+        "address": "127.0.0.1",
+        "port": 9000,
+        "program": "/usr/bin/python3.12"
+      }
+    ],
+    "outside": [
+      {
+        "tool": "cloudflared",
+        "pid": 700,
+        "uid": 0,
+        "program": "/usr/bin/cloudflared",
+        "routes": [
+          {
+            "address": "api.example.com",
+            "target": "http://localhost:8000"
+          },
+          {
+            "address": "admin.example.com",
+            "target": "http://localhost:9000"
+          }
+        ]
+      }
+    ]
+  }
+}

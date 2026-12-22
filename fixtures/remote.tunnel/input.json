@@ -1,0 +1,19 @@
+{
+  "uid": 1000,
+  "home": "/home/user",
+  "outside": [
+    {
+      "tool": "cloudflared",
+      "pid": 4242,
+      "uid": 1000,
+      "program": "/home/user/bin/cloudflared",
+      "routes": [
+        {
+          "address": "blue-sky-example.trycloudflare.com",
+          "target": "http://localhost:3000",
+          "random": true
+        }
+      ]
+    }
+  ]
+}

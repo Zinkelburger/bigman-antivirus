@@ -3,7 +3,7 @@
 //! what was left out is always counted.
 use super::{
     text::{clip, utc_short},
-    Brief, BriefFinding, LoginCount, Untrusted,
+    Brief, BriefFinding, Inventory, LoginCount, Untrusted,
 };
 use crate::model::Severity;
 
@@ -13,6 +13,7 @@ pub const MAX: usize = 8 * 1024;
 const FINDINGS: usize = 20;
 const CHANGES: usize = 20;
 const NOT_CHECKED: usize = 10;
+const PUBLISHED: usize = 12;
 
 pub fn json(brief: &Brief) -> String {
     fit(brief, |b| {
@@ -40,6 +41,10 @@ fn fit(brief: &Brief, render: impl Fn(&Brief) -> String) -> String {
     while b.changes.len() > CHANGES {
         drop_last(&mut b.changes, &mut b.changes_left_out);
     }
+    while b.now_on_this_server.published.len() > PUBLISHED {
+        let now = &mut b.now_on_this_server;
+        drop_last(&mut now.published, &mut now.published_left_out);
+    }
     while b.not_checked.len() > NOT_CHECKED {
         drop_last(&mut b.not_checked, &mut b.not_checked_left_out);
     }
@@ -50,6 +55,9 @@ fn fit(brief: &Brief, render: impl Fn(&Brief) -> String) -> String {
         }
         if b.changes.len() > 5 {
             drop_last(&mut b.changes, &mut b.changes_left_out);
+        } else if b.now_on_this_server.published.len() > 4 {
+            let now = &mut b.now_on_this_server;
+            drop_last(&mut now.published, &mut now.published_left_out);
         } else if b.findings.len() > 5 {
             drop_last(&mut b.findings, &mut b.findings_left_out);
         } else if !b.changes.is_empty() {
@@ -132,6 +140,32 @@ fn left_out(out: &mut String, n: usize, what: &str) {
     }
 }
 
+/// What tunnels publish, a line each.
+fn tunnels(now: &Inventory) -> String {
+    let mut out = String::new();
+    for p in &now.published {
+        let get = |k: &str| p.untrusted.get(k).map_or("", String::as_str);
+        let held = match get("held_by") {
+            "" => String::new(),
+            by => format!(", held by \"{by}\""),
+        };
+        out.push_str(&format!(
+            "  Published by {}, open to {}: \"{}\" goes to \"{}\"{held}\n",
+            p.by,
+            p.open_to,
+            get("address"),
+            get("goes_to")
+        ));
+    }
+    left_out(&mut out, now.published_left_out, "published addresses");
+    for by in &now.tunnels_not_readable {
+        out.push_str(&format!(
+            "  {by} runs, and what it publishes could not be read\n"
+        ));
+    }
+    out
+}
+
 fn page(b: &Brief) -> String {
     let mut out = format!(
         "Bigman brief · {} · {}\n{}\n",
@@ -194,9 +228,14 @@ fn page(b: &Brief) -> String {
         }
     }
     out.push_str(&format!(
-        "\nNow on this server\n  Listening ports: {} open to the network, {} for this server only\n  Accounts that can log in: {} · SSH keys that can log in: {}\n  Containers: {} ({} running as root inside)\n",
+        "\nNow on this server\n  Listening ports: {} open to the network, {} for this server only{}\n{}  Accounts that can log in: {} · SSH keys that can log in: {}\n  Containers: {} ({} running as root inside)\n",
         now.ports_open_to_the_network,
         now.ports_for_this_server_only,
+        match now.local_ports_published_by_a_tunnel {
+            0 => String::new(),
+            n => format!(", of which a tunnel publishes {n}"),
+        },
+        tunnels(now),
         now.accounts_that_can_log_in,
         now.ssh_keys_that_can_log_in,
         now.containers,

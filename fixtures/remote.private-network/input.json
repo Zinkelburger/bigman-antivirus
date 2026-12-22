@@ -1,0 +1,11 @@
+{
+  "uid": 1000,
+  "home": "/home/user",
+  "outside": [
+    {
+      "tool": "tailscale",
+      "pid": 900,
+      "uid": 0
+    }
+  ]
+}

@@ -6,6 +6,7 @@ use super::{
     RawSocket, Snapshot, SocketRow, SocketViews, StdioSocket, Unlisted, Watch, WatchKind,
 };
 use crate::{
+    checks::exposure::{self, gather::Program},
     model::{SkipReason, Skipped},
     platform::{linux::parse_proc_net, Protocol},
     runner::{self, Cancel},
@@ -1288,6 +1289,10 @@ pub fn gather(stop: &Cancel) -> Snapshot {
     checked.push("Inotify watches on credential folders and on a program's own file".into());
     let (packet_sockets, raw_sockets) = packet_and_raw(&walked.holders, &mut gaps, &mut checked);
     let bus_names = bus_names(&mut gaps, &mut checked, stop);
+    let outside = outside(&walked.processes, stop);
+    checked.push(
+        "Tunnels and remote-control programs, by name, with what each says it publishes".into(),
+    );
     if stopped() {
         return partial(gaps, checked);
     }
@@ -1306,9 +1311,36 @@ pub fn gather(stop: &Cancel) -> Snapshot {
         net_capable: walked.net_capable,
         preload_ids: walked.preload_ids,
         bus_names,
+        outside,
         checked,
         gaps,
     }
+}
+
+/// Tunnels and the like among the running programs. ssh's have a check of
+/// their own, every ten seconds (sources::ssh::Tunnels).
+fn outside(processes: &[Proc], stop: &Cancel) -> Vec<exposure::Outside> {
+    let programs: Vec<Program> = processes
+        .iter()
+        .filter(|p| {
+            !p.kthread
+                && exposure::identify(&p.comm, p.exe.as_deref(), &p.args)
+                    .is_some_and(|t| t.id != "ssh")
+        })
+        .map(|p| Program {
+            pid: p.pid,
+            uid: p.uid,
+            comm: p.comm.clone(),
+            exe: p.exe.clone(),
+            args: p.args.clone(),
+        })
+        .collect();
+    exposure::gather::gather(Path::new("/"), &programs, &|program, args| {
+        let mut cmd = Command::new(program);
+        cmd.args(args);
+        let out = runner::run(&mut cmd, 5, stop).ok()?;
+        out.ok().then_some(out.stdout)
+    })
 }
 
 #[cfg(test)]

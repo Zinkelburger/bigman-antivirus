@@ -23,7 +23,10 @@ pub mod gather;
 pub mod rawsys;
 
 use crate::{
-    checks::known::{self, Fact, KnownMap, Standing},
+    checks::{
+        exposure::{self, Kind, Outside},
+        known::{self, Fact, KnownMap, Standing},
+    },
     model::{Report, Severity, Skipped},
     runner::Cancel,
     store::Store,
@@ -43,6 +46,8 @@ pub const SUBJECT: &str = "Programs, kernel and network on this computer";
 pub enum Section {
     /// Two ways of asking the same question gave different answers.
     Disagreements,
+    /// Programs that let someone in without an open port.
+    Outside,
     Programs,
     Kernel,
     Network,
@@ -53,6 +58,7 @@ impl Section {
     pub fn label(self) -> &'static str {
         match self {
             Section::Disagreements => "Two views that disagree",
+            Section::Outside => "Reachable from outside",
             Section::Programs => "Programs",
             Section::Kernel => "Kernel",
             Section::Network => "Packet access",
@@ -290,6 +296,9 @@ pub struct Snapshot {
     pub bpf: Option<Vec<String>>,
     pub watches: Vec<Watch>,
     pub bus_names: Option<Vec<BusName>>,
+    /// Tunnels, remote-control programs and private networks, with what each
+    /// says it lets in.
+    pub outside: Vec<Outside>,
     /// Comparisons and inventories that ran.
     pub checked: Vec<String>,
     /// What could not be read, and why.
@@ -311,7 +320,11 @@ fn command(rule: &str, pid: Option<u32>) -> Option<String> {
         "process.exe-deleted" | "process.exe-memfd" | "process.exe-shm" => {
             format!("cp /proc/{pid}/exe ~/copy-of-process-{pid}\nps -o ppid=,args= -p {pid}")
         }
-        "process.fake-kernel-thread" | "process.daemon-name" | "process.shell-socket" => {
+        "process.fake-kernel-thread"
+        | "process.daemon-name"
+        | "process.shell-socket"
+        | "remote.tunnel"
+        | "remote.control" => {
             format!("ls -l /proc/{pid}/exe\nps -o ppid=,args= -p {pid}")
         }
         "bpf.programs" => "sudo bpftool prog list".into(),
@@ -1414,6 +1427,119 @@ fn network(s: &Snapshot, out: &mut Vec<RunningItem>) {
     }
 }
 
+fn outside(s: &Snapshot, out: &mut Vec<RunningItem>) {
+    for o in &s.outside {
+        let label = o.label();
+        let kind = exposure::by_id(&o.tool).map_or(Kind::Tunnel, |t| t.kind);
+        let runs = format!(
+            "Program: {}{}\nRun by: {}",
+            o.program.as_deref().unwrap_or(label),
+            if o.container { ", in a container" } else { "" },
+            who(o.uid, s.uid)
+        );
+        let mut add =
+            |rule: &str, key: String, severity, title, about: String, mut facts: Vec<Fact>| {
+                facts.push(Fact::pinned(
+                    "Program",
+                    o.program.as_deref().unwrap_or(label),
+                ));
+                facts.push(Fact::shown("Process ID", o.pid));
+                let mut row = item(
+                    Section::Outside,
+                    rule,
+                    key,
+                    severity,
+                    title,
+                    format!("{about}\n{runs}"),
+                    facts,
+                );
+                row.command = command(rule, Some(o.pid));
+                // The same tool run twice, by two accounts, is two rows.
+                if !out.iter().any(|i: &RunningItem| i.key == row.key) {
+                    out.push(row);
+                }
+            };
+        for r in &o.routes {
+            let mut about = format!(
+                "Address: {}\nGoes to: {}\n{}",
+                r.address,
+                r.target,
+                r.who(&o.tool)
+            );
+            if let Some(why) = r.control() {
+                about.push_str(&format!("\nRated {:?} because {why}.", r.severity()));
+            }
+            let mut facts = vec![Fact::pinned("Goes to", &r.target)];
+            facts.push(if r.random {
+                Fact::shown("Address", &r.address)
+            } else {
+                Fact::pinned("Address", &r.address)
+            });
+            facts.push(Fact::pinned("Open to", r.open_to(&o.tool)));
+            add(
+                "remote.tunnel",
+                format!("remote.tunnel:{}:{}:{}", o.tool, o.uid, r.id()),
+                r.severity(),
+                o.sentence(r),
+                about,
+                facts,
+            );
+        }
+        if o.ssh {
+            add(
+                "remote.control",
+                format!("remote.control:tailscale-ssh:{}", o.uid),
+                Severity::Review,
+                "Tailscale's SSH server is on".into(),
+                "Members of your private network can log in to this computer through Tailscale, without an SSH key, as far as that network's rules allow.".into(),
+                vec![],
+            );
+        }
+        match kind {
+            Kind::Control => add(
+                "remote.control",
+                format!("remote.control:{}:{}", o.tool, o.uid),
+                Severity::Review,
+                format!("{label} can let someone use this computer from anywhere"),
+                "It connects out to a relay, so no port is open here. Who may connect is decided in the program or its account, which Bigman does not read.".into(),
+                vec![],
+            ),
+            Kind::Network => add(
+                "remote.private-network",
+                format!("remote.private-network:{}:{}", o.tool, o.uid),
+                Severity::Info,
+                format!("{label} connects this computer to a private network"),
+                match &o.unread {
+                    Some(why) => format!("Its members can reach what listens on every address here. What it shares beyond that could not be read: {why}."),
+                    None => "Its members can reach what listens on every address here.".into(),
+                },
+                vec![],
+            ),
+            Kind::Tunnel => {
+                if let Some(why) = &o.unread {
+                    add(
+                        "remote.tunnel",
+                        format!("remote.tunnel:{}:{}:unread", o.tool, o.uid),
+                        Severity::Review,
+                        format!("{label} runs a tunnel, and what it publishes could not be read"),
+                        format!("Bigman could not see which programs here it makes reachable: {why}."),
+                        vec![],
+                    );
+                } else if o.routes.is_empty() {
+                    add(
+                        "remote.tunnel",
+                        format!("remote.tunnel:{}:{}:none", o.tool, o.uid),
+                        Severity::Info,
+                        format!("{label} runs a tunnel that publishes nothing right now"),
+                        "It is connected, and lists no address that leads to this computer.".into(),
+                        vec![],
+                    );
+                }
+            }
+        }
+    }
+}
+
 fn watches(s: &Snapshot, out: &mut Vec<RunningItem>) {
     let mut seen = std::collections::BTreeSet::new();
     for w in &s.watches {
@@ -1473,6 +1599,7 @@ fn watches(s: &Snapshot, out: &mut Vec<RunningItem>) {
 pub fn assess(s: &Snapshot) -> Vec<RunningItem> {
     let mut out = vec![];
     disagreements(s, &mut out);
+    outside(s, &mut out);
     programs(s, &mut out);
     kernel(s, &mut out);
     network(s, &mut out);
