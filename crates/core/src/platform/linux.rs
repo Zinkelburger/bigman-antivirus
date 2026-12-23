@@ -42,7 +42,7 @@ impl NetworkCounters for SysNetCounters {
     }
 }
 
-const TCP_STATES: [&str; 12] = [
+pub(super) const TCP_STATES: [&str; 12] = [
     "unknown",
     "established",
     "syn_sent",
@@ -177,8 +177,8 @@ pub(super) struct Mine {
 /// What is known about who holds which socket, shared by everything that names
 /// a socket's program. Finding out means reading the descriptors of processes
 /// one by one, so only what is not known yet is looked for: in the programs that
-/// already have connections first, since a new one is nearly always theirs, then
-/// in the rest, stopping when every socket has its program. Everything is read
+/// started since the last look, which hold few, then in those that already have
+/// connections, then in the rest, stopping when every socket has its program. Everything is read
 /// again once a minute, in case a socket was handed to another program.
 #[derive(Default)]
 struct Owners {
@@ -187,6 +187,8 @@ struct Owners {
     /// Your sockets no process was found for, so they are not looked for again
     /// on every call.
     unexplained: HashSet<u64>,
+    /// The processes there were at the last look.
+    known: HashSet<u32>,
 }
 
 const READ_ALL_AGAIN: std::time::Duration = std::time::Duration::from_secs(60);
@@ -223,9 +225,10 @@ impl Owners {
         } else {
             let connected: HashSet<u32> = self.by_inode.values().map(|p| p.pid).collect();
             // Stable: newest first within each group.
-            order.sort_by_key(|pid| !connected.contains(pid));
+            order.sort_by_key(|pid| (self.known.contains(pid), !connected.contains(pid)));
             found = self.by_inode.as_ref().clone();
         }
+        self.known = order.iter().copied().collect();
         for pid in order {
             if !all && wanted.is_empty() {
                 break;
@@ -856,6 +859,10 @@ mod tests {
             look(&[1, 3], &[9]),
             (vec![40, 10], vec![Some(10), Some(10), Some(40)])
         );
+        // One of a program that just started, before the browser's many.
+        table.borrow_mut().insert(50, vec![4]);
+        assert_eq!(look(&[1, 4], &[9]).0, vec![50]);
+        table.borrow_mut().remove(&50);
         // One nobody holds is looked for once.
         assert_eq!(look(&[7], &[]).0.len(), 5);
         assert_eq!(look(&[7], &[]), (vec![], vec![None]));

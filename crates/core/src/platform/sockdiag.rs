@@ -1,15 +1,16 @@
 //! Per-connection TCP byte counters from the kernel's socket diagnostics
 //! (`NETLINK_SOCK_DIAG`, what `ss -ti` reads). No privileges are needed.
 use super::{
-    linux::{socket_owners, Mine},
-    ProcessInfo, SocketCounters, TcpCounters, TcpTable,
+    linux::{own_uid, socket_owners, Mine, ProcSockets, TCP_STATES},
+    ProcessInfo, ProcessSockets, Protocol, Socket, SocketCounters, TcpCounters, TcpTable,
 };
 use anyhow::{bail, Context, Result};
 use std::{
     collections::{HashMap, HashSet},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
-    sync::Mutex,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 
 const NETLINK_SOCK_DIAG: libc::c_int = 4;
@@ -34,6 +35,8 @@ const TCP_LISTEN: u8 = 10;
 #[derive(Debug, Clone, PartialEq)]
 pub struct DiagSocket {
     pub state: u8,
+    /// An IPv6 socket, though it may be talking IPv4.
+    pub v6: bool,
     pub cookie: u64,
     pub local: SocketAddr,
     pub remote: SocketAddr,
@@ -119,6 +122,7 @@ pub fn parse_inet_diag(mut buf: &[u8], out: &mut Vec<DiagSocket>) -> Result<bool
         }
         out.push(DiagSocket {
             state,
+            v6: i32::from(family) == libc::AF_INET6,
             cookie: u64::from(u32_at(m, 44)) | (u64::from(u32_at(m, 48)) << 32),
             local,
             remote,
@@ -130,8 +134,14 @@ pub fn parse_inet_diag(mut buf: &[u8], out: &mut Vec<DiagSocket>) -> Result<bool
     Ok(false)
 }
 
-/// Every TCP socket of one address family, in every state.
-fn dump(family: libc::c_int) -> Result<Vec<DiagSocket>> {
+/// Every TCP state, for `dump`.
+const ANY_STATE: u32 = u32::MAX;
+
+/// The TCP sockets of one address family in the given states (a bit for each).
+/// Asked for listening sockets only, the kernel reads its short list of those;
+/// for any other state it goes through its whole table of connections, which
+/// takes milliseconds however few there are.
+fn dump(family: libc::c_int, states: u32) -> Result<Vec<DiagSocket>> {
     let fd = unsafe {
         libc::socket(
             libc::AF_NETLINK,
@@ -167,7 +177,7 @@ fn dump(family: libc::c_int) -> Result<Vec<DiagSocket>> {
     request[16] = family as u8;
     request[17] = libc::IPPROTO_TCP as u8;
     request[18] = 1 << (INET_DIAG_INFO - 1);
-    request[20..24].copy_from_slice(&u32::MAX.to_ne_bytes());
+    request[20..24].copy_from_slice(&states.to_ne_bytes());
     let sent = unsafe { libc::send(fd.as_raw_fd(), request.as_ptr().cast(), request.len(), 0) };
     if sent < 0 {
         return Err(std::io::Error::last_os_error()).context("Cannot ask for socket diagnostics");
@@ -185,6 +195,93 @@ fn dump(family: libc::c_int) -> Result<Vec<DiagSocket>> {
         }
         if n == 0 || parse_inet_diag(&buf[..n as usize], &mut out)? {
             return Ok(out);
+        }
+    }
+}
+
+fn both_families(states: u32) -> Result<Vec<DiagSocket>> {
+    let mut raw = dump(libc::AF_INET, states)?;
+    // A machine with IPv6 turned off has no second table.
+    raw.extend(dump(libc::AF_INET6, states).unwrap_or_default());
+    Ok(raw)
+}
+
+/// The last whole table read here, and when.
+static LATEST: Mutex<Option<(Instant, Arc<Vec<DiagSocket>>)>> = Mutex::new(None);
+
+/// The whole TCP table, no older than `max_age`: read again only when the one
+/// somebody else just read is not recent enough.
+fn table(max_age: Duration) -> Result<Arc<Vec<DiagSocket>>> {
+    let mut latest = LATEST.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some((_, kept)) = latest.as_ref().filter(|(at, _)| at.elapsed() < max_age) {
+        return Ok(kept.clone());
+    }
+    let read = Arc::new(both_families(ANY_STATE)?);
+    *latest = Some((Instant::now(), read.clone()));
+    Ok(read)
+}
+
+/// The rows as `/proc/net/tcp` and `tcp6` would give them, your own with their
+/// program.
+fn sockets(raw: &[DiagSocket]) -> Vec<Socket> {
+    let uid = own_uid();
+    let mut mine = Mine::default();
+    for s in raw.iter().filter(|s| s.uid == uid && s.inode != 0) {
+        if s.state == TCP_LISTEN {
+            mine.listening.insert(s.inode);
+        } else {
+            mine.connected.insert(s.inode);
+        }
+    }
+    let owners = socket_owners(&mine);
+    // An IPv6 socket's IPv4 address is written as /proc/net/tcp6 has it: the
+    // timeline knows listeners by this text.
+    let as_listed = |v6: bool, a: SocketAddr| match a.ip() {
+        IpAddr::V4(ip) if v6 => SocketAddr::new(IpAddr::V6(ip.to_ipv6_mapped()), a.port()),
+        _ => a,
+    };
+    raw.iter()
+        .map(|s| Socket {
+            protocol: Protocol::Tcp,
+            local: as_listed(s.v6, s.local),
+            remote: (s.remote.port() != 0).then(|| as_listed(s.v6, s.remote)),
+            state: TCP_STATES
+                .get(usize::from(s.state))
+                .copied()
+                .unwrap_or("unknown")
+                .into(),
+            uid: s.uid,
+            process: owners.get(&s.inode).cloned(),
+        })
+        .collect()
+}
+
+/// TCP sockets from the table the traffic counters read every two seconds, so
+/// that the kernel is not made to go through it once more for the same answer.
+/// From /proc/net where socket diagnostics are not to be had.
+pub struct SharedTable;
+
+/// Traffic's interval and a little, for a read that came late.
+const SHARED_FOR: Duration = Duration::from_millis(2_500);
+
+impl ProcessSockets for SharedTable {
+    fn sockets(&self) -> Result<Vec<Socket>> {
+        match table(SHARED_FOR) {
+            Ok(raw) => Ok(sockets(&raw)),
+            Err(_) => ProcSockets.sockets(),
+        }
+    }
+}
+
+/// Listening TCP sockets only. From /proc/net where socket diagnostics are not
+/// to be had, with every other socket.
+pub struct ListeningSockets;
+
+impl ProcessSockets for ListeningSockets {
+    fn sockets(&self) -> Result<Vec<Socket>> {
+        match both_families(1 << TCP_LISTEN) {
+            Ok(raw) => Ok(sockets(&raw)),
+            Err(_) => ProcSockets.sockets(),
         }
     }
 }
@@ -211,9 +308,8 @@ struct Owners {
 
 impl SocketCounters for SockDiag {
     fn tcp(&self) -> Result<TcpTable> {
-        let mut raw = dump(libc::AF_INET)?;
-        // A machine with IPv6 turned off has no second table.
-        raw.extend(dump(libc::AF_INET6).unwrap_or_default());
+        // Always a new read: the counters are what is asked for.
+        let raw = table(Duration::ZERO)?;
         let uid = unsafe { libc::getuid() };
         let mine: HashSet<u64> = raw
             .iter()
@@ -241,7 +337,7 @@ impl SocketCounters for SockDiag {
         owners.unexplained.retain(|inode| mine.contains(inode));
         let mut seen = HashSet::with_capacity(raw.len());
         let mut table = TcpTable::default();
-        for s in raw {
+        for s in raw.iter() {
             if s.state == TCP_LISTEN {
                 table.listening.push(s.local.port());
                 continue;
@@ -324,6 +420,53 @@ mod tests {
         assert_eq!((out[0].uid, out[0].inode), (1000, 4242));
         assert_eq!(out[0].cookie, (1 << 32) | 7);
         assert_eq!(out[1].state, TCP_LISTEN);
+    }
+
+    /// The timeline's keys hold these addresses, so they must read the same
+    /// whichever way the sockets were listed.
+    #[test]
+    fn listeners_and_connections_read_as_they_do_in_proc_net() {
+        let v4 = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = v4.local_addr().unwrap().port();
+        let _client = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let mapped = std::net::TcpListener::bind("[::ffff:127.0.0.1]:0").ok();
+        let v6 = std::net::TcpListener::bind("[::1]:0").ok();
+        if dump(libc::AF_INET, 1 << TCP_LISTEN).is_err() {
+            return eprintln!("socket diagnostics unavailable here");
+        }
+        let ports: Vec<u16> = [Some(&v4), mapped.as_ref(), v6.as_ref()]
+            .into_iter()
+            .flatten()
+            .map(|l| l.local_addr().unwrap().port())
+            .collect();
+        let of = |all: Vec<Socket>, listening: bool| {
+            let mut rows: Vec<_> = all
+                .into_iter()
+                .filter(|s| s.protocol == Protocol::Tcp && s.listening() == listening)
+                .filter(|s| {
+                    ports.contains(&s.local.port())
+                        || s.remote.is_some_and(|r| ports.contains(&r.port()))
+                })
+                .map(|s| {
+                    (
+                        s.local.to_string(),
+                        s.remote.map(|r| r.to_string()),
+                        s.state,
+                        s.process.map(|p| p.pid),
+                    )
+                })
+                .collect();
+            rows.sort();
+            rows
+        };
+        let listed = of(ListeningSockets.sockets().unwrap(), true);
+        assert_eq!(listed.len(), ports.len());
+        assert_eq!(listed, of(ProcSockets.sockets().unwrap(), true));
+        // Read now, whatever another test left behind.
+        table(Duration::ZERO).unwrap();
+        let connected = of(SharedTable.sockets().unwrap(), false);
+        assert_eq!(connected.len(), 2, "both ends of the connection");
+        assert_eq!(connected, of(ProcSockets.sockets().unwrap(), false));
     }
 
     #[test]

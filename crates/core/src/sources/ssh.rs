@@ -85,13 +85,16 @@ impl AuthorizedKeys {
 }
 
 fn stamp(path: &Path) -> Option<(i64, i64, u64, u64)> {
-    let m = fs::metadata(path).ok()?;
-    Some((
+    fs::metadata(path).ok().map(|m| stamp_of(&m))
+}
+
+fn stamp_of(m: &fs::Metadata) -> (i64, i64, u64, u64) {
+    (
         m.mtime_nsec() + m.mtime() * 1_000_000_000,
         m.ctime_nsec() + m.ctime() * 1_000_000_000,
         m.size(),
         m.ino(),
-    ))
+    )
 }
 
 impl Source for AuthorizedKeys {
@@ -337,11 +340,16 @@ impl Source for RemoteLogins {
 /// where tools rarely keep them and droppers often do.
 pub struct StrayKeys {
     dirs: Vec<PathBuf>,
+    /// Files that were no key at the last look; opened again once they change.
+    no_key: HashMap<PathBuf, (i64, i64, u64, u64)>,
 }
 
 impl StrayKeys {
     pub fn new(dirs: Vec<PathBuf>) -> Self {
-        StrayKeys { dirs }
+        StrayKeys {
+            dirs,
+            no_key: HashMap::new(),
+        }
     }
     pub fn default_dirs() -> Self {
         let h = home();
@@ -359,7 +367,10 @@ impl StrayKeys {
         }
         dirs.sort();
         dirs.dedup();
-        StrayKeys { dirs }
+        StrayKeys {
+            dirs,
+            no_key: HashMap::new(),
+        }
     }
 }
 
@@ -376,6 +387,7 @@ impl Source for StrayKeys {
         use std::io::Read;
         let uid = unsafe { libc::getuid() };
         let mut observations = vec![];
+        let mut no_key = HashMap::new();
         for dir in &self.dirs {
             let Ok(entries) = fs::read_dir(dir) else {
                 continue;
@@ -389,9 +401,17 @@ impl Source for StrayKeys {
                 if !m.is_file() || m.uid() != uid || m.size() > MAX_KEY_BYTES || m.size() < 64 {
                     continue;
                 }
+                let is = stamp_of(&m);
+                if self.no_key.get(&path) == Some(&is) {
+                    no_key.insert(path, is);
+                    continue;
+                }
                 let mut head = [0u8; 64];
-                let read = fs::File::open(&path).and_then(|mut f| f.read(&mut head));
-                if !read.is_ok_and(|n| ssh::is_ssh_private_key(&head[..n])) {
+                let Ok(n) = fs::File::open(&path).and_then(|mut f| f.read(&mut head)) else {
+                    continue;
+                };
+                if !ssh::is_ssh_private_key(&head[..n]) {
+                    no_key.insert(path, is);
                     continue;
                 }
                 let mut r = Report::new("Stray SSH key", path.display());
@@ -403,6 +423,7 @@ impl Source for StrayKeys {
                 observations.extend(observe(&r, ctx.now, key));
             }
         }
+        self.no_key = no_key;
         Ok(Collected {
             observations,
             ..Default::default()

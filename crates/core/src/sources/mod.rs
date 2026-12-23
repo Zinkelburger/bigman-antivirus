@@ -200,14 +200,12 @@ fn gap(why: SkipReason, detail: impl Into<String>) -> Gap {
 
 /// The default source set for this machine.
 pub fn linux_sources(stop: crate::runner::Cancel) -> Vec<Box<dyn Source>> {
-    use crate::platform::linux;
+    use crate::platform::{linux, sockdiag};
     let mut sources: Vec<Box<dyn Source>> = vec![
         Box::new(Throughput::new(Box::new(linux::SysNetCounters))),
-        Box::new(Traffic::new(
-            Box::<crate::platform::sockdiag::SockDiag>::default(),
-        )),
-        Box::new(Connections::new(Box::new(linux::ProcSockets))),
-        Box::new(Listeners::new(Box::new(linux::ProcSockets))),
+        Box::new(Traffic::new(Box::<sockdiag::SockDiag>::default())),
+        Box::new(Connections::new(Box::new(sockdiag::SharedTable))),
+        Box::new(Listeners::new(Box::new(sockdiag::ListeningSockets))),
         Box::new(Denials::new(Box::new(linux::Journalctl {
             stop: stop.clone(),
         }))),
