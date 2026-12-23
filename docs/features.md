@@ -76,7 +76,7 @@ What is looked up:
 
 The look-up happens on your computer, against the copy of the [OpenSSF malicious-packages](https://github.com/ossf/malicious-packages) list that `bigmand` or `bigman guard refresh` downloaded.
 
-The command is stopped only when a record covers the version that would be installed. In every other case it runs: no list yet, a slow registry, a Bigman that crashed or was removed. Scripts, editors, `sudo npm` and CI are not affected, because the line only defines functions in your interactive shell. That also means it does not stop a program that is trying to get around it.
+The command is stopped only when a record covers the version that would be installed. In every other case it runs: no list yet, a slow registry, a Bigman that crashed or was removed. Scripts, editors, `sudo npm` and CI are not affected, because the line only defines functions in your interactive shell. Claude Code is an exception: it copies those functions into the shells it starts, so what it installs in new sessions is looked up too. None of this stops a program that is trying to get around it.
 
 **Waiting for new releases.** Most malicious releases are found and removed within days, and until then no list has them. With npm older than 11.10, the guard leaves out releases from the last 3 days; `bigman guard on --apply --wait 0` turns that off, and another number changes it. Newer npm has its own setting, `min-release-age`. A security fix waits as well.
 

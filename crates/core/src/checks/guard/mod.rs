@@ -615,21 +615,20 @@ mod tests {
         program("npm", "echo \"ran:$*:$npm_config_before\"; exit 4");
         fs::write(shells.home.join(".bashrc"), "").unwrap();
         shell::write(&shell::on(&shells, &snippet(&store), &exe).unwrap()).unwrap();
-        let run = |code: &str, before: &str| {
+        let after = |setup: &str, code: &str, before: &str| {
             let mut c = Command::new("bash");
-            c.args([
-                "--norc",
-                "--noprofile",
-                "-c",
-                ". \"$HOME/.bashrc\"; npm install 'a b'; echo \"code:$?\"",
-            ])
-            .env_clear()
-            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
-            .env("HOME", &shells.home)
-            .env("CODE", code)
-            .env("BEFORE", before);
+            c.args(["--norc", "--noprofile", "-c"])
+                .arg(format!(
+                    ". \"$HOME/.bashrc\"; {setup} npm install 'a b'; echo \"code:$?\""
+                ))
+                .env_clear()
+                .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+                .env("HOME", &shells.home)
+                .env("CODE", code)
+                .env("BEFORE", before);
             runner::run(&mut c, 20, &runner::cancel()).unwrap().stdout
         };
+        let run = |code: &str, before: &str| after("", code, before);
         assert_eq!(run("0", ""), "ran:install a b:\ncode:4\n");
         assert_eq!(
             run("0", "2026-01-01"),
@@ -641,6 +640,14 @@ mod tests {
             run("101", "2026-01-01"),
             "ran:install a b:\ncode:4\n",
             "a crash"
+        );
+        // As Claude Code copies them: none named with one leading underscore.
+        let copied = "for f in $(compgen -A function); do case $f in __*) ;; _*) unset -f \"$f\" ;; esac; done;";
+        assert_eq!(after(copied, "75", ""), "code:1\n");
+        assert_eq!(
+            after("unset -f bigman_guard;", "75", ""),
+            "ran:install a b:\ncode:4\n",
+            "the shared function did not come along"
         );
         fs::remove_file(&exe).unwrap();
         assert_eq!(

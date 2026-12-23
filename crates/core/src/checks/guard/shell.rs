@@ -78,6 +78,10 @@ fn quotable(p: &Path) -> Result<&str> {
 
 /// 75 and 130 (Ctrl+C) stop the command. Anything else, a missing or broken
 /// Bigman included, lets it run.
+///
+/// Claude Code copies the functions of your shell into the ones it starts, but
+/// not those named with one leading `_`. So the shared function has no such
+/// name, and each command works without it.
 pub fn posix(exe: &Path) -> Result<String> {
     let exe = quotable(exe)?;
     let mut out = format!(
@@ -85,7 +89,7 @@ pub fn posix(exe: &Path) -> Result<String> {
 # Before a package manager installs something, Bigman looks up what would be
 # installed in public lists of malicious packages. To leave Bigman out once,
 # put `command` in front: command npm install NAME
-function _bigman_guard {{
+function bigman_guard {{
   local _bigman_before='' _bigman_code=0
   if [ -x "{exe}" ]; then
     _bigman_before="$("{exe}" guard check -- "$@")" || _bigman_code=$?
@@ -106,7 +110,7 @@ function _bigman_guard {{
     );
     for t in TOOLS {
         out.push_str(&format!(
-            "typeset -f {t} >/dev/null 2>&1 || function {t} {{ _bigman_guard {t} \"$@\"; }}\n"
+            "typeset -f {t} >/dev/null 2>&1 || function {t} {{ if typeset -f bigman_guard >/dev/null 2>&1; then bigman_guard {t} \"$@\"; else command {t} \"$@\"; fi; }}\n"
         ));
     }
     Ok(out)
@@ -119,7 +123,7 @@ pub fn fish(exe: &Path) -> Result<String> {
 # Before a package manager installs something, Bigman looks up what would be
 # installed in public lists of malicious packages. To leave Bigman out once,
 # put `command` in front: command npm install NAME
-function _bigman_guard
+function bigman_guard
     if test -x "{exe}"
         set -l before ("{exe}" guard check -- $argv)
         set -l code $status
@@ -138,7 +142,7 @@ end
     );
     for t in TOOLS {
         out.push_str(&format!(
-            "functions -q {t}; or function {t} --wraps {t}; _bigman_guard {t} $argv; end\n"
+            "functions -q {t}; or function {t} --wraps {t}; bigman_guard {t} $argv; end\n"
         ));
     }
     Ok(out)
