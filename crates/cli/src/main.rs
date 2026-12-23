@@ -85,6 +85,10 @@ enum Commands {
         #[arg(long, conflicts_with = "find")]
         cyclonedx: bool,
     },
+    /// Passwords and tokens in plain files: git, package and cloud tools, shell
+    /// history and start-up files, AI tools and projects' .env files. Says where
+    /// and what kind, never the value; nothing is sent anywhere.
+    Secrets,
     /// Settings you could change to harden this computer. With an id, shows
     /// exactly what would change; nothing changes without --apply.
     Harden {
@@ -838,6 +842,7 @@ fn run() -> Result<()> {
             Some(r)
         }
         Some(Commands::Doctor) => Some(doctor::doctor(&store, &stop)?),
+        Some(Commands::Secrets) => Some(checks::secrets::secrets(&store, &stop)?),
         Some(Commands::Inventory {
             check: true,
             offline,

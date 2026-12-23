@@ -527,6 +527,252 @@ fn maybe_secret(text: &str) -> bool {
     HINTS.is_match(text)
 }
 
+// --- Where secrets are, for `checks::secrets` -------------------------------------------
+
+/// Where a secret is and what kind: never the value, or a part of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Spot {
+    pub line: usize,
+    /// "GitHub token", or the name it was given: "DB_PASSWORD".
+    pub what: String,
+}
+
+/// What a token of each prefix group of `TOKENS` is. JSON web tokens are left
+/// out: most have expired within the hour, and many are public by design.
+const TOKEN_KINDS: [(&str, &str); 27] = [
+    ("gh", "GitHub token"),
+    ("ghf", "GitHub token"),
+    ("gl", "GitLab token"),
+    ("npm", "npm token"),
+    ("pypi", "PyPI token"),
+    ("slack", "Slack token"),
+    ("stripe", "Stripe key"),
+    ("aws", "AWS key"),
+    ("hf", "Hugging Face token"),
+    ("do", "DigitalOcean token"),
+    ("shop", "Shopify token"),
+    ("linear", "Linear key"),
+    ("glsa", "Grafana token"),
+    ("sntryu", "Sentry token"),
+    ("pmak", "Postman key"),
+    ("dapi", "Databricks token"),
+    ("ant", "Anthropic key"),
+    ("sk", "OpenAI or similar key"),
+    ("goog", "Google API key"),
+    ("sg", "SendGrid key"),
+    ("dckr", "Docker Hub token"),
+    ("age", "age private key"),
+    ("vault", "Vault token"),
+    ("ts", "Tailscale key"),
+    ("doppler", "Doppler token"),
+    ("ops", "1Password token"),
+    ("sntrys", "Sentry token"),
+];
+
+/// A value written to show where a secret goes, not one.
+fn made_up(value: &str) -> bool {
+    let v = value.to_ascii_lowercase();
+    let different = v.bytes().collect::<std::collections::BTreeSet<_>>().len();
+    different < 5
+        || [
+            "example",
+            "xxxx",
+            "your",
+            "changeme",
+            "change_me",
+            "change-me",
+            "placeholder",
+            "replace",
+            "dummy",
+            "insert",
+            "todo",
+            "...",
+        ]
+        .iter()
+        .any(|w| v.contains(w))
+}
+
+/// Turns byte offsets that only grow into line numbers.
+struct Lines<'a> {
+    text: &'a str,
+    at: usize,
+    line: usize,
+}
+
+impl<'a> Lines<'a> {
+    fn new(text: &'a str) -> Self {
+        Lines {
+            text,
+            at: 0,
+            line: 1,
+        }
+    }
+    fn of(&mut self, offset: usize) -> usize {
+        let passed = &self.text.as_bytes()[self.at..offset];
+        self.line += passed.iter().filter(|b| **b == b'\n').count();
+        self.at = offset;
+        self.line
+    }
+}
+
+/// Secrets recognised by their form alone: tokens with a known prefix, private
+/// keys, webhook addresses, and passwords in the address of another computer.
+/// One a line, in order.
+pub fn known_tokens(text: &str) -> Vec<Spot> {
+    let mut out = vec![];
+    if !maybe_secret(text) {
+        return out;
+    }
+    let mut lines = Lines::new(text);
+    for c in TOKENS.captures_iter(text) {
+        let whole = c.get(0).expect("group 0 is the match");
+        let value = whole.as_str();
+        let Some((group, what)) = TOKEN_KINDS.iter().find(|(g, _)| c.name(g).is_some()) else {
+            continue;
+        };
+        let name_only = *group == "sk" && !value.bytes().any(|b| b.is_ascii_digit());
+        // Stripe's test keys move no money.
+        if name_only || value.contains("_test_") || made_up(value) {
+            continue;
+        }
+        out.push(Spot {
+            line: lines.of(whole.start()),
+            what: (*what).into(),
+        });
+    }
+    for (pattern, what) in
+        PATH_SECRETS
+            .iter()
+            .zip(["Slack webhook", "Discord webhook", "Telegram bot token"])
+    {
+        let mut lines = Lines::new(text);
+        for c in pattern
+            .captures_iter(text)
+            .filter(|c| !made_up(&c["secret"]))
+        {
+            out.push(Spot {
+                line: lines.of(c.get(0).expect("group 0 is the match").start()),
+                what: what.into(),
+            });
+        }
+    }
+    let mut lines = Lines::new(text);
+    for c in PRIVATE_KEY.captures_iter(text) {
+        let body = c.name("body").map_or("", |b| b.as_str());
+        if c["begin"].contains("ENCRYPTED") || body.contains("ENCRYPTED") || body.len() < 64 {
+            continue;
+        }
+        out.push(Spot {
+            line: lines.of(c.get(0).expect("group 0 is the match").start()),
+            what: "private key".into(),
+        });
+    }
+    let mut lines = Lines::new(text);
+    for c in USERINFO.captures_iter(text) {
+        let whole = c.get(0).expect("group 0 is the match");
+        let password = c.name("password").map_or("", |p| p.as_str());
+        // A database on this computer, or a container's name for one.
+        let host = text[whole.end()..]
+            .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '.' || ch == '-'))
+            .next()
+            .unwrap_or("");
+        let elsewhere = host.contains('.') && !host.starts_with("127.") && host != "0.0.0.0";
+        if elsewhere
+            && !password.is_empty()
+            && !placeholder(password)
+            && !password.contains(['$', '<', '{', '*'])
+            && !made_up(password)
+        {
+            out.push(Spot {
+                line: lines.of(whole.start()),
+                what: "password in an address".into(),
+            });
+        }
+    }
+    // Stable: a line with several is named by its token.
+    out.sort_by_key(|s| s.line);
+    out.dedup_by_key(|s| s.line);
+    out
+}
+
+/// `NAME=value` and `name: value` where the name says it is a secret and the
+/// value looks like one, for files made of such lines. Names that are about a
+/// secret (`TOKEN_FILE`, `KEY_ID`) or public by design are left out.
+pub fn assigned_secrets(text: &str) -> Vec<Spot> {
+    const ABOUT: [&str; 24] = [
+        "file",
+        "path",
+        "dir",
+        "url",
+        "uri",
+        "id",
+        "name",
+        "ttl",
+        "type",
+        "length",
+        "size",
+        "expires",
+        "expiry",
+        "expiration",
+        "algorithm",
+        "count",
+        "limit",
+        "max",
+        "endpoint",
+        "host",
+        "port",
+        "user",
+        "username",
+        "public",
+    ];
+    const PUBLIC: [&str; 7] = [
+        "next_public_",
+        "vite_",
+        "react_app_",
+        "expo_public_",
+        "nuxt_public_",
+        "publishable",
+        "public_key",
+    ];
+    let mut out: Vec<Spot> = vec![];
+    for (line, l) in (1..).zip(text.lines()) {
+        if l.trim_start().starts_with('#') || !maybe_secret(l) {
+            continue;
+        }
+        for c in ASSIGNED.captures_iter(l) {
+            let name = &c["name"];
+            let lower = name.to_ascii_lowercase();
+            let last = lower.rsplit(['_', '-', '.']).next().unwrap_or("");
+            let value = ["dq", "sq", "secret"]
+                .iter()
+                .find_map(|g| c.name(g))
+                .map_or("", |m| m.as_str());
+            let fits = value.len() >= 8
+                && !value.contains(char::is_whitespace)
+                && !value.contains(['`', '$'])
+                && !value.starts_with('/')
+                && !value.contains("://")
+                && !value.bytes().all(|b| b.is_ascii_digit())
+                && !value
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b == b'_' || b == b'-');
+            if fits
+                && !ABOUT.contains(&last)
+                && !PUBLIC.iter().any(|p| lower.contains(p))
+                && !placeholder(value)
+                && !made_up(value)
+            {
+                out.push(Spot {
+                    line,
+                    what: name.chars().take(60).collect(),
+                });
+                break;
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1151,5 +1397,56 @@ mod tests {
             r(r#"SECRET="ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa and more words""#),
             r#"SECRET="[redacted 38 chars]""#
         );
+    }
+
+    #[test]
+    fn every_token_kind_is_a_prefix_group_but_web_tokens() {
+        let named: Vec<&str> = TOKEN_KINDS.iter().map(|(g, _)| *g).collect();
+        let known: Vec<&str> = TOKEN_PREFIXES.into_iter().filter(|g| *g != "jwt").collect();
+        assert_eq!(named, known);
+    }
+
+    #[test]
+    fn a_spot_has_the_line_and_the_kind_only() {
+        let token = format!("{}{}", "ghp_", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8");
+        let text = format!(
+            "ls\ncurl -H 'Authorization: Bearer {token}' x\npsql postgres://app:h7Gq2LpZ@db.corp.net/x\npsql postgres://app:h7Gq2LpZ@localhost/x\nexport T=ghp_{}\n",
+            "x".repeat(36)
+        );
+        let spots: Vec<_> = known_tokens(&text)
+            .into_iter()
+            .map(|s| (s.line, s.what))
+            .collect();
+        assert_eq!(
+            spots,
+            [
+                (2, "GitHub token".to_string()),
+                (3, "password in an address".to_string())
+            ]
+        );
+    }
+
+    #[test]
+    fn a_name_alone_does_not_make_a_value_a_secret() {
+        let names =
+            |t: &str| -> Vec<String> { assigned_secrets(t).into_iter().map(|s| s.what).collect() };
+        assert_eq!(
+            names("DB_PASSWORD=h7Gq2LpZ\nexport API_KEY='k3y-9f2Lq8Zx'\n"),
+            ["DB_PASSWORD", "API_KEY"]
+        );
+        for quiet in [
+            "TOKEN_FILE=/run/secrets/token1",
+            "AWS_ACCESS_KEY_ID=abcd1234efgh",
+            "API_KEY=your_api_key_1",
+            "API_KEY=$(secret-tool lookup a b)",
+            "DB_PASSWORD=${DB_PASSWORD}",
+            "DB_PASSWORD=postgres",
+            "MAX_TOKENS=1200000000",
+            "VITE_MAPS_KEY=k3y9f2Lq8Zx",
+            "# API_KEY=k3y9f2Lq8Zx",
+            "SSH_KEY=~/.ssh/id_ed25519",
+        ] {
+            assert!(names(quiet).is_empty(), "{quiet}");
+        }
     }
 }

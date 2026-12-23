@@ -770,6 +770,10 @@ class MockDaemon {
         return { type: "status", value: { ...value, login, services: login.daemon !== "off", signatures: this.signatures, tools: value.tools.map((t) => (t.name === "clamscan" || t.name === "freshclam") && this.installed.has("clamav") ? { ...t, available: true } : t), monitor: this.monitor ? value.monitor : null, monitor_expected: this.canaries.length > 0 && (this.monitor || value.monitor_expected), receipt_hook: this.hook ? "/etc/dnf/libdnf5-plugins/actions.d/bigman-preview.actions" : null } };
       }
       case "doctor": return r(await this.check(token, 1_200, checkup, "Security checkup", "Local Linux workstation"));
+      case "secrets": return r(await this.check(token, 700, () => report({ id: id(), created: now(), kind: "Passwords and tokens in plain files", subject: "Your home folder and projects", coverage: { checked: ["9 files"], notes: ["Values are not shown, saved or sent, and Bigman does not try whether a token still works."], skipped: [] }, findings: [
+        { rule: "secret.store", severity: "review", summary: "~/.npmrc holds a plain-text npm token", evidence: "~/.npmrc\nline 2 (npm token)\nLast changed 214 days ago", action: "Publish from CI with trusted publishing, which needs no stored token. Otherwise use a token that expires and is limited to one package. Then remove the line and revoke the old token." },
+        { rule: "secret.env-file", severity: "info", summary: "2 project files have secrets in them", evidence: "~/Projects/example-app/.env (3 lines)\n~/Projects/take-home/.env (1 line)", action: "Usual while developing. Use keys made for development, never the live ones, and delete the files of projects you no longer work on." },
+      ] }), "Passwords and tokens in plain files", "Your home folder and projects"));
       case "hardening": await sleep(400 * this.speed); return { type: "hardening", value: this.hardening.review() };
       case "history": return { type: "history", value: this.reports.slice(0, request.limit).map((x) => this.summarize(x)) };
       case "report": {

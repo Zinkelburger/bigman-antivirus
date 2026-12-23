@@ -1,0 +1,8 @@
+{
+  "driver": "secrets",
+  "fires": [
+    "secret.startup"
+  ],
+  "about": "~/.bashrc exports an API key.",
+  "input": "input.json"
+}

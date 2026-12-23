@@ -1,0 +1,5 @@
+{
+  "files": {
+    ".cursor/mcp.json": "{\"mcpServers\": {\"tickets\": {\"command\": \"npx\", \"args\": [\"-y\", \"tickets-mcp\"], \"env\": {\"TICKETS_API_TOKEN\": \"h7Gq2LpZ0a1b2c3d\"}}}}\n"
+  }
+}

@@ -33,6 +33,12 @@ Every finding the desktop app, the `bigman` command and `bigmand` show comes fro
 | `ssh.tunnel.reverse` | Review | SSH is forwarding connections back to this computer | NE-20, NE-14, SC-19 |
 | `ssh.login.remote` | Review | Someone logged in over the network | NE-03, NE-05, NE-20 |
 | `ssh.key.stray` | Review | An SSH private key is stored outside ~/.ssh | CR-03, NE-20 |
+| `secret.store` | Review | A tool keeps a password or token in a plain file | CR-01, CR-02, CR-03, CR-04, CR-20 |
+| `secret.startup` | Review | A shell start-up file sets a secret | CR-07 |
+| `secret.history` | Review | Shell history holds a secret | CR-06 |
+| `secret.ai-config` | Review | An AI tool's settings hold tokens | CR-05, CR-19 |
+| `secret.env-tracked` | High | A file with secrets is in git | CR-05, CR-14 |
+| `secret.env-file` | Info | Project files have secrets in them | CR-05 |
 | `git.plaintext-credentials` | Review | Git stores credentials in plain text | CR-01, CR-08 |
 | `persistence.change` | Review | A startup file changed | HI-01, HI-02, HI-03, HI-04, HI-05, HI-10 |
 | `persistence.owned_modified` | Review | A package's file was modified | HI-01, HI-22, DP-21, MW-08 |
@@ -429,6 +435,54 @@ What you can do: If this was not you, end the session with loginctl terminate-se
 A file directly inside a temporary folder, ~/.config, ~/.cache or ~/.local/share starts like an SSH private key. Tools rarely keep keys there; droppers do, to authenticate a tunnel. Only the first line is read.
 
 What you can do: If no tool you use put it there, keep a copy for investigation, look for an ssh or autossh process using it, then delete it.
+
+## `secret.store`
+
+**A tool keeps a password or token in a plain file** (Review)
+
+Git, a package manager, or a cloud or container tool has saved a password or token as readable text in your home folder. Every program you run can read it, and malicious packages look in exactly these files first. A sign-in that a tool renews itself and offers no other place for is Info.
+
+What you can do: Move it to the desktop's keyring or to a login that expires, as the finding says, then revoke the old token: a copy may exist already.
+
+## `secret.startup`
+
+**A shell start-up file sets a secret** (Review)
+
+A file such as ~/.bashrc sets a password or token, so every program started from your shell gets it, whether it needs it or not.
+
+What you can do: Load the secret only in the command that needs it, for example with secret-tool lookup, and replace the token.
+
+## `secret.history`
+
+**Shell history holds a secret** (Review)
+
+A command you typed had a token or password in it, and the history file keeps it as readable text.
+
+What you can do: Replace the token, then delete the line from the history file.
+
+## `secret.ai-config`
+
+**An AI tool's settings hold tokens** (Review)
+
+The settings of an AI tool give tokens to MCP servers as readable text. Every program you run can read them, the AI tool's own commands included.
+
+What you can do: Prefer servers you sign in to. Otherwise use a token that can do only what the server needs, and replace it when you remove the server.
+
+## `secret.env-tracked`
+
+**A file with secrets is in git** (High)
+
+A project's .env, .npmrc or .mcp.json file has a password or token in it and git tracks the file, so everyone who can read the repository has the secret, in its history too.
+
+What you can do: Replace the secret first. Then take the file out of git with git rm --cached and add it to .gitignore.
+
+## `secret.env-file`
+
+**Project files have secrets in them** (Info)
+
+Files such as .env in your projects have passwords or tokens in them. That is usual while developing, and git does not track these, but malicious packages collect them.
+
+What you can do: Use keys made for development in them, and delete the files of projects you no longer work on.
 
 ## `git.plaintext-credentials`
 

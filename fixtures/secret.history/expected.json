@@ -1,0 +1,8 @@
+{
+  "driver": "secrets",
+  "fires": [
+    "secret.history"
+  ],
+  "about": "A token was typed in a command.",
+  "input": "input.json"
+}

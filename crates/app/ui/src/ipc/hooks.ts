@@ -146,7 +146,7 @@ function useRefreshAll() {
 
 type CheckRequest = Extract<
   Request,
-  { type: "doctor" | "scan" | "update_signatures" | "pdf" | "inspect" | "inspect_any" | "packages" | "lockfile" | "repo_check" | "package_sources" | "changes" | "skills" | "running" | "audit" | "yara" | "canary_test" | "advisories" }
+  { type: "doctor" | "secrets" | "scan" | "update_signatures" | "pdf" | "inspect" | "inspect_any" | "packages" | "lockfile" | "repo_check" | "package_sources" | "changes" | "skills" | "running" | "audit" | "yara" | "canary_test" | "advisories" }
 >;
 
 /**

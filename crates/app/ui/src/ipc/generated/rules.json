@@ -289,6 +289,72 @@
     ]
   },
   {
+    "id": "secret.store",
+    "severity": "review",
+    "title": "A tool keeps a password or token in a plain file",
+    "explanation": "Git, a package manager, or a cloud or container tool has saved a password or token as readable text in your home folder. Every program you run can read it, and malicious packages look in exactly these files first. A sign-in that a tool renews itself and offers no other place for is Info.",
+    "remediation": "Move it to the desktop's keyring or to a login that expires, as the finding says, then revoke the old token: a copy may exist already.",
+    "threats": [
+      "CR-01",
+      "CR-02",
+      "CR-03",
+      "CR-04",
+      "CR-20"
+    ]
+  },
+  {
+    "id": "secret.startup",
+    "severity": "review",
+    "title": "A shell start-up file sets a secret",
+    "explanation": "A file such as ~/.bashrc sets a password or token, so every program started from your shell gets it, whether it needs it or not.",
+    "remediation": "Load the secret only in the command that needs it, for example with secret-tool lookup, and replace the token.",
+    "threats": [
+      "CR-07"
+    ]
+  },
+  {
+    "id": "secret.history",
+    "severity": "review",
+    "title": "Shell history holds a secret",
+    "explanation": "A command you typed had a token or password in it, and the history file keeps it as readable text.",
+    "remediation": "Replace the token, then delete the line from the history file.",
+    "threats": [
+      "CR-06"
+    ]
+  },
+  {
+    "id": "secret.ai-config",
+    "severity": "review",
+    "title": "An AI tool's settings hold tokens",
+    "explanation": "The settings of an AI tool give tokens to MCP servers as readable text. Every program you run can read them, the AI tool's own commands included.",
+    "remediation": "Prefer servers you sign in to. Otherwise use a token that can do only what the server needs, and replace it when you remove the server.",
+    "threats": [
+      "CR-05",
+      "CR-19"
+    ]
+  },
+  {
+    "id": "secret.env-tracked",
+    "severity": "high",
+    "title": "A file with secrets is in git",
+    "explanation": "A project's .env, .npmrc or .mcp.json file has a password or token in it and git tracks the file, so everyone who can read the repository has the secret, in its history too.",
+    "remediation": "Replace the secret first. Then take the file out of git with git rm --cached and add it to .gitignore.",
+    "threats": [
+      "CR-05",
+      "CR-14"
+    ]
+  },
+  {
+    "id": "secret.env-file",
+    "severity": "info",
+    "title": "Project files have secrets in them",
+    "explanation": "Files such as .env in your projects have passwords or tokens in them. That is usual while developing, and git does not track these, but malicious packages collect them.",
+    "remediation": "Use keys made for development in them, and delete the files of projects you no longer work on.",
+    "threats": [
+      "CR-05"
+    ]
+  },
+  {
     "id": "git.plaintext-credentials",
     "severity": "review",
     "title": "Git stores credentials in plain text",

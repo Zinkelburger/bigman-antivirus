@@ -152,13 +152,16 @@ fn text(path: &Path) -> Option<String> {
 
 /// JSON, with the comments editors allow in it.
 fn json(path: &Path) -> Option<Value> {
-    let t = text(path)?;
-    serde_json::from_str(&t)
-        .or_else(|_| serde_json::from_str(&crate::checks::repo::strip_jsonc(&t)))
+    json_text(&text(path)?)
+}
+
+fn json_text(t: &str) -> Option<Value> {
+    serde_json::from_str(t)
+        .or_else(|_| serde_json::from_str(&crate::checks::repo::strip_jsonc(t)))
         .ok()
 }
 
-fn folders(dir: &Path) -> Vec<PathBuf> {
+pub(super) fn folders(dir: &Path) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = fs::read_dir(dir)
         .into_iter()
         .flatten()
@@ -354,35 +357,48 @@ const MCP: [(&str, &str); 14] = [
     (".continue/config.json", "mcpServers"),
 ];
 
-fn mcp(home: &Path, f: &mut Found) {
-    for (file, key) in MCP {
-        let path = home.join(file);
-        let Some(v) = json(&path) else { continue };
-        servers(v.get(key), &path, f);
-        // Claude Code also keeps servers by project.
-        for (_, project) in v
-            .get("projects")
-            .and_then(|p| p.as_object())
+/// The MCP servers each settings file under your home names, with their entries
+/// as written. `read` gives a file's text, or nothing to leave it out.
+pub(super) fn mcp_settings(
+    home: &Path,
+    mut read: impl FnMut(&Path) -> Option<String>,
+) -> Vec<(PathBuf, Vec<(String, Value)>)> {
+    let named = |list: Option<&Value>| -> Vec<(String, Value)> {
+        list.and_then(|l| l.as_object())
             .into_iter()
             .flatten()
-        {
-            servers(project.get(key), &path, f);
+            .map(|(name, s)| (name.clone(), s.clone()))
+            .collect()
+    };
+    let mut out = vec![];
+    for (file, key) in MCP {
+        let path = home.join(file);
+        let Some(v) = read(&path).and_then(|t| json_text(&t)) else {
+            continue;
+        };
+        let mut servers = named(v.get(key));
+        // Claude Code also keeps servers by project.
+        let projects = v.get("projects").and_then(|p| p.as_object());
+        for (_, project) in projects.into_iter().flatten() {
+            servers.extend(named(project.get(key)));
         }
+        out.push((path, servers));
     }
     let path = home.join(".codex/config.toml");
-    if let Some(t) = text(&path).and_then(|t| t.parse::<toml::Table>().ok()) {
-        if let Some(list) = t
+    if let Some(t) = read(&path).and_then(|t| t.parse::<toml::Table>().ok()) {
+        let list = t
             .get("mcp_servers")
-            .and_then(|m| serde_json::to_value(m).ok())
-        {
-            servers(Some(&list), &path, f);
-        }
+            .and_then(|m| serde_json::to_value(m).ok());
+        out.push((path, named(list.as_ref())));
     }
+    out
 }
 
-fn servers(list: Option<&Value>, path: &Path, f: &mut Found) {
-    for (name, s) in list.and_then(|l| l.as_object()).into_iter().flatten() {
-        server(name, s, path, f);
+fn mcp(home: &Path, f: &mut Found) {
+    for (path, servers) in mcp_settings(home, text) {
+        for (name, s) in &servers {
+            server(name, s, &path, f);
+        }
     }
 }
 
@@ -647,7 +663,7 @@ fn installed(home: &Path, system: &Path, f: &mut Found) {
 // --- Projects ---------------------------------------------------------------------------
 
 /// Not looked into, as are hidden folders: what a project downloaded or built.
-const PRUNED: [&str; 7] = [
+pub(super) const PRUNED: [&str; 7] = [
     "node_modules",
     "target",
     "venv",

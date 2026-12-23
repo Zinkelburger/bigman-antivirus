@@ -1,0 +1,5 @@
+{
+  "files": {
+    ".bash_history": "git status\ncurl -H \"Authorization: Bearer {GITHUB}\" https://api.github.com/user\n"
+  }
+}

@@ -36,6 +36,7 @@ pub mod respawn;
 pub mod route;
 pub mod running;
 pub mod scan;
+pub mod secrets;
 pub mod setup;
 pub mod shell;
 pub mod skills;

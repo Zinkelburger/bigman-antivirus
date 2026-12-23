@@ -8,7 +8,7 @@ pub use attention::{
 };
 pub use coverage::{Coverage, SkipReason, Skipped};
 pub use event::{Event, Link, Observation, Sample, SampleSeries, SourceId, ALL_SOURCES};
-pub use redact::redact;
+pub use redact::{assigned_secrets, known_tokens, redact, Spot};
 pub use traffic::{Flow, FlowSample, ProgramSeries, ProgramTotal, TrafficReport};
 
 use serde::{Deserialize, Serialize};

@@ -40,6 +40,9 @@ pub fn report_sentence(r: &Report) -> String {
     }
     let what = match r.kind.as_str() {
         "Security checkup" => "Ran a checkup".to_string(),
+        crate::checks::secrets::KIND => {
+            "Looked for passwords and tokens in plain files".to_string()
+        }
         "Canary triggered" => format!("A canary file was opened: {}", r.subject),
         "File scan" => format!("Scanned {}", r.subject),
         "PDF triage" => format!("Read the PDF {}", r.subject),

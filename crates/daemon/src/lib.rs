@@ -476,6 +476,7 @@ impl Daemon {
                 }
                 Request::Status => Response::Status(Box::new(self.status()?)),
                 Request::Doctor => report(doctor::doctor(store, stop)),
+                Request::Secrets => report(bigman_core::checks::secrets::secrets(store, stop)),
                 Request::Hardening => {
                     Response::Hardening(Box::new(hardening::review(store, stop)?))
                 }

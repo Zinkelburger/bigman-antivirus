@@ -1,0 +1,5 @@
+{
+  "files": {
+    ".bashrc": "alias ll='ls -l'\nexport SHOP_API_KEY=h7Gq2LpZ0a1b2c3d\n"
+  }
+}

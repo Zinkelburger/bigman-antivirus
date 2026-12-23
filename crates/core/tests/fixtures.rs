@@ -320,6 +320,44 @@ fn run(dir: &Path, expected: &Expected) -> BTreeSet<String> {
             let lists = serde_json::from_value(v["lists"].clone()).unwrap();
             checks::known_bad::assess(&mut r, &items, &lists);
         }
+        "secrets" => {
+            #[derive(Deserialize)]
+            struct Home {
+                files: std::collections::BTreeMap<PathBuf, String>,
+                /// Paths in the git index of a project folder.
+                #[serde(default)]
+                tracked: std::collections::BTreeMap<PathBuf, Vec<String>>,
+            }
+            let v: Home = serde_json::from_value(json()).unwrap();
+            let home = tempfile::tempdir().unwrap();
+            // A token of a real form is put together here, so that the fixture
+            // is not taken for a leak.
+            let token = format!("{}{}", "ghp_", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8");
+            for (file, text) in v.files {
+                let path = home.path().join(file);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, text.replace("{GITHUB}", &token)).unwrap();
+            }
+            for (project, paths) in v.tracked {
+                let mut index = b"DIRC\0\0\0\x02".to_vec();
+                index.extend((paths.len() as u32).to_be_bytes());
+                for p in paths {
+                    index.extend([0; 60]);
+                    index.extend((p.len() as u16).to_be_bytes());
+                    index.extend(p.as_bytes());
+                    index.extend(vec![0; 8 - (62 + p.len()) % 8]);
+                }
+                let git = home.path().join(project).join(".git");
+                fs::create_dir_all(&git).unwrap();
+                fs::write(git.join("index"), index).unwrap();
+            }
+            let places = checks::secrets::Where {
+                home: home.path().into(),
+                projects: vec![home.path().join("Projects")],
+                decoys: vec![],
+            };
+            return rules_fired(&checks::secrets::look(&places, &runner::cancel()));
+        }
         "respawn" => {
             let watch: checks::respawn::Watch = serde_json::from_value(json()).unwrap();
             return rules_fired(&checks::respawn::assess(&watch));

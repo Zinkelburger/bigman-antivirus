@@ -1,0 +1,8 @@
+{
+  "driver": "secrets",
+  "fires": [
+    "secret.env-tracked"
+  ],
+  "about": "A .env file with a password is in the git index.",
+  "input": "input.json"
+}

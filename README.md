@@ -84,6 +84,7 @@ What each workflow does, and the limit it promises, is in [docs/features.md](doc
 
 ```sh
 bigman doctor                       # read-only checkup
+bigman secrets                      # passwords and tokens left in plain files; never shows them
 bigman check ~/Downloads/tool.deb   # inspect a file, folder or HTTPS URL; never runs it
 bigman scan ~/Downloads             # ClamAV scan
 bigman changes                      # compare startup files with the list you recognised

@@ -6,6 +6,7 @@
 
 ```sh
 bigman doctor
+bigman secrets                                  # passwords and tokens in plain files: where and what kind, never the value
 bigman inventory                                # extensions, AI skills, MCP servers and packages; --json, --cyclonedx
 bigman inventory --find NAME[@VERSION]          # is this here, and where? Exits 1 when it is
 bigman inventory --check                        # compare it all with public lists of malicious packages and extensions; --offline

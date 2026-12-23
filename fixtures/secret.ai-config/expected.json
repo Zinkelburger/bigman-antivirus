@@ -1,0 +1,8 @@
+{
+  "driver": "secrets",
+  "fires": [
+    "secret.ai-config"
+  ],
+  "about": "An MCP server is given a token in env.",
+  "input": "input.json"
+}

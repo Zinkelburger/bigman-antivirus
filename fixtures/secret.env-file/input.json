@@ -1,0 +1,6 @@
+{
+  "files": {
+    "Projects/shop/.env": "PORT=3000\nDB_PASSWORD=h7Gq2LpZ0a1b2c3d\n",
+    "Projects/shop/.env.example": "PORT=3000\nDB_PASSWORD=\n"
+  }
+}

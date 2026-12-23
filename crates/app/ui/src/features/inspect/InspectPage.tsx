@@ -24,6 +24,7 @@ import {
 } from "@/design";
 import { desktopShell, useCheck, useHistory, type Report } from "@/ipc";
 import { AuditsView } from "./AuditsView";
+import { SecretsView } from "./SecretsView";
 
 const KINDS = new Set(["Installer inspection", "Restricted installer rehearsal", "Package script inventory", "Project inspection", "Repository check", "Lockfile check", "Archive check", "Launcher check", "Package file", "Package archive", "PKGBUILD check", "AppImage check", "Skill check", "PDF triage", "YARA-X scan", "osv integration", "lynis integration", "osquery integration"]);
 
@@ -206,6 +207,11 @@ export function InspectPage() {
                 );
               }}
             />
+          )}
+          {showForm && (
+            <Disclosure summary="Passwords and tokens in plain files">
+              <SecretsView />
+            </Disclosure>
           )}
           {showForm && (
             <Disclosure summary="System audits by other tools: Lynis and osquery">

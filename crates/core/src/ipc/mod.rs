@@ -52,6 +52,9 @@ pub enum Request {
     Status,
     /// Run the read-only security checkup and save its report.
     Doctor,
+    /// Passwords and tokens in plain files in your home folder and projects:
+    /// where they are and what kind, never what they are.
+    Secrets,
     /// Settings you could change to harden this computer. Read-only; not saved.
     Hardening,
     /// Most recent reports first, as history summaries (full evidence via the report id).

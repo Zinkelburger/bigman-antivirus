@@ -1,0 +1,8 @@
+{
+  "driver": "secrets",
+  "fires": [
+    "secret.store"
+  ],
+  "about": "~/.npmrc has a registry token in it.",
+  "input": "input.json"
+}

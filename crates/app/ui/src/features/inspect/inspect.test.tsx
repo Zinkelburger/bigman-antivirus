@@ -44,6 +44,15 @@ describe("Inspect", () => {
     expect(within(result).getByRole("button", { name: "Disable automatic install scripts…" })).toBeInTheDocument();
   });
 
+  it("says where a token is and what to use instead", async () => {
+    const { user } = renderWithDaemon(<InspectPage />);
+    await user.click(await screen.findByText("Passwords and tokens in plain files"));
+    await user.click(screen.getByRole("button", { name: "Look for them" }));
+    const result = await screen.findByRole("region", { name: "Result" });
+    expect(within(result).getAllByText("~/.npmrc holds a plain-text npm token")).not.toHaveLength(0);
+    expect(within(result).getByText(/trusted publishing/)).toBeInTheDocument();
+  });
+
   it("opens a checked folder in a disposable container, previewing what it can reach", async () => {
     const { user } = renderWithDaemon(<InspectPage />);
     await user.type(await screen.findByLabelText("File, folder or HTTPS URL"), "/home/sam/Projects/take-home");
